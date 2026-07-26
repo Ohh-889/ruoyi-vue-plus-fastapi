@@ -7,6 +7,7 @@ class Settings(BaseSettings):
     app_name: str = "skroc-fast"
     app_env: str = "development"
     app_debug: bool = False
+    api_prefix: str = "/api"
 
     model_config = SettingsConfigDict(
         env_file=".env",

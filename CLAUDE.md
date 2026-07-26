@@ -180,6 +180,7 @@ await close_redis_client()
 ```python
 _client: X | None = None
 
+
 def get_x() -> X:  # 惰性创建，避免 import 期副作用
     ...
 def set_x(x: X | None) -> None:  # 测试用：替换 / 传 None 重置

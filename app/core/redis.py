@@ -6,12 +6,27 @@ API，key 散落在各命令的不同参数位置上，没有统一的 "name" �
 
 未登记的命令一律抛 UnmappedCommandError，而不是原样放行——放行会把 key 静默写到没有
 前缀的地方，等发现时数据已经脏了。报错很吵，但错在开发期，不会带到线上。
+
+另外提供两个 redis-py 没有、但业务反复要写的能力：
+
+- `set_json` / `get_json` / `get_model`：redis 只认 str/bytes/int，存结构化数据得自己
+  序列化。这里**没有**做成 Redisson 那种全局 codec（所有 set/get 自动 JSON），因为那样
+  每个值都变成 JSON 字符串，`INCR`、位操作、以及别的语言读同一个 redis 时都会别扭。
+  显式调 `set_json` 能让"这个 key 存的是 JSON"在调用处就看得见。
+- `delete_by_pattern`：按模式批量删。必须用 SCAN 分批 UNLINK，不能图省事用 KEYS + DEL，
+  原因见该方法的 docstring。
 """
 
 from __future__ import annotations
 
+import json
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal
+from enum import Enum
 from typing import Any
+from uuid import UUID
 
+from pydantic import BaseModel
 from redis.asyncio import Redis
 from redis.asyncio.client import Pipeline
 from redis.typing import EncodableT
@@ -89,6 +104,28 @@ _SCAN_COMMANDS = frozenset({"SCAN", "KEYS"})
 _SCRIPT_COMMANDS = frozenset({"EVAL", "EVALSHA", "EVAL_RO", "EVALSHA_RO", "FCALL", "FCALL_RO"})
 
 _MATCH_TOKENS = (b"MATCH", "MATCH")
+
+
+def _json_default(value: Any) -> Any:
+    """json.dumps 兜不住的类型在这里收敛。
+
+    只收企业项目里真的会往缓存塞的那几种；遇到没覆盖的类型仍然抛 TypeError，
+    不做 str(value) 兜底——那样存进去的是不可逆的字符串，取出来才发现已经晚了。
+    """
+    if isinstance(value, BaseModel):
+        return value.model_dump(mode="json")
+    if isinstance(value, datetime | date | time):
+        return value.isoformat()
+    if isinstance(value, Decimal):
+        # 转 float 会丢精度，金额类字段必须用字符串
+        return str(value)
+    if isinstance(value, UUID):
+        return str(value)
+    if isinstance(value, set | frozenset):
+        return list(value)
+    if isinstance(value, Enum):
+        return value.value
+    raise TypeError(f"{type(value).__name__} 无法序列化成 JSON，请先自行转换")
 
 
 class UnmappedCommandError(NotImplementedError):
@@ -217,6 +254,79 @@ class PrefixedRedis(_KeyPrefixMixin, Redis):
         )
         pipe._prefix = self._prefix
         return pipe
+
+    # --- JSON 存取 ---------------------------------------------------------
+
+    async def set_json(
+        self,
+        key: str,
+        value: Any,
+        *,
+        ex: int | timedelta | None = None,
+        nx: bool = False,
+        xx: bool = False,
+        keepttl: bool = False,
+    ) -> bool | None:
+        """把对象序列化成 JSON 存进去。dict、list、pydantic 模型都可以。
+
+        ensure_ascii=False 是为了中文按原样存，redis-cli 里能直接读懂；
+        分隔符去掉空格是为了省内存，缓存的量大起来这点差别不小。
+        """
+        payload = json.dumps(
+            value, ensure_ascii=False, separators=(",", ":"), default=_json_default
+        )
+        return await self.set(key, payload, ex=ex, nx=nx, xx=xx, keepttl=keepttl)
+
+    async def get_json(self, key: str, default: Any = None) -> Any:
+        """读回 set_json 存的值。key 不存在返回 default。
+
+        注意：存进去的是 JSON null 时，取回来也是 None，和"key 不存在"分不出来。
+        需要区分的场景请自己再查一次 exists，不要靠这个方法的返回值判断。
+        """
+        raw = await self.get(key)
+        if raw is None:
+            return default
+        return json.loads(raw)
+
+    async def get_model[M: BaseModel](self, key: str, model: type[M]) -> M | None:
+        """读回来直接校验成 pydantic 模型，key 不存在返回 None。
+
+        缓存里的数据可能是旧版本代码写的，过一遍模型校验能在读的时候就发现结构对不上，
+        而不是等业务代码取字段时报 KeyError。
+        """
+        data = await self.get_json(key)
+        if data is None:
+            return None
+        return model.model_validate(data)
+
+    # --- 批量删除 -----------------------------------------------------------
+
+    async def delete_by_pattern(self, pattern: str, *, chunk_size: int = 500) -> int:
+        """按模式批量删 key，返回实际删除的数量。
+
+        两个刻意的选择：
+
+        - 用 SCAN 而不是 KEYS。KEYS 会一次遍历整个 keyspace 并阻塞 redis 单线程，
+          key 上百万时能把整个服务卡住；SCAN 是分批游标，不阻塞。
+        - 用 UNLINK 而不是 DEL。DEL 同步释放内存，删到大 key（几十万成员的 set）会卡；
+          UNLINK 把回收交给后台线程。
+
+        pattern 走的是 scan_iter，所以会自动带上本客户端的前缀，扫不到别的项目的 key。
+        SCAN 可能返回重复 key，但重复 UNLINK 同一个 key 第二次返回 0，计数不会虚高。
+        """
+        if not pattern:
+            raise ValueError("pattern 不能为空——空模式会匹配到前缀下的全部 key")
+
+        deleted = 0
+        batch: list[str] = []
+        async for key in self.scan_iter(match=pattern, count=chunk_size):
+            batch.append(key)
+            if len(batch) >= chunk_size:
+                deleted += await self.unlink(*batch)
+                batch.clear()
+        if batch:
+            deleted += await self.unlink(*batch)
+        return deleted
 
 
 # --- 全局单例 ---------------------------------------------------------------

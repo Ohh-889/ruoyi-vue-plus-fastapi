@@ -1,9 +1,25 @@
+from datetime import date, datetime
+from decimal import Decimal
+from enum import StrEnum
+from uuid import UUID
+
 import pytest
 from fakeredis import FakeAsyncRedis, FakeServer
+from pydantic import BaseModel
 
 from app.core.redis import PrefixedRedis, UnmappedCommandError
 
 from .conftest import PREFIX, FakePrefixedRedis
+
+
+class Role(StrEnum):
+    ADMIN = "admin"
+
+
+class User(BaseModel):
+    id: int
+    name: str
+    created_at: datetime
 
 
 async def test_set_get_adds_prefix(redis: FakePrefixedRedis, raw: FakeAsyncRedis) -> None:
@@ -140,3 +156,160 @@ def test_from_url_does_not_leak_key_prefix_to_pool() -> None:
     client = PrefixedRedis.from_url("redis://localhost:6379/0", key_prefix="skroc")
 
     assert client._prefix == "skroc:"
+
+
+# --- JSON 存取 --------------------------------------------------------------
+
+
+async def test_set_json_round_trips_a_dict(redis: FakePrefixedRedis) -> None:
+    await redis.set_json("cfg", {"a": 1, "b": [1, 2], "c": None})
+
+    assert await redis.get_json("cfg") == {"a": 1, "b": [1, 2], "c": None}
+
+
+async def test_set_json_stores_under_the_prefix(
+    redis: FakePrefixedRedis, raw: FakeAsyncRedis
+) -> None:
+    await redis.set_json("cfg", {"a": 1})
+
+    assert await raw.get(f"{PREFIX}:cfg") == '{"a":1}'
+
+
+async def test_set_json_keeps_chinese_readable(
+    redis: FakePrefixedRedis, raw: FakeAsyncRedis
+) -> None:
+    await redis.set_json("cfg", {"名称": "张三"})
+
+    assert await raw.get(f"{PREFIX}:cfg") == '{"名称":"张三"}'
+
+
+async def test_set_json_serialises_pydantic_models(redis: FakePrefixedRedis) -> None:
+    user = User(id=1, name="张三", created_at=datetime(2026, 7, 27, 10, 30))
+
+    await redis.set_json("user:1", user)
+
+    assert await redis.get_json("user:1") == {
+        "id": 1,
+        "name": "张三",
+        "created_at": "2026-07-27T10:30:00",
+    }
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (datetime(2026, 7, 27, 10, 30), "2026-07-27T10:30:00"),
+        (date(2026, 7, 27), "2026-07-27"),
+        (Decimal("19.99"), "19.99"),
+        (UUID("00000000-0000-0000-0000-000000000001"), "00000000-0000-0000-0000-000000000001"),
+        (Role.ADMIN, "admin"),
+    ],
+)
+async def test_set_json_handles_common_non_json_types(
+    redis: FakePrefixedRedis, value: object, expected: str
+) -> None:
+    await redis.set_json("k", {"v": value})
+
+    assert await redis.get_json("k") == {"v": expected}
+
+
+async def test_set_json_keeps_decimal_precision(redis: FakePrefixedRedis) -> None:
+    """金额转 float 会丢精度，必须走字符串。"""
+    await redis.set_json("price", {"amount": Decimal("0.1")})
+
+    assert await redis.get_json("price") == {"amount": "0.1"}
+
+
+async def test_set_json_serialises_sets_as_lists(redis: FakePrefixedRedis) -> None:
+    await redis.set_json("tags", {"t": {"a"}})
+
+    assert await redis.get_json("tags") == {"t": ["a"]}
+
+
+async def test_set_json_rejects_unserialisable_types(redis: FakePrefixedRedis) -> None:
+    with pytest.raises(TypeError, match="无法序列化"):
+        await redis.set_json("k", {"f": object()})
+
+
+async def test_set_json_applies_ttl(redis: FakePrefixedRedis) -> None:
+    await redis.set_json("k", {"a": 1}, ex=60)
+
+    assert 0 < await redis.ttl("k") <= 60
+
+
+async def test_set_json_honours_nx(redis: FakePrefixedRedis) -> None:
+    await redis.set_json("k", {"v": 1})
+
+    assert await redis.set_json("k", {"v": 2}, nx=True) is None
+    assert await redis.get_json("k") == {"v": 1}
+
+
+async def test_get_json_returns_default_when_missing(redis: FakePrefixedRedis) -> None:
+    assert await redis.get_json("nope") is None
+    assert await redis.get_json("nope", default={}) == {}
+
+
+async def test_get_model_validates_into_the_model(redis: FakePrefixedRedis) -> None:
+    await redis.set_json("user:1", User(id=1, name="张三", created_at=datetime(2026, 7, 27)))
+
+    user = await redis.get_model("user:1", User)
+
+    assert user == User(id=1, name="张三", created_at=datetime(2026, 7, 27))
+
+
+async def test_get_model_returns_none_when_missing(redis: FakePrefixedRedis) -> None:
+    assert await redis.get_model("nope", User) is None
+
+
+async def test_get_model_rejects_stale_cached_shape(redis: FakePrefixedRedis) -> None:
+    """旧版本代码写进去的结构，读的时候就该炸，而不是等取字段时才 KeyError。"""
+    await redis.set_json("user:1", {"id": 1})
+
+    with pytest.raises(ValueError):
+        await redis.get_model("user:1", User)
+
+
+# --- 按模式批量删 -----------------------------------------------------------
+
+
+async def test_delete_by_pattern_removes_only_matching_keys(redis: FakePrefixedRedis) -> None:
+    await redis.set("cache:a", "1")
+    await redis.set("cache:b", "2")
+    await redis.set("sess:c", "3")
+
+    deleted = await redis.delete_by_pattern("cache:*")
+
+    assert deleted == 2
+    assert await redis.exists("sess:c") == 1
+
+
+async def test_delete_by_pattern_leaves_other_prefixes_alone(
+    redis: FakePrefixedRedis, raw: FakeAsyncRedis
+) -> None:
+    await redis.set("cache:a", "1")
+    await raw.set("other-project:cache:a", "1")
+
+    await redis.delete_by_pattern("cache:*")
+
+    assert await raw.exists("other-project:cache:a") == 1
+
+
+async def test_delete_by_pattern_returns_zero_when_nothing_matches(
+    redis: FakePrefixedRedis,
+) -> None:
+    assert await redis.delete_by_pattern("nothing:*") == 0
+
+
+async def test_delete_by_pattern_spans_multiple_chunks(redis: FakePrefixedRedis) -> None:
+    for i in range(7):
+        await redis.set(f"cache:{i}", "v")
+
+    deleted = await redis.delete_by_pattern("cache:*", chunk_size=2)
+
+    assert deleted == 7
+    assert await redis.keys("cache:*") == []
+
+
+async def test_delete_by_pattern_rejects_empty_pattern(redis: FakePrefixedRedis) -> None:
+    with pytest.raises(ValueError, match="不能为空"):
+        await redis.delete_by_pattern("")

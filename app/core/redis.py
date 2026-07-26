@@ -318,15 +318,22 @@ class PrefixedRedis(_KeyPrefixMixin, Redis):
             raise ValueError("pattern 不能为空——空模式会匹配到前缀下的全部 key")
 
         deleted = 0
-        batch: list[str] = []
-        async for key in self.scan_iter(match=pattern, count=chunk_size):
-            batch.append(key)
-            if len(batch) >= chunk_size:
-                deleted += await self.unlink(*batch)
-                batch.clear()
-        if batch:
-            deleted += await self.unlink(*batch)
-        return deleted
+        while True:
+            pass_deleted = 0
+            batch: list[str] = []
+            async for key in self.scan_iter(match=pattern, count=chunk_size):
+                batch.append(key)
+                if len(batch) >= chunk_size:
+                    pass_deleted += await self.unlink(*batch)
+                    batch.clear()
+            if batch:
+                pass_deleted += await self.unlink(*batch)
+
+            deleted += pass_deleted
+            # 遍历时删除会改变 keyspace，单轮 SCAN 可能跳过 key；重复扫描到没有命中，
+            # 才能在保持分批处理、内存有界的同时删干净。
+            if pass_deleted == 0:
+                return deleted
 
 
 # --- 全局单例 ---------------------------------------------------------------

@@ -1,0 +1,24 @@
+{
+  "python.defaultInterpreterPath": "${workspaceFolder}/.venv/bin/python",
+  "python.analysis.extraPaths": ["${workspaceFolder}"],
+
+  // Alembic 生成的迁移脚本不参与 Pylance 的分析/类型检查(生成物,不手改)。
+  // 和 pyproject 里 ruff 的 exclude 一个道理,两套工具各配一次。
+  "python.analysis.exclude": ["migrations/**"],
+
+  // Python 文件:统一交给 Ruff 做格式化 + lint(替代 Black / Pylint / isort)
+  "[python]": {
+    "editor.defaultFormatter": "charliermarsh.ruff",
+    "editor.formatOnSave": true,
+    "editor.codeActionsOnSave": {
+      // 保存时自动修可修的问题(相当于跑 ruff check --fix)
+      "source.fixAll.ruff": "explicit",
+      // 保存时自动排 import(用 Ruff 的排序,替代原来的 organizeImports)
+      "source.organizeImports.ruff": "explicit"
+    }
+  },
+
+  // 关掉会误报的老 linter:Pylint 看不懂 SQLAlchemy 的 func,
+  // 会报 "func.now is not callable" 这种假警告 —— 有 Ruff 就不需要它了
+  "pylint.enabled": false
+}

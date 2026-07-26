@@ -1,0 +1,1 @@
+"""skroc-fast application package."""

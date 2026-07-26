@@ -1,6 +1,8 @@
 from fastapi import APIRouter
 
-router = APIRouter(tags=["health"])
+from app.core.operlog import OperLogRoute
+
+router = APIRouter(tags=["health"], route_class=OperLogRoute)
 
 
 @router.get("/health")

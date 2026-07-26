@@ -5,6 +5,7 @@ from fastapi import FastAPI
 
 from app.api.router import router
 from app.config import get_settings
+from app.core.operlog import close_recorder
 from app.core.redis import close_redis_client, get_redis_client
 
 settings = get_settings()
@@ -16,6 +17,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        # 先排空操作日志队列再关 redis，顺序反了会丢掉最后一批
+        await close_recorder()
         await close_redis_client()
 
 

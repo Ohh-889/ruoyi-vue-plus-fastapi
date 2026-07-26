@@ -14,6 +14,10 @@ class Settings(BaseSettings):
     redis_prefix: str = "skroc"
     redis_decode_responses: bool = True
 
+    # 操作日志的 IP 是否信任 X-Forwarded-For。该头客户端可伪造，只有确认前面挂了会覆写它的
+    # 可信代理时才打开，否则审计日志里的 IP 不可信。
+    oper_log_trust_proxy: bool = False
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

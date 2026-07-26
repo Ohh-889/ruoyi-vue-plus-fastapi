@@ -16,9 +16,30 @@ uv run uvicorn app.main:app --reload
 
 服务启动后可访问：
 
-- API: http://127.0.0.1:8000
+- API v1: http://127.0.0.1:8000/api/v1/
 - Swagger: http://127.0.0.1:8000/docs
-- 健康检查: http://127.0.0.1:8000/health
+- 健康检查: http://127.0.0.1:8000/api/v1/health
+
+## 目录结构
+
+接口按版本划分，新增版本时在 `app/api/` 下新建 `v2/`，并在 `app/api/router.py` 中挂载即可，v1 保持不变。
+
+```
+app/
+├── main.py                    # 应用入口，挂载 API_PREFIX
+├── config.py                  # 配置（含 api_prefix，默认 /api）
+└── api/
+    ├── router.py              # 汇总各版本路由
+    └── v1/
+        ├── router.py          # 汇总 v1 各模块路由
+        └── endpoints/
+            ├── general.py     # GET /api/v1/
+            └── health.py      # GET /api/v1/health
+
+tests/
+├── conftest.py                # client / v1_prefix fixture
+└── api/v1/                    # 与接口目录一一对应
+```
 
 ## 开发检查
 

@@ -2,8 +2,9 @@ import logging
 from collections.abc import AsyncIterator
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from httpx import ASGITransport, AsyncClient
+from pydantic import BaseModel
 from redis.exceptions import (
     ConnectionError as RedisConnectionError,
 )
@@ -16,6 +17,11 @@ from app.api.exception_handlers import register_exception_handlers
 
 # 真实的 redis 报错长这样，带内网地址和端口
 CONNECTION_ERROR_DETAIL = "Error connecting to redis-master.internal:6379."
+
+
+class Credentials(BaseModel):
+    username: str
+    age: int
 
 
 @pytest.fixture
@@ -39,6 +45,14 @@ def app() -> FastAPI:
     async def unmapped() -> dict[str, str]:
         raise ValueError("跟 redis 无关")
 
+    @application.get("/forbidden")
+    async def forbidden() -> dict[str, str]:
+        raise HTTPException(status_code=403, detail="无权限")
+
+    @application.post("/login")
+    async def login(body: Credentials) -> dict[str, str]:
+        return {"username": body.username}
+
     return application
 
 
@@ -53,14 +67,14 @@ async def test_lock_failure_returns_503(client: AsyncClient) -> None:
     response = await client.get("/lock")
 
     assert response.status_code == 503
-    assert response.json() == {"detail": "业务处理中，请稍后再试"}
+    assert response.json() == {"code": "503", "msg": "业务处理中，请稍后再试", "data": None}
 
 
 async def test_connection_failure_returns_503(client: AsyncClient) -> None:
     response = await client.get("/down")
 
     assert response.status_code == 503
-    assert response.json() == {"detail": "服务暂时不可用，请稍后再试"}
+    assert response.json() == {"code": "503", "msg": "服务暂时不可用，请稍后再试", "data": None}
 
 
 async def test_response_error_returns_500(client: AsyncClient) -> None:
@@ -68,7 +82,7 @@ async def test_response_error_returns_500(client: AsyncClient) -> None:
     response = await client.get("/wrong-type")
 
     assert response.status_code == 500
-    assert response.json() == {"detail": "服务内部错误"}
+    assert response.json() == {"code": "500", "msg": "服务内部错误", "data": None}
 
 
 async def test_retryable_failures_send_retry_after(client: AsyncClient) -> None:
@@ -100,6 +114,45 @@ async def test_full_exception_still_reaches_the_log(
 
 
 async def test_unmapped_exception_is_not_swallowed(client: AsyncClient) -> None:
-    """没登记的异常必须继续往上抛，不能被兜底成一个假的 5xx。"""
+    """没登记的异常必须继续往上抛，不能被兜底成一个假的 5xx——哪怕代价是它不带信封。"""
     with pytest.raises(ValueError, match="跟 redis 无关"):
         await client.get("/unmapped")
+
+
+# ---- 框架自带的两类响应也要套信封 ----
+
+
+async def test_http_exception_is_wrapped_in_the_envelope(client: AsyncClient) -> None:
+    response = await client.get("/forbidden")
+
+    assert response.status_code == 403
+    assert response.json() == {"code": "403", "msg": "无权限", "data": None}
+
+
+async def test_an_unknown_route_is_wrapped_in_the_envelope(client: AsyncClient) -> None:
+    """URL 拼错是最常走的一条错误路径，它也必须返回前端认识的形状。"""
+    response = await client.get("/nope")
+
+    assert response.status_code == 404
+    assert response.json()["code"] == "404"
+    assert "detail" not in response.json()
+
+
+async def test_validation_error_returns_the_envelope_with_field_details(
+    client: AsyncClient,
+) -> None:
+    response = await client.post("/login", json={"username": "amy", "age": "老"})
+
+    assert response.status_code == 422
+    body = response.json()
+    assert body["code"] == "422"
+    assert body["msg"] == "参数校验失败"
+    assert body["data"][0]["field"] == "body.age"
+
+
+async def test_validation_error_never_echoes_the_submitted_value(client: AsyncClient) -> None:
+    """pydantic 的原始错误带 input 字段，会把用户提交的密码原样回显给客户端和前端日志。"""
+    response = await client.post("/login", json={"username": "amy", "password": "hunter2"})
+
+    assert response.status_code == 422
+    assert "hunter2" not in response.text

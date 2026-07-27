@@ -33,6 +33,17 @@ class ErrorMapping:
     message: str
     #: 503 时告诉客户端多久后可以重试（秒），None 表示不下发 Retry-After
     retry_after: int | None = None
+    #: 响应信封里的业务码。None 表示直接用 HTTP 状态码的字符串形式，绝大多数情况都够用。
+    #: 只有**前端要按码走特殊流程**时才需要显式指定——令牌过期要触发自动续签、强制登出要
+    #: 弹框，这些都不是 HTTP 状态码能表达的（一个 401 分不出"续签一下就能过"和"必须重新
+    #: 登录"）。前端 skyroc-admin 的 VITE_SERVICE_EXPIRED_TOKEN_CODES / LOGOUT_CODES
+    #: 就是按这个用的。
+    code: str | None = None
+
+    @property
+    def business_code(self) -> str:
+        """最终写进响应体 `code` 字段的值。"""
+        return self.code if self.code is not None else str(self.status_code)
 
 
 ERROR_MAPPINGS: dict[type[Exception], ErrorMapping] = {

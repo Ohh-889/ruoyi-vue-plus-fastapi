@@ -18,6 +18,7 @@ from redis.exceptions import (
 from app.core.exceptions import (
     DEFAULT_STATUS_CODE,
     ERROR_MAPPINGS,
+    ErrorMapping,
     resolve_error_mapping,
     status_code_for,
 )
@@ -64,6 +65,16 @@ def test_retryable_failures_carry_a_retry_hint() -> None:
 def test_non_retryable_failures_carry_no_retry_hint() -> None:
     """500 是代码问题，让客户端重试只会放大压力。"""
     assert ERROR_MAPPINGS[RedisError].retry_after is None
+
+
+def test_business_code_defaults_to_the_status_code() -> None:
+    """绝大多数错误不需要单独的业务码，别逼着每条映射都编一个。"""
+    assert ErrorMapping(404, "订单不存在").business_code == "404"
+
+
+def test_business_code_can_be_overridden_for_frontend_flows() -> None:
+    """令牌过期要触发前端自动续签，这是 401 表达不了的（"续签能过"还是"必须重登"）。"""
+    assert ErrorMapping(401, "登录已过期", code="9999").business_code == "9999"
 
 
 @pytest.mark.parametrize("mapping", ERROR_MAPPINGS.values(), ids=lambda m: str(m.status_code))

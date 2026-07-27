@@ -8,6 +8,7 @@ from app.api.router import router
 from app.config import get_settings
 from app.core.exceptions import register_error_mappings
 from app.core.operlog import close_recorder
+from app.infra.mail import MAIL_ERROR_MAPPINGS, get_mailer
 from app.infra.redis import close_redis_client, get_redis_client
 from app.modules.captcha.exceptions import CAPTCHA_ERROR_MAPPINGS
 from app.modules.order.api.errors import ORDER_ERROR_MAPPINGS
@@ -18,6 +19,7 @@ settings = get_settings()
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     get_redis_client()  # 提前建好连接池，配置有问题在启动时就暴露
+    get_mailer()  # 同理：TLS 开关冲突这类配置错，要在启动时炸而不是等第一封信
     try:
         yield
     finally:
@@ -37,5 +39,6 @@ app = FastAPI(
 # 模块多起来之后，这几行会挪进 app/bootstrap/。
 register_error_mappings(CAPTCHA_ERROR_MAPPINGS)
 register_error_mappings(ORDER_ERROR_MAPPINGS)
+register_error_mappings(MAIL_ERROR_MAPPINGS)
 register_exception_handlers(app)
 app.include_router(router, prefix=settings.api_prefix)

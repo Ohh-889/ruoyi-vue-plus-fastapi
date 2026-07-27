@@ -50,6 +50,23 @@ class Settings(BaseSettings):
     # 打码平台来不及批量转卖。
     captcha_expire_minutes: int = 2
 
+    # 邮件发送。默认关闭，关着时调用发信会抛错而不是静默丢弃，免得上线后以为发出去了。
+    mail_enabled: bool = False
+    mail_host: str = ""
+    mail_port: int = 465
+    # SMTP 登录账号，留空表示服务器不需要认证（内网 relay）
+    mail_user: str = ""
+    # 多数邮箱服务商这里要填授权码而不是登录密码
+    mail_password: str = ""
+    # 默认发件地址，留空回落到 mail_user。可以写成 `客服 <no-reply@example.com>`
+    mail_from: str = ""
+    # 465 端口用 mail_ssl，587 端口用 mail_starttls，两个不能同时开。
+    # 都关表示明文连接，此时只要服务器支持就仍会自动升级到 STARTTLS。
+    mail_ssl: bool = True
+    mail_starttls: bool = False
+    # 单次发信的整体超时（秒）。发信在请求线程里同步等待，超时过长会把连接池占死。
+    mail_timeout: float = 10.0
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

@@ -4,6 +4,7 @@ from typing import Annotated
 
 from fastapi import Depends
 
+from app.infra.mail import Mailer, get_mailer
 from app.infra.redis import PrefixedRedis, get_redis_client
 
 
@@ -12,4 +13,9 @@ def get_redis() -> PrefixedRedis:
     return get_redis_client()
 
 
+def get_mailer_dep() -> Mailer:
+    return get_mailer()
+
+
 RedisDep = Annotated[PrefixedRedis, Depends(get_redis)]
+MailerDep = Annotated[Mailer, Depends(get_mailer_dep)]

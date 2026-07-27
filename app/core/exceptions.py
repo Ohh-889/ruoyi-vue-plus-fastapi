@@ -20,6 +20,9 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import LockError, RedisError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
+from app.core.crypto.envelope import EncryptedPayloadRequired, MalformedEncryptedPayload
+from app.core.fieldcrypt import FieldCryptError
+
 DEFAULT_STATUS_CODE = HTTPStatus.INTERNAL_SERVER_ERROR
 
 
@@ -62,6 +65,14 @@ ERROR_MAPPINGS: dict[type[Exception], ErrorMapping] = {
     # 兜底：ResponseError / DataError 这类多半是代码写错了（类型不匹配、参数非法），
     # 重试也没用，所以是 500 而不是 503
     RedisError: ErrorMapping(HTTPStatus.INTERNAL_SERVER_ERROR, "服务内部错误"),
+    # 用 BAD_REQUEST 而不是 RuoYi 的 403：调用方没有权限问题，是这次请求不符合接口的传输
+    # 约定。回 403 会让排查的人先去翻权限配置。
+    EncryptedPayloadRequired: ErrorMapping(HTTPStatus.BAD_REQUEST, "该接口要求加密传输"),
+    # 不区分是密钥解不开还是 GCM 校验没过，那属于服务端的算法细节
+    MalformedEncryptedPayload: ErrorMapping(HTTPStatus.BAD_REQUEST, "请求内容解密失败"),
+    # 字段解不开是服务端的密钥配错或数据被改过，跟调用方传了什么无关，所以是 500 不是 4xx。
+    # 登记它是为了让堆栈进日志（500 走 logger.exception），客户端只拿到通用文案。
+    FieldCryptError: ErrorMapping(HTTPStatus.INTERNAL_SERVER_ERROR, "服务内部错误"),
 }
 
 

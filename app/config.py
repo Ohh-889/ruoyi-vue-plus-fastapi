@@ -19,6 +19,23 @@ class Settings(BaseSettings):
     # 可信代理时才打开，否则审计日志里的 IP 不可信。
     oper_log_trust_proxy: bool = False
 
+    # 接口传输加解密。只有标了 @api_encrypt 的接口参与，标了就必须配好密钥，否则启动失败。
+    # 这个头名是和前端约定的契约，两边要一起改。
+    api_crypto_header: str = "X-Encrypt-Key"
+    # 解请求用的 RSA 私钥（PEM，换行写成 \n），客户端持有配对的公钥
+    api_crypto_private_key: str = ""
+    # 加密响应用的 RSA 公钥（PEM），客户端持有配对的私钥。只有 @api_encrypt(response=True)
+    # 才需要。注意这两个不是一对，是两对密钥各取一半。
+    api_crypto_public_key: str = ""
+
+    # 字段落库加密。格式 `id1:base64密钥,id2:base64密钥`，密钥 32 字节。
+    # 用过的 id 永远不能删：密文里记着用的是哪个，删掉那批数据就再也解不开。
+    field_crypto_keys: str = ""
+    # 新数据用哪个密钥写。轮换就是加一个新密钥、把这里指过去，旧数据不用动。
+    field_crypto_active_key: str = ""
+    # blind index 的 HMAC 密钥，和上面那组分开。它一换，所有索引列都要重算。
+    field_crypto_index_key: str = ""
+
     # 图形验证码。关掉后 GET /auth/code 只回一个 captcha_enabled=false，不出图也不写 redis，
     # 前端据此不显示验证码输入框。关掉等于登录接口失去了唯一的机器人防线，只在内网部署
     # 或本地开发时关。

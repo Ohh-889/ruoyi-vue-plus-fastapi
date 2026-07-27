@@ -9,7 +9,7 @@ from app.config import get_settings
 from app.core.exceptions import register_error_mappings
 from app.core.operlog import close_recorder
 from app.infra.redis import close_redis_client, get_redis_client
-from app.modules.captcha.api.errors import CAPTCHA_ERROR_MAPPINGS
+from app.modules.captcha.exceptions import CAPTCHA_ERROR_MAPPINGS
 from app.modules.order.api.errors import ORDER_ERROR_MAPPINGS
 
 settings = get_settings()

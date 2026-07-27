@@ -3,7 +3,7 @@
 from fastapi import APIRouter
 
 from app.api.v1.endpoints import general, health
-from app.modules.captcha.api.v1.routes import router as captcha_router
+from app.modules.captcha.router import router as captcha_router
 from app.modules.order.api.v1.routes import router as order_router
 
 router = APIRouter()

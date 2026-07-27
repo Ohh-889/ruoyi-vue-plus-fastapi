@@ -1,11 +1,8 @@
 """Redis 客户端：在 execute_command 一层统一给 key 加前缀。
 
 思路对齐 Redisson 的 NameMapper（map 加前缀 / unmap 去前缀），但 redis-py 是命令式
-API，key 散落在各命令的不同参数位置上，没有统一的 "name" 概念，所以需要 KEY_SPEC
-显式登记每个命令的 key 位置。
-
-未登记的命令一律抛 UnmappedCommandError，而不是原样放行——放行会把 key 静默写到没有
-前缀的地方，等发现时数据已经脏了。报错很吵，但错在开发期，不会带到线上。
+API，key 散落在各命令的不同参数位置上，没有统一的 "name" 概念，所以需要一张表显式登记
+每个命令的 key 位置——那张表在 `keyspec.py`，这里只负责按它改写参数。
 
 另外提供两个 redis-py 没有、但业务反复要写的能力：
 
@@ -15,16 +12,17 @@ API，key 散落在各命令的不同参数位置上，没有统一的 "name" �
   显式调 `set_json` 能让"这个 key 存的是 JSON"在调用处就看得见。
 - `delete_by_pattern`：按模式批量删。必须用 SCAN 分批 UNLINK，不能图省事用 KEYS + DEL，
   原因见该方法的 docstring。
+
+这三个类没有拆到各自的文件里：它们是同一个机制的三块（`PrefixedRedis.pipeline()` 直接
+构造 `PrefixedPipeline`，两者共用 `_KeyPrefixMixin`），拆开只会让"key 怎么加前缀"这一件
+事散在三个文件里，还要为循环 import 绕路。
 """
 
 from __future__ import annotations
 
 import json
-from datetime import date, datetime, time, timedelta
-from decimal import Decimal
-from enum import Enum
+from datetime import timedelta
 from typing import Any
-from uuid import UUID
 
 from pydantic import BaseModel
 from redis.asyncio import Redis
@@ -32,111 +30,14 @@ from redis.asyncio.client import Pipeline
 from redis.typing import EncodableT
 
 from app.config import get_settings
-
-# (start, stop, step)：对 execute_command 的 args 做切片，取出 key 所在的位置。
-# args[0] 是命令名，所以下标从 1 开始；stop=None 表示一直到末尾。
-KeySpec = tuple[int, int | None, int]
-
-_ONE: KeySpec = (1, 2, 1)  # args[1]，单 key
-_ALL: KeySpec = (1, None, 1)  # args[1:]，变长 key 列表
-_PAIRS: KeySpec = (1, None, 2)  # args[1::2]，key value 交替
-_TWO: KeySpec = (1, 3, 1)  # args[1:3]，源 key + 目标 key
-
-_SINGLE_KEY_COMMANDS = """
-    GET SET SETNX SETEX PSETEX GETSET GETDEL GETEX APPEND STRLEN
-    INCR INCRBY INCRBYFLOAT DECR DECRBY
-    EXPIRE PEXPIRE EXPIREAT PEXPIREAT TTL PTTL PERSIST TYPE DUMP
-    SETRANGE GETRANGE SETBIT GETBIT BITCOUNT
-    HGET HSET HSETNX HDEL HGETALL HKEYS HVALS HLEN HEXISTS HINCRBY HINCRBYFLOAT
-    HMGET HMSET HRANDFIELD HSCAN
-    SADD SREM SMEMBERS SISMEMBER SMISMEMBER SCARD SPOP SRANDMEMBER SSCAN
-    ZADD ZREM ZSCORE ZMSCORE ZINCRBY ZCARD ZCOUNT ZRANGE ZREVRANGE ZRANGEBYSCORE
-    ZREVRANGEBYSCORE ZRANK ZREVRANK ZPOPMIN ZPOPMAX ZREMRANGEBYRANK
-    ZREMRANGEBYSCORE ZSCAN
-    LPUSH LPUSHX RPUSH RPUSHX LPOP RPOP LLEN LRANGE LREM LSET LINDEX LTRIM LINSERT
-    XADD XLEN XRANGE XREVRANGE XDEL XTRIM
-    PFADD
-"""
-# 刻意没登记的：RANDOMKEY（返回值是 key，需要 unmap）、XREAD/XREADGROUP（key 在 STREAMS
-# 之后，位置不固定）、ZUNIONSTORE/GEORADIUS 一类（key 数量由参数决定）。用到时会抛错，
-# 那时再按它真实的 key 位置补进来。
-
-_MULTI_KEY_COMMANDS = """
-    DEL UNLINK EXISTS MGET TOUCH WATCH
-    SINTER SUNION SDIFF SINTERCARD PFCOUNT
-"""
-
-# 不带 key 的命令：连接握手（AUTH/HELLO/SELECT）走的是 connection.send_command，
-# 不经过这里，所以不必登记；这里只列业务代码会直接调到的。
-_NO_KEY_COMMANDS = """
-    PING ECHO INFO DBSIZE TIME LASTSAVE
-    FLUSHDB FLUSHALL
-    MULTI EXEC DISCARD UNWATCH
-"""
-
-# 多词命令，redis-py 会把 "SCRIPT LOAD" 这样整串作为 args[0] 传进来。
-_NO_KEY_MULTIWORD = [
-    "SCRIPT LOAD",
-    "SCRIPT EXISTS",
-    "SCRIPT FLUSH",
-    "CLIENT SETINFO",
-    "CLIENT GETNAME",
-    "CLIENT SETNAME",
-    "CLIENT ID",
-    "CONFIG GET",
-    "CONFIG SET",
-    "COMMAND DOCS",
-    "MEMORY USAGE",
-]
-
-KEY_SPEC: dict[str, KeySpec | None] = {
-    **dict.fromkeys(_SINGLE_KEY_COMMANDS.split(), _ONE),
-    **dict.fromkeys(_MULTI_KEY_COMMANDS.split(), _ALL),
-    **dict.fromkeys(("MSET", "MSETNX"), _PAIRS),
-    **dict.fromkeys(("RENAME", "RENAMENX", "SMOVE", "COPY", "LMOVE", "RPOPLPUSH"), _TWO),
-    **dict.fromkeys(_NO_KEY_COMMANDS.split(), None),
-    **dict.fromkeys(_NO_KEY_MULTIWORD, None),
-}
-
-# 返回值里带 key、需要 unmap 的命令。
-_SCAN_COMMANDS = frozenset({"SCAN", "KEYS"})
-# KEYS[] 由调用方显式传入，位置由 numkeys 决定。
-_SCRIPT_COMMANDS = frozenset({"EVAL", "EVALSHA", "EVAL_RO", "EVALSHA_RO", "FCALL", "FCALL_RO"})
-
-_MATCH_TOKENS = (b"MATCH", "MATCH")
-
-
-def _json_default(value: Any) -> Any:
-    """json.dumps 兜不住的类型在这里收敛。
-
-    只收企业项目里真的会往缓存塞的那几种；遇到没覆盖的类型仍然抛 TypeError，
-    不做 str(value) 兜底——那样存进去的是不可逆的字符串，取出来才发现已经晚了。
-    """
-    if isinstance(value, BaseModel):
-        return value.model_dump(mode="json")
-    if isinstance(value, datetime | date | time):
-        return value.isoformat()
-    if isinstance(value, Decimal):
-        # 转 float 会丢精度，金额类字段必须用字符串
-        return str(value)
-    if isinstance(value, UUID):
-        return str(value)
-    if isinstance(value, set | frozenset):
-        return list(value)
-    if isinstance(value, Enum):
-        return value.value
-    raise TypeError(f"{type(value).__name__} 无法序列化成 JSON，请先自行转换")
-
-
-class UnmappedCommandError(NotImplementedError):
-    """命令未在 KEY_SPEC 中登记 key 位置。"""
-
-    def __init__(self, command: str) -> None:
-        super().__init__(
-            f"redis 命令 {command!r} 未在 KEY_SPEC 中登记 key 位置。"
-            f"请在 app/infra/redis.py 补上它的 KeySpec——放行会导致 key 被静默写到"
-            f"没有前缀的地方。"
-        )
+from app.infra.redis.codec import json_default
+from app.infra.redis.keyspec import (
+    KEY_SPEC,
+    MATCH_TOKENS,
+    SCAN_COMMANDS,
+    SCRIPT_COMMANDS,
+    UnmappedCommandError,
+)
 
 
 class _KeyPrefixMixin:
@@ -166,11 +67,11 @@ class _KeyPrefixMixin:
         command = str(args[0]).upper()
         pieces = list(args)
 
-        if command in _SCAN_COMMANDS:
+        if command in SCAN_COMMANDS:
             self._map_scan(command, pieces)
             return pieces, True
 
-        if command in _SCRIPT_COMMANDS:
+        if command in SCRIPT_COMMANDS:
             # EVAL script numkeys key... arg...
             numkeys = int(pieces[2])
             for i in range(3, 3 + numkeys):
@@ -194,7 +95,7 @@ class _KeyPrefixMixin:
             pieces[1] = self._map(pieces[1])
             return
         for i, piece in enumerate(pieces):
-            if piece in _MATCH_TOKENS:
+            if piece in MATCH_TOKENS:
                 pieces[i + 1] = self._map(pieces[i + 1])
                 return
         pieces.extend([b"MATCH", self._map("*")])
@@ -213,7 +114,7 @@ class PrefixedPipeline(_KeyPrefixMixin, Pipeline):
         if not self._prefix:
             return super().execute_command(*args, **kwargs)
         command = str(args[0]).upper()
-        if command in _SCAN_COMMANDS:
+        if command in SCAN_COMMANDS:
             # 结果要到 execute() 才拿得到，这里没法 unmap，与其返回带前缀的 key 让调用方
             # 误用，不如直接拦住。
             raise NotImplementedError(f"{command} 不支持在 pipeline 中使用，请直接在客户端上调用")
@@ -272,9 +173,7 @@ class PrefixedRedis(_KeyPrefixMixin, Redis):
         ensure_ascii=False 是为了中文按原样存，redis-cli 里能直接读懂；
         分隔符去掉空格是为了省内存，缓存的量大起来这点差别不小。
         """
-        payload = json.dumps(
-            value, ensure_ascii=False, separators=(",", ":"), default=_json_default
-        )
+        payload = json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=json_default)
         return await self.set(key, payload, ex=ex, nx=nx, xx=xx, keepttl=keepttl)
 
     async def get_json(self, key: str, default: Any = None) -> Any:

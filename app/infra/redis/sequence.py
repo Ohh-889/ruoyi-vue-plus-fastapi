@@ -28,7 +28,7 @@ import logging
 from datetime import datetime, time, timedelta
 from enum import StrEnum
 
-from app.infra.redis import PrefixedRedis, get_redis_client
+from app.infra.redis.client import PrefixedRedis, get_redis_client
 
 logger = logging.getLogger(__name__)
 

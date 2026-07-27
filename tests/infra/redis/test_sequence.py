@@ -4,8 +4,8 @@ from datetime import datetime, timedelta
 import pytest
 from fakeredis import FakeAsyncRedis
 
-from app.infra import sequence
-from app.infra.sequence import Period, next_serial, next_value
+from app.infra.redis import sequence
+from app.infra.redis.sequence import Period, next_serial, next_value
 
 from .conftest import PREFIX, FakePrefixedRedis
 
@@ -143,7 +143,7 @@ async def test_serial_grows_past_width_instead_of_failing(
 ) -> None:
     await raw.set(f"{PREFIX}:seq:ORD20250727", "999999")
 
-    with caplog.at_level(logging.WARNING, logger="app.infra.sequence"):
+    with caplog.at_level(logging.WARNING, logger="app.infra.redis.sequence"):
         serial = await next_serial("ORD", client=redis)
 
     assert serial == "ORD202507271000000"

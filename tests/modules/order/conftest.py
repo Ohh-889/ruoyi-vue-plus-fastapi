@@ -1,6 +1,6 @@
 """订单模块测试用的替身。
 
-`InMemoryOrderRepository` **不继承任何东西**就满足了 `OrderRepository`——这正是端口用
+InMemoryOrderRepository 不继承任何东西就满足了 OrderRepository，这是端口用
 Protocol 而不是 ABC 的好处：测试替身和生产实现都不需要 import 领域层的基类。
 """
 

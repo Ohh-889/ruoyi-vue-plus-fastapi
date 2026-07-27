@@ -1,6 +1,6 @@
 """接口测试的装配：把仓储和发号器换成内存实现。
 
-**接口测试不需要 redis** —— 这正是 `api/v1/deps.py` 把装配集中在一处换来的好处。
+接口测试不需要 redis，装配集中在 api/v1/deps.py 一处换来的好处。
 """
 
 from __future__ import annotations

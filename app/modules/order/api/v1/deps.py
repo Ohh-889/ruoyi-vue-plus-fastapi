@@ -1,6 +1,6 @@
 """本模块的装配点：把端口接上具体实现。
 
-**这是整个模块里唯一一处 `domain` 的 Protocol 和 `infrastructure` 的实现同时出现的地方。**
+整个模块里唯一一处 domain 的 Protocol 和 infrastructure 的实现同时出现的地方。
 应用层只声明自己要一个 `OrderRepository`，谁来满足它是接口层在请求边界上决定的。
 
 好处在测试里最明显：`app.dependency_overrides[get_order_repository] = ...` 换成内存实现，

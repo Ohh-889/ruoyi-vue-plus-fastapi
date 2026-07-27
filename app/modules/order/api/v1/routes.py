@@ -1,10 +1,10 @@
 """订单 v1 路由。
 
-接口层只做三件事：解析入参 → 调用例 → 转响应。**这个文件里没有一个 if。**
+接口层只做三件事：解析入参、调用例、转响应。这个文件里没有一个 if。
 "订单能不能取消"这种判断一旦出现在这里，后台管理和定时关单就会各写一遍，迟早不一致。
 
 领域异常也不在这里 try/except：`api/errors.py` 登记了映射，异常处理器统一转成 HTTP，
-并套上 `{code, msg, data}` 信封。所以这里也没有一个 `R.fail`——只有 `R.ok`。
+并套上 {code, msg, data} 信封。所以这里也没有一个 R.fail，只有 R.ok。
 """
 
 from __future__ import annotations
@@ -54,7 +54,7 @@ async def cancel_order(
     return R.ok(OrderResponse.from_view(view))
 
 
-# 查询接口**不标** @oper_log：日志表会被查询撑爆，而且查询没有审计价值（CLAUDE.md 4.1）
+# 查询接口不标 @oper_log：日志表会被查询撑爆，而且查询没有审计价值
 @router.get("/{serial}", response_model=R[OrderResponse])
 async def get_order(serial: str, repo: OrderRepositoryDep) -> R[OrderResponse]:
     view = await queries.get_order(serial, repo=repo)

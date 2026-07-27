@@ -1,6 +1,6 @@
 """订单上下文的值对象。
 
-值对象**不可变、按值相等、没有标识**——两个 100 元就是同一个 100 元，不需要区分是哪一个。
+值对象不可变、按值相等、没有标识：两个 100 元就是同一个 100 元，不需要区分是哪一个。
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ _EXPONENT = Decimal("0.01")
 class Money:
     """金额 + 币种。
 
-    **拒绝 float 入参**：`0.1 + 0.2 != 0.3` 这种事发生在钱上就是对账差一分，而且往往上线
+    拒绝 float 入参：`0.1 + 0.2 != 0.3` 这种事发生在钱上就是对账差一分，而且往往上线
     几个月后才被发现。这里宁可让调用方在开发期就报错，也不做隐式转换。
     """
 
@@ -36,7 +36,7 @@ class Money:
 
     @classmethod
     def of(cls, amount: str | int | Decimal, currency: str = "CNY") -> Money:
-        """从字符串/整数构造。**不要传 float**，理由见类文档。"""
+        """从字符串/整数构造。不要传 float，理由见类文档。"""
         return cls(Decimal(amount), currency)
 
     @classmethod

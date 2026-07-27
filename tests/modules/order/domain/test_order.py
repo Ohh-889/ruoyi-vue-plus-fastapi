@@ -1,6 +1,6 @@
-"""领域层单测：**不起 app、不连 IO、没有一个 await**。
+"""领域层单测：不起 app、不连 IO、没有一个 await。
 
-做不到这一点就说明领域层漏了框架依赖，该回去修架构而不是在测试里补 mock（CLAUDE.md 5）。
+做不到这一点就说明领域层漏了框架依赖，该回去修架构而不是在测试里补 mock。
 """
 
 from __future__ import annotations

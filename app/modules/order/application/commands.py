@@ -1,7 +1,7 @@
-"""写用例。**一个用例就是一个事务边界。**
+"""写用例。一个用例就是一个事务边界。
 
 每个函数的形状都一样：取聚合 → 调领域方法 → 存回 → 发事件 → 转 DTO。
-用例里没有 `if order.status == ...` 这类判断——那些全在聚合里，这里只负责编排。
+用例里没有 if order.status == ... 这类判断，那些全在聚合里，这里只负责编排。
 一旦发现要在这个文件里写业务规则，说明规则该往领域层挪了。
 
 依赖用关键字参数显式传进来，不在函数体里 `get_xxx()` 拿单例：这样单测不用 mock 任何全局
@@ -34,7 +34,7 @@ async def place_order(
 ) -> OrderView:
     """下单。
 
-    单号在**进领域之前**拿好：发号要访问外部资源，而聚合的构造必须是纯的，
+    单号在进领域之前拿好：发号要访问外部资源，而聚合的构造必须是纯的，
     否则 `Order.place` 就没法在单测里脱离 IO 跑。
     """
     lines = tuple(
@@ -78,7 +78,7 @@ async def cancel_order(serial: str, reason: str, *, repo: OrderRepository) -> Or
 
 
 async def _load(serial: str, *, repo: OrderRepository) -> Order:
-    """仓储返回 None 表示"没有"，把它翻译成领域异常是**应用层**的活儿：
+    """仓储返回 None 表示"没有"，把它翻译成领域异常是应用层的活儿：
     仓储不该替调用方决定找不到算不算错误（有些用例找不到是正常的）。"""
     order = await repo.get(serial)
     if order is None:
@@ -87,7 +87,7 @@ async def _load(serial: str, *, repo: OrderRepository) -> Order:
 
 
 def _publish(order: Order) -> None:
-    """事件在**存完之后**取走发布。
+    """事件在存完之后取走发布。
 
     现在只是清空，等接了事件总线（`core/eventbus` 的 Protocol + infra 实现）再把它们投出去。
     先留这一步是因为"什么时候发"比"发到哪"更容易搞错：存之前发，事务回滚了消息已经出去了。

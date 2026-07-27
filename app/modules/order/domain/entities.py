@@ -3,7 +3,7 @@
 这是整个模块唯一守业务不变量的地方：能不能支付、能不能取消、总价怎么算，都只在这里说了算。
 应用层只负责取出聚合、调一个方法、存回去；接口层更是一句业务判断都不写。
 
-**为什么订单值得这样建模，而字典表不值得**（对照 CLAUDE.md 2.3）：订单有状态机、有"已支付
+订单值得这样建模而字典表不值得，是因为订单有状态机、有"已支付
 不能取消"这类规则、有跨字段的计算。规则散到 service 或接口里，第二个入口（后台管理、定时
 关单、对账补偿）就会漏掉一条，而漏掉的那条一定是最贵的那条。
 """
@@ -26,7 +26,7 @@ class OrderStatus(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class OrderLine:
-    """订单行。下单那一刻的价格必须**快照**在这里，不能只存 sku 事后去查商品表——
+    """订单行。下单那一刻的价格必须快照在这里，不能只存 sku 事后去查商品表：
     商品调价之后，历史订单的金额不能跟着变。"""
 
     sku: str
@@ -86,7 +86,7 @@ class Order:
 
     @property
     def total(self) -> Money:
-        """按行小计求和。**不存字段而是每次算**——存下来就有和明细对不上的可能，
+        """按行小计求和。不存字段而是每次算，存下来就有和明细对不上的可能，
         而订单行是不可变的，重算的成本可以忽略。"""
         total = Money.zero(self.lines[0].unit_price.currency)
         for line in self.lines:
@@ -94,7 +94,7 @@ class Order:
         return total
 
     def pay(self, *, now: datetime) -> None:
-        """支付。只有待支付的订单能付，重复支付要拦住而不是幂等放行——
+        """支付。只有待支付的订单能付，重复支付要拦住而不是幂等放行：
         真出现第二次支付请求，说明上游有 bug 或有人重放，放行会造成重复扣款。"""
         if self.status is not OrderStatus.PENDING:
             raise OrderStateConflict(f"订单 {self.serial} 当前是 {self.status}，不能支付")
@@ -103,7 +103,7 @@ class Order:
         self.events.append("order.paid")
 
     def cancel(self, reason: str, *, now: datetime) -> None:
-        """取消。**已支付的订单不能在这里取消**——那是退款流程，涉及资金流向，
+        """取消。已支付的订单不能在这里取消，那是退款流程，涉及资金流向，
         必须走单独的用例，不能和"用户点了取消"共用一条路径。"""
         if self.status is OrderStatus.PAID:
             raise OrderStateConflict(f"订单 {self.serial} 已支付，请走退款流程")

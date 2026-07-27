@@ -30,11 +30,23 @@ app/
 ├── config.py                  # 配置（含 api_prefix，默认 /api）
 ├── core/                      # 技术内核：无 IO、无外部连接
 │   ├── exceptions.py          # 异常 → 状态码/业务码/文案 映射表
+│   ├── fieldcrypt.py          # 字段落库加解密：密钥环、轮换、blind index
 │   ├── codes.py               # 与前端约定的协议码（成功码、登出/续签流程码）
 │   ├── response.py            # 统一响应信封 R[T]
 │   ├── pagination.py          # 分页入参 PageQuery / 出参 Page[T]
+│   ├── crypto/                # 接口传输加解密
+│   │   ├── envelope.py        # 算法：RSA 包 AES 密钥 + AES-GCM 包 body
+│   │   ├── messages.py        # 报文：换请求体/响应体，重算内容相关的头
+│   │   └── route.py           # 策略：CryptoRoute + @api_encrypt
 │   └── operlog/               # 操作日志
 ├── infra/                     # 技术实现：持有连接、要挂进 lifespan
+│   ├── db/
+│   │   └── types.py           # 加密列类型 EncryptedStr / BlindIndex
+│   ├── mail/                  # 邮件设施：发信客户端 + 拼信 + 身份解析
+│   │   ├── client.py          # 发信流程、SMTP transport、异常翻译
+│   │   ├── config.py          # SMTP 配置、按次账号、发件身份回落
+│   │   ├── message.py         # 按 RFC 5322 拼 EmailMessage
+│   │   └── exceptions.py      # 三类邮件异常和它们的 HTTP 映射
 │   └── redis/                 # redis 设施：客户端 + 建在它上面的能力
 │       ├── client.py          # key 自动加前缀的 redis 客户端
 │       ├── keyspec.py         # 每个命令的 key 长在第几个参数上
@@ -42,7 +54,7 @@ app/
 │       └── sequence.py        # 业务单号发号器
 └── api/
     ├── router.py              # 汇总各版本路由
-    ├── deps.py                # 共享依赖（RedisDep）
+    ├── deps.py                # 共享依赖（RedisDep / MailerDep）
     ├── exception_handlers.py  # 按映射表构造统一信封的错误响应
     └── v1/
         ├── router.py          # 汇总 v1 各模块路由
@@ -54,7 +66,7 @@ tests/                         # 目录结构与 app/ 一一对应
 ├── conftest.py                # client / v1_prefix fixture
 ├── core/
 ├── infra/
-└── api/v1/
+└── api/v1/                    # 测试结构镜像源码，core/crypto/ 对 core/crypto/
 ```
 
 ### 业务模块放哪
@@ -331,6 +343,242 @@ await next_value("quota:user:1", ttl=timedelta(days=1))  # 1, 2, 3… 也可以�
 
 **这个接口还没有限流**，而 RuoYi 在它上面挂了 `@RateLimiter(60s / 10 次 / IP)`：画图是
 CPU 活（约 1ms/张），接上限流设施后要补。细节见 `app/modules/captcha/README.md`。
+
+## 接口传输加解密
+
+给个别接口（登录、改密码、实名信息提交）加一层传输加密，让密码这类内容不以明文出现在
+浏览器 devtools、网关访问日志和抓包里。
+
+```python
+from fastapi import APIRouter
+
+from app.core.crypto import CryptoRoute, api_encrypt
+
+router = APIRouter(route_class=CryptoRoute)
+
+
+@router.post("/login")
+@api_encrypt()
+async def login(payload: LoginRequest) -> R[LoginResponse]: ...
+```
+
+和 `OperLogRoute` 一样，`route_class` 不从父路由继承，每个 router 都要自己声明。两者可以
+叠加，`CryptoRoute` 要放在前面，否则操作日志记到的是一段 base64：
+
+```python
+class SecureRoute(CryptoRoute, OperLogRoute): ...
+```
+
+**先想清楚它挡的是什么。** 公钥在前端 JS 里，AES 密钥也是前端生成的，攻击者照样能构造出
+合法密文。它挡的是明文落到日志和抓包里，不是主动攻击——**别把它当成认证或授权的替代**。
+
+### 报文格式
+
+两层信封，RSA 只用来传一次性 AES 密钥：
+
+```
+请求头  X-Encrypt-Key: base64( RSA-OAEP-SHA256(服务端公钥, aesKey) )
+请求体  base64( nonce(12B) || AES-256-GCM(aesKey, 明文 JSON) )
+```
+
+响应加密（`@api_encrypt(response=True)`）方向相反，用配置里的 `API_CRYPTO_PUBLIC_KEY`
+加密，前端拿配对的私钥解。
+
+前端用浏览器原生 WebCrypto 就能实现，不需要引 crypto-js：
+
+```js
+const aesKey = crypto.getRandomValues(new Uint8Array(32));
+const nonce  = crypto.getRandomValues(new Uint8Array(12));
+const key    = await crypto.subtle.importKey('raw', aesKey, 'AES-GCM', false, ['encrypt']);
+const ct     = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce }, key, body);
+// header = base64(RSA-OAEP 加密 aesKey), body = base64(nonce ‖ ct)
+```
+
+**这套报文和 RuoYi 的不兼容**，前端不能直接照抄 RuoYi 的实现。RuoYi 用的是 AES/ECB：
+相同明文出相同密文，而且密文被改也照样能解出一段垃圾，业务代码分辨不了。GCM 两个问题都
+没有，代价只是前端要重写十几行。
+
+### 配置
+
+| 配置项 | 说明 |
+| --- | --- |
+| `API_CRYPTO_HEADER` | 密钥头的名字，和前端约定的契约，改要两边一起改 |
+| `API_CRYPTO_PRIVATE_KEY` | 解请求用的 RSA 私钥（PEM，换行写成 `\n`），前端持有配对公钥 |
+| `API_CRYPTO_PUBLIC_KEY` | 加密响应用的 RSA 公钥，前端持有配对私钥。**和上面不是一对** |
+
+```bash
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out server.pem
+openssl pkey -in server.pem -pubout -out server.pub
+```
+
+### 约定与已知缺口
+
+- **只有标了 `@api_encrypt` 的接口参与**。没标的接口带上密钥头也不会被解密——这一点和
+  RuoYi 相反，它是全局 filter，任何 PUT/POST 带上头都会走解密路径。
+- **标了却没配密钥，应用直接启动失败。** 一个"必须加密"却在收明文的接口，从响应上是看不出
+  来的，所以宁可起不来。RuoYi 那个 `api-decrypt.enabled=false` 会让强制加密无声消失。
+- **默认只加密请求，不加密响应。** 返回值加密会让线上抓包排查失去手段，要按接口单独开。
+- **异常响应不加密。** 异常处理器跑在路由之外，`CryptoRoute` 看不到它产生的响应。所以错误
+  信封始终是明文，别在错误文案里放敏感内容（本来也不该放，见「异常映射」）。
+- **前端要读响应头就得配 CORS。** 跨域时在 `CORSMiddleware` 的 `expose_headers` 里加上
+  `X-Encrypt-Key`，不然浏览器读不到它。这里不替 CORS 中间件下决定。
+- 加密逻辑本身在 `app/core/crypto/envelope.py`，不依赖框架也不读配置，可以单独拿去用。
+
+## 字段落库加密
+
+敏感字段写进库之前加密，读出来自动解密。在模型上声明一次就够，业务代码拿到的一直是明文。
+
+```python
+from app.infra.db.types import BlindIndex, EncryptedStr, register_blind_index_sync
+
+
+class SysUser(Base):
+    phone: Mapped[str] = mapped_column(EncryptedStr(256))
+    phone_index: Mapped[str] = mapped_column(BlindIndex("phone"), index=True)
+```
+
+```python
+register_blind_index_sync()  # 建 sessionmaker 的地方调一次，重复调无害
+
+session.add(SysUser(phone="13800138000"))  # 只赋源列，索引列自动跟上
+session.scalars(select(SysUser).where(SysUser.phone_index == "13800138000"))  # 查询传原文
+```
+
+`BlindIndex("phone")` 里的 `"phone"` 是取值的源列。`register_blind_index_sync()` 挂一个
+`before_flush` 监听器，flush 前把源列的值抄进索引列 —— 源列没改动的 flush 不会碰它，
+改个用户名不会白带一列进 UPDATE。
+
+**这一步不能省。** 不装监听器时两列就是互不相干的数据，漏赋不报错：行照样写进去、索引是
+NULL、那个人从此查不到；改了 `phone` 忘了改索引更糟 —— 索引指向旧值，新号查不到、旧号
+查得到但取出来是新号。两种都不抛异常，往返读写的测试也全过。
+
+密文格式是 `enc:v1:<密钥id>:<base64(nonce‖密文‖tag)>`，AES-256-GCM。
+
+### 为什么要多一列索引
+
+nonce 每次随机，同一个手机号两次加密结果不同 —— 这挡住了"密文一样就是同一个人"的推断，
+代价是加密列**没法直接做 WHERE 等值查询**。`BlindIndex` 存的是 `HMAC-SHA256(索引密钥, 原文)`，
+写入和查询条件都会走同一个 HMAC，所以查得到。
+
+用 HMAC 不用裸 SHA256：手机号一共就那么多个，裸哈希能直接穷举反推。加了密钥之后，
+只拿到库、拿不到密钥的人算不出来。
+
+**只支持等值查询**，前缀匹配、范围查询、排序都做不了，这是方案的固有限制不是实现偷懒。
+另外写入和查询要用同一种归一化形式（大小写、空格、区号），否则同一个人会算出两个索引值 ——
+归一化是业务的事，`blind_index()` 不替你决定。
+
+### 密钥和轮换
+
+| 配置项 | 说明 |
+| --- | --- |
+| `FIELD_CRYPTO_KEYS` | `id1:base64密钥,id2:base64密钥`，32 字节。`openssl rand -base64 32` |
+| `FIELD_CRYPTO_ACTIVE_KEY` | 新数据用哪个 id 写 |
+| `FIELD_CRYPTO_INDEX_KEY` | blind index 的 HMAC 密钥，和上面那组分开 |
+
+密文里带着密钥 id，所以轮换是加一个新密钥、把 `ACTIVE_KEY` 指过去，**旧密钥留在配置里**，
+旧数据照样解得开，不用停机重刷全表。
+
+**用过的密钥 id 永远不能删。** 删掉那批行就再也打不开了，`UnknownKeyId` 会把丢的是哪个 id
+和现有哪些 id 都写在异常里，但找回旧密钥是唯一的出路。
+
+索引密钥换掉的话，所有索引列都要重算一遍，期间按加密字段的等值查询查不到数据 ——
+所以它和数据密钥分开，轮换数据密钥不影响索引。
+
+### 约定与已知缺口
+
+- **加密列的长度按密文算。** 大约是明文字节数的 4/3 再加 60。留小了数据库静默截断，
+  然后这列就永久解不开了。11 位手机号给 128，200 字地址给 512。
+- **读到明文默认报错**（`PlaintextInEncryptedColumn`）。存量数据迁移期把列声明成
+  `EncryptedStr(256, allow_plaintext_reads=True)`，读出来重存一遍，迁完就关掉。
+  静默返回明文的话，加密链路整个坏掉都不会有人发现。
+- **批量 UPDATE 不会同步索引。** 监听器挂在 ORM 的 flush 上，`session.execute(update(...))`
+  这种直接发 SQL 的写法根本不经过它，索引会停在旧值。要改加密字段就走 ORM 改对象，
+  非要批量的话自己把两列一起更新。这条有测试钉着（`test_bulk_update_does_not_sync_the_index`）。
+- **索引密钥换了要重刷所有索引列。** 期间按加密字段的等值查询查不到数据。
+- 解不开一律是 500 而不是 4xx：那是服务端密钥配错或数据被改过，跟调用方传了什么无关。
+  堆栈进日志，客户端只拿到"服务内部错误"。
+- 加解密逻辑在 `app/core/fieldcrypt.py`，不依赖 SQLAlchemy。要给 redis 或别的存储加密字段，
+  直接调 `encrypt()` / `decrypt()`，不用经过列类型。
+
+## 邮件发送
+
+```python
+from app.infra.mail import Attachment, MailAccount, get_mailer
+
+message_id = await get_mailer().send(
+    to=["someone@example.com"],
+    subject="验证码",
+    text="您的验证码是 123456，5 分钟内有效。",  # 纯文本正文，必填
+    html="<p>您的验证码是 <b>123456</b></p>",  # 可选，带上就是双版本
+    attachments=[Attachment("报表.xlsx", xlsx_bytes)],
+    account=MailAccount(user="sales@example.com", password="授权码"),  # 可选，按次换发件邮箱
+)
+```
+
+接口里用 `MailerDep`，非请求场景（定时任务、CLI）用 `get_mailer()` 单例。
+
+**返回值是这封信的 Message-ID，请记进业务日志。** 用户报"没收到"时，凭它能在本模块日志、
+服务商投递记录和退信报文里定位到同一封信；只有时间戳和收件人是对不准的。
+
+### 几个不显眼但影响投递的地方
+
+- **自动补 `Date` 和 `Message-ID`。** RFC 5322 里 `Date` 必填，两者标准库和 aiosmtplib 都不
+  会替你加。正经邮件客户端都加，不加的基本只有脚本群发，于是"两者皆无"成了反垃圾引擎很强
+  的负面特征。`Message-ID` 的域名取发件地址的，不用 `make_msgid` 默认的本机 hostname
+  （容器里那是一串随机 ID，和发件域对不上同样扣分）。
+- **`text` 是必填参数，`html` 才是可选的。** 只有 `text/html` 的信在纯文本客户端里是空白，
+  反垃圾评分也扣。把纯文本设成必填，"忘了写纯文本版"在类型上就不成立。
+- **`MAIL_SSL` 和 `MAIL_STARTTLS` 同时开会在启动时报错**，不是等发第一封信才炸。
+- **两个都关时仍会机会性升级到 STARTTLS**（只要服务器支持）。传给 aiosmtplib 的是 `None`
+  而不是 `False`，后者是"明确禁止升级"，会让 25 端口上的账号密码走明文。
+
+### 按次换发件账号
+
+`MailAccount` 是不可变值对象，每次发信现构造，不去改共享配置，并发和连发都不会串味。
+回落规则有两条，都是为了不让 `From` 和 SMTP 登录身份对不上（多数服务商会以伪造发件人拒收）：
+
+- 账号和密码作为一对整体覆盖。只换 `user` 却沿用配置里的密码，登录必然失败，而 SMTP 的认证
+  错误看不出是哪一半配错了。
+- `from_addr` 空缺时先回落到本次的 `user`，再考虑 `MAIL_FROM`。只传账号密码换邮箱发信是最
+  常见的用法，此时信上署名必须跟着换。
+
+只能换身份，换 SMTP 服务器请另建一个 `Mailer`。
+
+### 异常按"重试有没有用"分三类
+
+| 异常 | 对外 | 什么时候 |
+| --- | --- | --- |
+| `MailConfigError` | 500 | 没启用、TLS 开关冲突、认证失败。要人改配置 |
+| `MailMessageError` | 400 | 标题带换行、地址不合法、收件人被服务器拒绝。重发一样 |
+| `MailDeliveryError` | 503 + `Retry-After` | 连不上、超时、对方限流。稍后重试通常能成 |
+
+SMTP 自己的异常层级按协议阶段分（连接、认证、命令响应），映射不到这个问题上，所以发信时会
+翻译一遍。认不出的异常原样上抛，不会被包成 `MailDeliveryError` —— 那样会让调用方以为重试
+有用，也把真正的 bug 藏进一个看起来正常的 503。
+
+### 测试怎么塞假的
+
+配置和 transport 都从构造参数进来，不在方法里读全局 settings：
+
+```python
+Mailer(MailConfig(host="smtp.example.com", user="ops@example.com"), transport=FakeTransport())
+```
+
+单测因此不用起 SMTP 服务器，也不会因为对方限流而随机失败。将来要按租户用不同的 SMTP，
+每个租户建一个 `Mailer` 即可。
+
+### 配置与已知缺口
+
+| 配置项 | 默认 | 说明 |
+| --- | --- | --- |
+| `MAIL_ENABLED` | `false` | 关着时调用发信抛错，不静默丢弃 |
+| `MAIL_HOST` / `MAIL_PORT` | - / `465` | 465 配 SSL，587 配 STARTTLS |
+| `MAIL_USER` / `MAIL_PASSWORD` | 空 | 多数服务商这里填授权码。留空表示服务器不需要认证 |
+| `MAIL_FROM` | 空 | 留空回落到 `MAIL_USER`，可写成 `客服 <no-reply@example.com>` |
+| `MAIL_TIMEOUT` | `10` | 发信在请求里同步等待，调大会把连接池占死 |
+
+不支持 Bcc 和 Reply-To；失败不重试（在请求里 sleep 重试只会让超时问题更糟，要重试请挂后台
+队列）；模板渲染由调用方自己做；每次发信新建连接，不复用。
 
 ## 异常映射
 

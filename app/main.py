@@ -6,8 +6,10 @@ from fastapi import FastAPI
 from app.api.exception_handlers import register_exception_handlers
 from app.api.router import router
 from app.config import get_settings
+from app.core.exceptions import register_error_mappings
 from app.core.operlog import close_recorder
 from app.infra.redis import close_redis_client, get_redis_client
+from app.modules.order.api.errors import ORDER_ERROR_MAPPINGS
 
 settings = get_settings()
 
@@ -29,5 +31,9 @@ app = FastAPI(
     version="0.1.0",
     lifespan=lifespan,
 )
+
+# 组装根：各模块的领域异常映射必须在注册处理器**之前**登记进去。
+# 模块多起来之后，这几行会挪进 app/bootstrap/（CLAUDE.md 2.5）。
+register_error_mappings(ORDER_ERROR_MAPPINGS)
 register_exception_handlers(app)
 app.include_router(router, prefix=settings.api_prefix)

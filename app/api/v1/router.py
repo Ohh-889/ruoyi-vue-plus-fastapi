@@ -3,7 +3,11 @@
 from fastapi import APIRouter
 
 from app.api.v1.endpoints import general, health
+from app.modules.order.api.v1.routes import router as order_router
 
 router = APIRouter()
+# 无主接口（不属于任何业务上下文）
 router.include_router(general.router)
 router.include_router(health.router)
+# 业务模块：路由定义在模块自己的 api/ 里，这里只负责挂载（CLAUDE.md 2.2）
+router.include_router(order_router)

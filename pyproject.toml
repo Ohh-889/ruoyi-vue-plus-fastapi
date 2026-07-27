@@ -5,6 +5,7 @@ description = "FastAPI backend service"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "captcha>=0.7.1",
     "fastapi>=0.116.0",
     "pydantic-settings>=2.10.0",
     "redis>=6.0.0",

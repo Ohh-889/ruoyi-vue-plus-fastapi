@@ -60,9 +60,7 @@ async def test_taking_an_unknown_id_returns_none(store: RedisCaptchaStore) -> No
     assert await store.take("never-saved") is None
 
 
-async def test_the_answer_expires_on_its_own(
-    store: RedisCaptchaStore, raw: FakeAsyncRedis
-) -> None:
+async def test_the_answer_expires_on_its_own(store: RedisCaptchaStore, raw: FakeAsyncRedis) -> None:
     # 过期由 redis 负责，不需要清理任务——所以必须确认 TTL 真的设上了
     await store.save("abc", CaptchaCode("AB12"))
 

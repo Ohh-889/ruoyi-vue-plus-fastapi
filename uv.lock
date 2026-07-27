@@ -577,6 +577,7 @@ name = "skroc-fast"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "anyio" },
     { name = "captcha" },
     { name = "fastapi" },
     { name = "pydantic-settings" },
@@ -595,6 +596,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "anyio", specifier = ">=4.0" },
     { name = "captcha", specifier = ">=0.7.1" },
     { name = "fastapi", specifier = ">=0.116.0" },
     { name = "pydantic-settings", specifier = ">=2.10.0" },

@@ -59,8 +59,9 @@ tests/                         # 目录结构与 app/ 一一对应
 
 ### 业务模块放哪
 
-业务代码**按限界上下文垂直切分**，一个上下文一个目录，内部再分层。仓库里带了一个可运行的
-示例模块 `app/modules/order/`（下单 / 支付 / 取消 / 查询，接真业务时可以整个删掉）：
+业务代码**按限界上下文垂直切分**，一个上下文一个目录，内部再分层。仓库里带了两个可运行的
+模块：`app/modules/captcha/`（图形验证码，见下文）和示例模块 `app/modules/order/`
+（下单 / 支付 / 取消 / 查询，接真业务时可以整个删掉）：
 
 ```
 app/modules/order/              # 一个限界上下文
@@ -258,6 +259,35 @@ await next_value("quota:user:1", ttl=timedelta(days=1))  # 1, 2, 3… 也可以�
 
 领域层不要直接 import 它——定义一个端口，在 `infrastructure/` 里包一层（范例见
 `app/modules/order/infrastructure/serials.py`），换成数据库序列时只改那一个文件。
+
+## 图形验证码
+
+`GET /api/v1/auth/code` 出一张验证码（对标 RuoYi 的 `CaptchaController.getCode()`）：
+
+```json
+{ "code": "0000", "msg": "ok",
+  "data": { "captcha_enabled": true, "uuid": "9f2c…", "img": "iVBORw0KGgo…" } }
+```
+
+`img` 是 PNG 的 base64，**不带** `data:image/png;base64,` 前缀，前端自己拼；`uuid` 登录时
+原样带回来。关闭验证码时 `captcha_enabled` 为 `false`、另外两个字段是 `null`，接口不出图也
+不写 redis。
+
+| 配置项 | 默认 | 说明 |
+| --- | --- | --- |
+| `CAPTCHA_ENABLED` | `true` | 关掉等于登录失去唯一的机器人防线，只在内网/本地开发时关 |
+| `CAPTCHA_TYPE` | `char` | `char` 字符验证码 / `math` 算术验证码（图上是 `3+5=?`，答案填 8） |
+| `CAPTCHA_CHAR_LENGTH` | `4` | 字符验证码位数 |
+| `CAPTCHA_NUMBER_LENGTH` | `1` | 算术验证码每个操作数的位数，给人心算别调大 |
+| `CAPTCHA_EXPIRE_MINUTES` | `2` | 有效期，对齐 RuoYi 的 `CAPTCHA_EXPIRATION` |
+
+**校验没有独立接口**：答案由登录用例内部调
+`app.modules.captcha.application.commands.verify_captcha` 消费——单开一个校验接口等于给
+攻击者一个不用账号密码就能无限试答案的靶子。答案取出即作废（`GETDEL`），答错也一样，
+必须换一张新图。
+
+**这个接口还没有限流**，而 RuoYi 在它上面挂了 `@RateLimiter(60s / 10 次 / IP)`：画图是
+CPU 活（约 1ms/张），接上限流设施后要补。细节见 `app/modules/captcha/README.md`。
 
 ## 异常映射
 

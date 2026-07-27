@@ -3,7 +3,9 @@ from collections.abc import AsyncIterator, Iterator, Sequence
 import pytest
 from fastapi import APIRouter, FastAPI, HTTPException
 from httpx import ASGITransport, AsyncClient
+from redis.exceptions import ConnectionError as RedisConnectionError
 
+from app.api.exception_handlers import register_exception_handlers
 from app.core.operlog import (
     BusinessType,
     OperLogEvent,
@@ -76,6 +78,11 @@ def build_app() -> FastAPI:
     async def denied() -> dict:
         raise HTTPException(status_code=403, detail="没有权限")
 
+    @router.post("/redis-down")
+    @oper_log("用户管理", business_type=BusinessType.UPDATE)
+    async def redis_down() -> dict:
+        raise RedisConnectionError("Error connecting to redis-master.internal:6379.")
+
     @router.post("/upload")
     @oper_log("用户管理", business_type=BusinessType.IMPORT)
     async def upload() -> dict:
@@ -86,6 +93,7 @@ def build_app() -> FastAPI:
         return {"ok": True}
 
     app = FastAPI()
+    register_exception_handlers(app)
     app.include_router(router)
     return app
 

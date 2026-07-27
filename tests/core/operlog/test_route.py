@@ -99,6 +99,22 @@ async def test_unhandled_exception_is_recorded_and_reraised(
     assert event.json_result is None
 
 
+async def test_mapped_exception_is_recorded_with_the_status_the_client_got(
+    client: AsyncClient, recorder: OperLogRecorder, sink: CollectingSink
+) -> None:
+    """redis 连不上会被异常处理器转成 503，审计日志不能还记成 500。"""
+    response = await client.post("/redis-down")
+    await drain(recorder)
+
+    assert response.status_code == 503
+    (event,) = sink.events
+    assert event.status is OperStatus.FAIL
+    assert event.status_code == 503
+    # 对外脱敏，但审计日志要留下排查用的原文
+    assert "redis-master.internal" in (event.error_msg or "")
+    assert "redis-master.internal" not in response.text
+
+
 async def test_http_exception_keeps_its_status_code(
     client: AsyncClient, recorder: OperLogRecorder, sink: CollectingSink
 ) -> None:

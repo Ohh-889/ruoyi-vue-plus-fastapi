@@ -20,6 +20,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from app.config import get_settings
+from app.core.exceptions import status_code_for
 from app.core.operlog import payload
 from app.core.operlog.decorator import get_log_meta
 from app.core.operlog.recorder import get_recorder
@@ -141,11 +142,17 @@ def _build_event(
 
 
 def _resolve_outcome(response: Response | None, exc: Exception | None) -> tuple[int, str | None]:
+    """异常发生在异常处理器之前，所以状态码要自己算出来，不能等响应。
+
+    走 status_code_for 而不是一律记 500：注册过异常处理器的类型（如 redis 连不上会转成
+    503）真实返回的不是 500，审计日志记错状态码比不记更误导人。
+    error_msg 保留原始异常信息——那是给排查用的，和返回给客户端的通用文案是两回事。
+    """
     if exc is None:
         return (response.status_code if response is not None else 200), None
     if isinstance(exc, HTTPException):
         return exc.status_code, payload.truncate(str(exc.detail))
-    return 500, payload.truncate(f"{type(exc).__name__}: {exc}")
+    return status_code_for(exc), payload.truncate(f"{type(exc).__name__}: {exc}")
 
 
 def client_ip(request: Request) -> str | None:

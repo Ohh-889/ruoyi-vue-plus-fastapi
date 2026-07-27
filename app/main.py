@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from app.api.exception_handlers import register_exception_handlers
 from app.api.router import router
 from app.config import get_settings
 from app.core.operlog import close_recorder
@@ -28,4 +29,5 @@ app = FastAPI(
     version="0.1.0",
     lifespan=lifespan,
 )
+register_exception_handlers(app)
 app.include_router(router, prefix=settings.api_prefix)

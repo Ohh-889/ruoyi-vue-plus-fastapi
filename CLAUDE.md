@@ -18,7 +18,7 @@
 | 包管理 | uv（**不要用 pip / poetry**，锁文件是 `uv.lock`） |
 | Web | FastAPI + Uvicorn |
 | 配置 | pydantic-settings（`app/config.py`） |
-| 缓存 | redis-py asyncio（`app/core/redis.py`） |
+| 缓存 | redis-py asyncio（`app/infra/redis.py`） |
 | Lint/Format | Ruff（line-length 100，规则 `E,F,I,UP,B`） |
 | 测试 | pytest + pytest-asyncio（`asyncio_mode = "auto"`） |
 
@@ -70,13 +70,19 @@ app/
 ├── api/                    # 接口适配层
 │   ├── router.py           # 汇总各 API 版本
 │   ├── deps.py             # 共享依赖（RedisDep 等）
+│   ├── exception_handlers.py  # 按映射表把异常转成 HTTP 响应
 │   └── v1/
 │       ├── router.py       # 汇总 v1 各模块路由
-│       └── endpoints/      # 一个业务模块一个文件
-└── core/                   # 跨模块技术设施，不含任何业务概念
+│       └── endpoints/      # 只放不属于任何业务上下文的接口（health、根路由）
+├── core/                   # 技术内核：无 IO、无外部连接，import 就能用
+│   ├── exceptions.py       # 异常 → 状态码/对外文案 映射表
+│   └── operlog/            # 操作日志（声明 / 拦截 / 落库 三层解耦）
+└── infra/                  # 技术实现：持有连接、要挂进 lifespan
     ├── redis.py            # key 自动加前缀的客户端
-    └── operlog/            # 操作日志（声明 / 拦截 / 落库 三层解耦）
+    └── sequence.py         # 业务单号发号器（redis INCR）
 ```
+
+`core/` 和 `infra/` 的分界见 2.5，两者都不含任何业务概念。
 
 业务代码**按限界上下文垂直切分**，每个上下文内部再分层：
 
@@ -87,25 +93,48 @@ app/modules/<bounded_context>/          # 例：app/modules/user/
 │   ├── value_objects.py    # 值对象（不可变、按值相等），用 frozen dataclass
 │   ├── services.py         # 领域服务：跨实体、放哪个实体都别扭的业务规则
 │   ├── repositories.py     # 仓储 **接口**（Protocol），只描述领域需要什么
+│   ├── ports.py            # 仓储之外的端口（发号器、外部服务），同样是 Protocol
 │   ├── events.py           # 领域事件
 │   └── exceptions.py       # 领域异常（不带 HTTP 状态码！）
 ├── application/
 │   ├── commands.py         # 写用例：一个用例一个类/函数，是事务边界
 │   ├── queries.py          # 读用例：可以绕开领域层直接查，不必强套聚合
 │   └── dto.py              # 应用层出入参（与 API schema 分开，见 2.4）
-└── infrastructure/
-    ├── models.py           # ORM 模型（持久化关注点，**不是**领域实体）
-    ├── repositories.py     # 仓储实现，实现 domain/repositories.py 的 Protocol
-    └── ...                 # 外部服务适配器（短信、支付、对象存储）
+├── infrastructure/
+│   ├── models.py           # ORM 模型（持久化关注点，**不是**领域实体）
+│   ├── repositories.py     # 仓储实现，实现 domain/repositories.py 的 Protocol
+│   └── ...                 # 外部服务适配器（短信、支付、对象存储）
+└── api/                    # 本上下文的接口层，跟着业务走而不是放全局 app/api/
+    ├── errors.py           # 本模块领域异常 → HTTP 的映射表
+    └── v1/
+        ├── routes.py       # APIRouter(route_class=OperLogRoute)，只做解析/调用例/转响应
+        ├── deps.py         # 装配：端口 ← 具体实现，全模块唯一一处
+        └── schemas.py      # 对外契约（Pydantic），改动 = 破坏兼容
 ```
+
+**现成的完整范例：`app/modules/order/`**（示例模块，接真业务时可以整个删掉）。新写模块时
+照着它抄，比照着上面的树抄准确 —— 它是跑得通、有测试覆盖的。每个模块还要写一个
+`README.md`，说明对外入口、发出的事件、业务规则在哪、有哪些临时实现。
 
 **为什么按上下文切分而不是全局的 `app/domain/` + `app/application/`：** 企业项目的
 变更几乎总是"改某个业务"而不是"改所有实体"，垂直切分让一次需求的改动集中在一个目录里，
 也让后面拆服务时可以整包搬走。代价是模块间复用要走显式接口 —— 这个代价是想要的。
 
+**路由也归模块，不放全局 `app/api/v1/endpoints/`：** 同一条理由对接口层同样成立 ——
+需求是"给订单加个取消接口"，不是"改所有路由"。集中放的话，20 个模块之后 `endpoints/`
+会变成一个谁都不敢删文件的目录，拆服务时还要先把路由从里面捞出来。
+注意**接口层这一层没有消失、职责一点没变**，只是物理位置跟着业务走 —— 分层是逻辑概念，
+不等于必须按层建顶级目录。
+
+全局 `app/api/` 因此只留**真正跨模块、不属于任何业务**的东西：`router.py`（汇总挂载）、
+`deps.py`、`exception_handlers.py`、`middleware/`，以及 health 这类无主接口。
+新增业务模块时只动两处：`app/api/v1/router.py` 加一行 `include_router`，
+`app/main.py` 加一行 `register_error_mappings`，其余全部写在模块自己的目录内。
+
 **跨模块调用规则：** A 模块只能通过 B 模块的**应用层**入口或领域事件访问 B，
-**绝不允许**跨模块 import 对方的 `domain/` 或 `infrastructure/`。发现需要跨模块直连
-实体时，说明限界上下文划错了，先讨论边界再动手。
+**绝不允许**跨模块 import 对方的 `domain/`、`infrastructure/` 或 `api/`。发现需要跨模块直连
+实体时，说明限界上下文划错了，先讨论边界再动手。复用对方的 schema 也不行 —— 那是 B 对**外部
+调用方**的契约，A 跟着它变等于把两个模块的发版绑死；要什么字段就在自己这边声明。
 
 ### 2.3 什么时候**不要**上 DDD
 
@@ -123,7 +152,7 @@ app/modules/<bounded_context>/          # 例：app/modules/user/
 
 | 对象 | 位置 | 职责 |
 | --- | --- | --- |
-| API Schema（Pydantic） | `api/v1/schemas/` | 对外契约，**改动 = 破坏兼容**，受版本约束 |
+| API Schema（Pydantic） | `<ctx>/api/v1/schemas.py` | 对外契约，**改动 = 破坏兼容**，受版本约束 |
 | 应用层 DTO | `application/dto.py` | 用例出入参，与传输协议无关 |
 | 领域实体/值对象 | `domain/` | 业务不变量，**不能**为了序列化改结构 |
 | ORM 模型 | `infrastructure/models.py` | 表结构，为查询和索引服务 |
@@ -131,6 +160,58 @@ app/modules/<bounded_context>/          # 例：app/modules/user/
 它们看起来字段重复 —— 这是刻意的。让实体直接当 ORM 模型或响应体，等于把数据库结构和
 对外 API 焊死在业务规则上，是这类项目最常见的腐化起点。转换写在边界上（仓储负责
 实体 ↔ ORM，接口层负责 DTO ↔ Schema）。
+
+### 2.5 `core/` 和 `infra/` 怎么分，以及后面还会长出什么
+
+**切分标准：会不会碰 IO / 持有连接。** 新加一个技术设施时按这张表放，不要按"感觉"。
+
+| 目录 | 判据 | 例子 |
+| --- | --- | --- |
+| `core/` | 无 IO、无连接，import 就能用，单测里随便调 | 异常映射表、密码哈希、分页、operlog 采集端 + `LogSink` Protocol |
+| `infra/` | 碰 IO、持有连接、要挂进 lifespan、测试里要换成 fake | redis 客户端、单号发号器、DB engine/session、MQ、对象存储、短信网关、`LogSink` 的落库实现 |
+
+**不要用"技术 vs 业务"当标准** —— 这一层里全是技术，等于没有标准，最后什么都往 `core/` 扔。
+换成这条判据以后结论很硬：`redis.py` 持有连接池、有 `close_redis_client()`，是 infra；
+`sequence.py` 自己不持有连接，但每次发号都要 `await redis.eval`，**做 IO 就是 infra**，
+放 `core/` 会让 `core → infra` 反向依赖，把下面第一条分层契约直接踩坏。
+
+反过来 operlog **整个留在 `core/`**：它的 `StdoutSink` 只写 logger，不碰任何外部连接。
+将来接数据库的 `DbSink` 才是 infra，届时放 `infra/operlog.py`，采集层一行不改。
+
+**后面还会长出两个目录，到了再建，不要提前：**
+
+1. 出现**第二个进程入口**（worker / CLI）→ 建 `app/bootstrap/`，把 lifespan 的启停顺序和
+   "端口 ← 实现"的注入（`set_recorder(DbSink())` 这类）收敛到一处。否则组装逻辑会被复制，
+   而"先排空日志队列再关 redis"这种知识必须只有一个家。
+2. `infra/` 里同一类设施超过一个文件（DB 的 engine / session / base model / 自定义列类型）
+   → 从平铺文件升级成子包 `infra/db/`，redis 同理。**一个文件够用时不要建包。**
+
+另外，只有 **3 个以上模块出现同一个基类需求**时才提 `app/shared/`（`Entity`、`AggregateRoot`
+这类），而且里面只能放**没有业务语义**的东西 —— `Money`、`BaseUser` 属于某个上下文，
+共享它等于把两个上下文焊死。两个模块各写一遍基类，比过早统一便宜得多。
+
+**依赖方向靠工具卡，不靠自觉。** 第一个业务模块落地时把 `import-linter` 配进 CI：
+
+```toml
+[[tool.importlinter.contracts]]
+name = "分层：外层可以依赖内层，反之不行"
+type = "layers"
+layers = ["app.api", "app.infra", "app.core"]
+
+[[tool.importlinter.contracts]]
+name = "限界上下文之间互相隔离"
+type = "independence"
+modules = ["app.modules.order", "app.modules.user"]
+
+[[tool.importlinter.contracts]]
+name = "领域层不碰框架"
+type = "forbidden"
+source_modules = ["app.modules.*.domain"]
+forbidden_modules = ["fastapi", "sqlalchemy", "redis", "app.infra"]
+```
+
+第 7 节那些禁令光写在文档里，半年内一定被破。`independence` 这条能在 CI 上直接挡住
+"跨模块 import 对方 `domain/`"，比 code review 靠谱。
 
 ---
 
@@ -167,6 +248,14 @@ await close_redis_client()
 
 - **领域异常在 `domain/exceptions.py` 定义，不带 HTTP 语义。** 由接口层统一映射成
   HTTP 状态码（异常处理器），领域层不该知道 404 是什么。
+- 映射写在 `core/exceptions.py` 的 `ERROR_MAPPINGS` 一处，`api/exception_handlers.py`
+  自动注册。**表放 core 是因为 operlog 也要用它算真实状态码**（core 不能 import api），
+  否则审计日志会把 503 记成 500。新增映射只改这张表，别在接口里 try/except。
+- **业务模块的领域异常**在自己的 `api/errors.py` 里声明映射（范例见 `modules/order`），
+  由 `main.py` 调 `register_error_mappings()` 登记 —— core 不能 import modules，方向是反的。
+  4xx 走 `logger.info` 不打堆栈：`OrderNotFound` 每天几千次，打堆栈会淹掉真正的故障。
+- **对外文案必须是与异常无关的固定句子。** 原始异常带内网地址和端口，只进日志不进响应。
+  503 还是 500 看**重试有没有用**：瞬时故障给 503 + `Retry-After`，代码 bug 给 500。
 - 失败要**响亮**，不要静默兜底。参考 `UnmappedCommandError`：未登记的 redis 命令
   直接抛错而不是放行，"报错很吵，但错在开发期，不会带到线上"。
 - 唯一允许吞异常的地方：**旁路逻辑不能影响主流程**（如操作日志采集失败只记
@@ -175,7 +264,7 @@ await close_redis_client()
 ### 3.4 全局单例的写法
 
 需要脱离请求上下文使用的资源（定时任务、CLI、消息消费者拿不到 `Request`），
-按 `core/redis.py` / `core/operlog/recorder.py` 的既定模式来：
+按 `infra/redis.py` / `core/operlog/recorder.py` 的既定模式来：
 
 ```python
 _client: X | None = None
@@ -198,6 +287,8 @@ async def close_x() -> None:  # 在 lifespan 里关闭
 - 新增版本：`app/api/v2/`，在 `app/api/router.py` 挂上，**v1 保持不动**。
 - 已发布的 v1 契约只做**向后兼容**的修改（加可选字段可以，改字段名/类型/语义不行）。
 - 路由前缀由 `settings.api_prefix` 控制，代码里不要硬编码 `/api`。
+- 业务模块的版本目录跟着模块走（见 2.2）：`app/modules/<ctx>/api/v2/`。全局 `api/router.py`
+  只负责挂载，某个模块出 v2 不需要建一整套全局 v2 骨架，也不影响别的模块。
 
 ---
 
@@ -221,7 +312,7 @@ async def create_user(...): ...
 - 接数据库时实现一个 `LogSink` 用 `set_recorder()` 换掉，**采集层一行都不用改** ——
   改到 `route.py` / `payload.py` 说明方向错了。
 
-### 4.2 Redis key 前缀（`app/core/redis.py`）
+### 4.2 Redis key 前缀（`app/infra/redis.py`）
 
 所有 key 由 `PrefixedRedis` 在 `execute_command` 层统一加前缀。
 **用到未登记的命令会抛 `UnmappedCommandError`** —— 这是设计如此。
@@ -232,7 +323,9 @@ async def create_user(...): ...
 
 ## 5. 测试
 
-- 测试目录**镜像**源码目录：`app/api/v1/endpoints/health.py` → `tests/api/v1/test_health.py`。
+- 测试目录**镜像**源码目录：`app/api/v1/endpoints/health.py` → `tests/api/v1/test_health.py`，
+  业务模块同理 `app/modules/order/domain/` → `tests/modules/order/domain/`（跟着模块一起切分，
+  不要把所有模块的测试堆在一个大平层里）。
 - `asyncio_mode = "auto"`，async 测试不用加 `@pytest.mark.asyncio`。
 - 用 `tests/conftest.py` 的 `client` / `v1_prefix` fixture；`TestClient` 必须用
   上下文管理器（否则 lifespan 不执行）。

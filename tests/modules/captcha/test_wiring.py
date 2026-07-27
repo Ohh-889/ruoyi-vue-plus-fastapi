@@ -1,8 +1,7 @@
-"""真实装配的冒烟测试：**只**把 redis 换成 fakeredis，画图和存储都走真实实现。
+"""装配的冒烟测试，只把 redis 换成 fakeredis，画图和存储都走真实实现。
 
-`test_router.py` 把整个 service 换成了带替身的版本，所以它验的是 HTTP 契约，验不到装配
-本身——`dependencies.py` 少接一根线、或者 `GETDEL` 忘了登记进 `KEY_SPEC`（那会抛
-`UnmappedCommandError`），那些测试照样全绿。这个用例就是为了守住那条真实链路。
+test_router.py 把整个 service 换成了替身，验不到装配本身：dependencies.py 少接一根线、
+或者 GETDEL 忘了登记进 KEY_SPEC，那边照样全绿。
 """
 
 from __future__ import annotations
@@ -51,8 +50,8 @@ def test_the_real_chain_produces_a_png_and_a_usable_id(
 async def test_an_issued_captcha_can_be_verified_through_the_real_repository(
     wired_client: tuple[TestClient, FakeServer], v1_prefix: str
 ) -> None:
-    # 出题走 HTTP，验答案走 auth 将来会调的那个方法——两边落在同一个 redis 上才算真的通了。
-    # 直接读答案只有测试被允许，它替代的是"用户看着图填进来"这一步。
+    # 出题走 HTTP，验答案走 auth 将来会调的那个方法，两边落在同一个 redis 上才算通。
+    # 直接读答案是测试特权，替代的是"用户看着图填进来"这一步。
     client, server = wired_client
     uuid = client.get(f"{v1_prefix}/auth/code").json()["data"]["uuid"]
 

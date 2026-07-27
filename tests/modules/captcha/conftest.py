@@ -16,12 +16,10 @@ from tests.infra.redis.conftest import PREFIX, FakePrefixedRedis
 
 
 class InMemoryCaptchaRepository:
-    """内存版存储。`take` 同样是取出即删——测试替身必须复刻真实语义，
-    否则"验一次就作废"这条规则在测试里根本没被验证。
+    """内存版存储。take 同样是取出即删，替身不复刻这个语义的话，
+    "验一次就作废"那条规则在测试里等于没测。
 
-    **不继承 `CaptchaRepository`**：普通档没有 Protocol 端口（CLAUDE.md 2.3），替身靠鸭子
-    类型顶上。代价是静态检查看不出它能不能替，收益是少一层只有一个实现的抽象——升到复杂档
-    时这里就会变成实现 `domain/repositories.py` 的 Protocol。
+    没继承 CaptchaRepository，靠鸭子类型顶上。代价是静态检查看不出它能不能替。
     """
 
     def __init__(self) -> None:
@@ -37,7 +35,7 @@ class InMemoryCaptchaRepository:
 class StubCaptchaGenerator(CaptchaGenerator):
     """出固定的题，测试里断言答案就不用猜。
 
-    继承基类而不是继承 `_ImageGenerator`：那一层会真的建 PIL 字体对象，测试不需要画图。
+    继承基类而不是 _ImageGenerator，后者会真的去建 PIL 字体对象。
     """
 
     def __init__(self, code: str = "AB12", image: str = "ZmFrZS1wbmc=") -> None:
@@ -76,8 +74,7 @@ def disabled_service(
 
 @pytest.fixture
 def captcha_client(client: TestClient, service: CaptchaService) -> Iterator[TestClient]:
-    """接口测试用的客户端：**不连 redis、不画图**——`dependencies.py` 把装配集中在一处
-    换来的好处。"""
+    """接口测试用的客户端，不连 redis、不画图。"""
     app.dependency_overrides[get_captcha_service] = lambda: service
     yield client
     app.dependency_overrides.clear()

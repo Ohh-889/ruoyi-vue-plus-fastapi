@@ -39,7 +39,7 @@ async def test_taking_an_unknown_id_returns_none(repository: CaptchaRepository) 
 async def test_the_answer_expires_on_its_own(
     repository: CaptchaRepository, raw: FakeAsyncRedis
 ) -> None:
-    # 过期由 redis 负责，不需要清理任务——所以必须确认 TTL 真的设上了
+    # 过期交给 redis，所以要确认 TTL 真的设上了
     await repository.save("abc", "AB12")
 
     assert 0 < await raw.ttl(f"{PREFIX}:captcha:abc") <= TTL.total_seconds()

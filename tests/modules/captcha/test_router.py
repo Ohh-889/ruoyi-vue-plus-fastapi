@@ -1,7 +1,6 @@
-"""接口层测试：只验 HTTP 契约。
+"""接口层测试，只验 HTTP 契约。
 
-生成规则和作废规则在 `test_service.py` 已经覆盖过了，这里不重复测——金字塔的塔尖应该是
-最薄的一层。
+生成规则和作废规则在 test_service.py 覆盖过了，这里不重复测。
 """
 
 from __future__ import annotations

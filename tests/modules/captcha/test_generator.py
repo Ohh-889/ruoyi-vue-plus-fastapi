@@ -64,6 +64,6 @@ async def test_a_math_captcha_never_answers_with_a_negative_number() -> None:
     [(CharCaptchaGenerator, {"length": 0}), (MathCaptchaGenerator, {"number_length": 0})],
 )
 def test_a_nonsensical_size_fails_loudly(generator_type: type, kwargs: dict[str, int]) -> None:
-    # 长度 0 会生成空答案，那时任何输入都算对——必须在装配期就炸，而不是上线后静默放行
+    # 长度 0 会生成空答案，那时任何输入都算对。要在装配期就炸，不能上线后静默放行
     with pytest.raises(ValueError):
         generator_type(**kwargs)

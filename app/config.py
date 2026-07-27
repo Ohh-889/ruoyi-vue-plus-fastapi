@@ -20,7 +20,7 @@ class Settings(BaseSettings):
     oper_log_trust_proxy: bool = False
 
     # 图形验证码。关掉后 GET /auth/code 只回一个 captcha_enabled=false，不出图也不写 redis，
-    # 前端据此不显示验证码输入框。**关掉等于登录接口失去了唯一的机器人防线**，只在内网部署
+    # 前端据此不显示验证码输入框。关掉等于登录接口失去了唯一的机器人防线，只在内网部署
     # 或本地开发时关。
     captcha_enabled: bool = True
     # char：图上画什么答案就是什么；math：图上是算式（3+5=?），答案是算出来的结果。

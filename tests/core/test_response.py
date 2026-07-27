@@ -16,7 +16,7 @@ def test_ok_uses_the_success_code() -> None:
 
 
 def test_ok_without_data_still_has_a_body() -> None:
-    """删除类接口没有返回值，也不能返回空 body——前端拿不到 code 就没法判断成败。"""
+    """删除类接口没有返回值，也不能返回空 body，前端拿不到 code 就没法判断成败。"""
     envelope = R.ok()
 
     assert envelope.code == Code.SUCCESS
@@ -42,7 +42,7 @@ def test_fail_keeps_the_given_code() -> None:
 
 
 def test_is_ok_recognises_a_successful_envelope() -> None:
-    """给解析下游服务返回的信封用。**拿 code 和 HTTP 200 比会恒为 False**——
+    """给解析下游服务返回的信封用。拿 code 和 HTTP 200 比会恒为 False，
     code 是字符串业务码，"0000" 永远不等于 int 200。"""
     assert R.ok(Item(name="书")).is_ok()
     assert not R.ok(Item(name="书")).is_error()
@@ -54,7 +54,7 @@ def test_is_error_recognises_a_failed_envelope() -> None:
 
 
 def test_the_envelope_serialises_to_exactly_three_keys() -> None:
-    """多一个键少一个键都是破坏兼容——前端按 code/msg/data 取值。"""
+    """多一个键少一个键都是破坏兼容，前端按 code/msg/data 取值。"""
     assert set(R.ok(Item(name="书")).model_dump().keys()) == {"code", "msg", "data"}
 
 

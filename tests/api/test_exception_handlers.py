@@ -114,7 +114,7 @@ async def test_full_exception_still_reaches_the_log(
 
 
 async def test_unmapped_exception_is_not_swallowed(client: AsyncClient) -> None:
-    """没登记的异常必须继续往上抛，不能被兜底成一个假的 5xx——哪怕代价是它不带信封。"""
+    """没登记的异常必须继续往上抛，不能被兜底成一个假的 5xx，哪怕代价是它不带信封。"""
     with pytest.raises(ValueError, match="跟 redis 无关"):
         await client.get("/unmapped")
 

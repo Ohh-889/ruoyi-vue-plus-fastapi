@@ -10,6 +10,6 @@ router = APIRouter()
 # 无主接口（不属于任何业务上下文）
 router.include_router(general.router)
 router.include_router(health.router)
-# 业务模块：路由定义在模块自己的 api/ 里，这里只负责挂载（CLAUDE.md 2.2）
+# 业务模块：路由定义在模块自己的目录里，这里只负责挂载
 router.include_router(captcha_router)
 router.include_router(order_router)

@@ -1,19 +1,19 @@
-"""接口层：把异常转成统一信封 `{code, msg, data}` 的 HTTP 响应。
+"""把异常转成统一信封 {code, msg, data} 的 HTTP 响应。
 
-分工：core 那边决定「这类异常对外是什么状态码、什么文案、什么业务码」，这里只负责按它构造
-响应、补 `Retry-After`、并把完整异常写进日志。
+core 那边决定这类异常对外是什么状态码、什么文案、什么业务码，这里按它构造响应、
+补 Retry-After、把完整异常写进日志。
 
-**三个来源都要盖住，否则"统一响应"是假的**：
+三个来源都要盖住，否则"统一响应"是假的：
 
-- `app.core.exceptions` 登记的技术/领域异常 —— 走映射表；
-- `HTTPException` —— FastAPI 自己抛的（404 路由不存在、405 方法不对）和业务里手抛的；
-- `RequestValidationError` —— 入参校验失败，默认返回 `{"detail": [...]}`，前端认不出来。
+- app.core.exceptions 登记的技术和领域异常，走映射表
+- HTTPException，包括 FastAPI 自己抛的 404 / 405 和业务里手抛的
+- RequestValidationError，入参校验失败，默认返回 {"detail": [...]}，前端认不出来
 
 漏掉后两个，前端就会在最常走的两条路径（打错 URL、表单填错）上拿到另一种形状，
-"统一"退化成"大部分统一"，而调用方只能按最差情况写兼容代码。
+调用方只能按最差情况写兼容代码。
 
-**没登记的异常仍然不兜底**，照常往上抛（README「异常映射」一节有说明）：把未知异常静默
-转成一个漂亮的 500 信封，等于把真正的 bug 藏进正常响应里。这条比响应体形状统一更重要。
+没登记的异常仍然不兜底，照常往上抛。把未知异常静默转成一个漂亮的 500 信封，
+等于把真正的 bug 藏进正常响应里。
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ from app.core.response import R
 
 logger = logging.getLogger(__name__)
 
-#: 入参校验失败对外的固定文案。具体哪个字段错了放在 data 里，不拼进这句。
+# 入参校验失败对外的固定文案。具体哪个字段错了放在 data 里，不拼进这句。
 VALIDATION_MESSAGE = "参数校验失败"
 
 
@@ -54,12 +54,11 @@ async def handle_mapped_error(request: Request, exc: Exception) -> JSONResponse:
 
 
 async def handle_http_exception(request: Request, exc: Exception) -> JSONResponse:
-    """`HTTPException` 也要套信封。
+    """HTTPException 也要套信封。
 
-    detail 原样当 msg 用：业务里 `raise HTTPException(403, "无权限")` 写的就是给人看的话。
-    框架自己抛的 404/405 detail 是英文的 HTTP 短语（"Not Found"），这里不做翻译——
-    真正会被用户看到的 4xx 应该走领域异常 + `api/errors.py` 的映射，那里文案是自己写的；
-    能走到框架默认分支的基本是调用方 URL 拼错，给它加一层中文表并不会让谁更好过。
+    detail 原样当 msg 用，业务里 raise HTTPException(403, "无权限") 写的就是给人看的话。
+    框架自己抛的 404 / 405 detail 是英文短语（"Not Found"），这里不翻译：真正会被用户看到
+    的 4xx 应该走领域异常和模块自己的映射表，能走到框架默认分支的基本是调用方 URL 拼错。
     """
     http_exc = cast(HTTPException, exc)
     # detail 允许是任意对象（dict/list），直接塞进 msg 会把 Python 的 repr 弹到用户脸上
@@ -81,13 +80,13 @@ async def handle_http_exception(request: Request, exc: Exception) -> JSONRespons
 
 
 async def handle_validation_error(request: Request, exc: Exception) -> JSONResponse:
-    """入参校验失败 → 422 信封，字段级错误放 data 里让前端能标红。
+    """入参校验失败转成 422 信封，字段级错误放 data 里让前端能标红。
 
-    **这里可以把细节返回给客户端**，和 3.3 节"对外文案不带异常信息"不冲突：它描述的是调用方
-    自己传错了哪个字段，不像 redis 的报错那样带内网地址。
+    这里可以把细节返回给客户端，它描述的是调用方自己传错了哪个字段，不像 redis 的报错
+    那样带内网地址。
 
-    但**只取 loc / msg / type，绝不带 input**——pydantic 的原始错误里 input 是用户传来的
-    原值，请求体里躺着 password 时会被原样回显（还会进前端的错误日志）。
+    但只取 loc / msg / type，绝不带 input。pydantic 原始错误里的 input 是用户传来的原值，
+    请求体里躺着 password 时会被原样回显，还会进前端的错误日志。
     """
     details = [
         {
@@ -112,7 +111,7 @@ def _envelope(
     data: Any = None,
     headers: dict[str, str] | None = None,
 ) -> JSONResponse:
-    """异常处理器是唯一允许调 `R.fail` 的地方（见 `core/response.py` 的说明）。"""
+    """异常处理器是唯一允许调 R.fail 的地方。"""
     return JSONResponse(
         status_code=status_code,
         content=R.fail(code, msg, data).model_dump(mode="json"),
@@ -121,11 +120,11 @@ def _envelope(
 
 
 def _log(request: Request, exc: Exception, mapping: ErrorMapping) -> None:
-    """按状态码分级：**4xx 不打堆栈。**
+    """按状态码分级，4xx 不打堆栈。
 
-    5xx 是服务端出了问题，没有堆栈基本等于没有日志。而 4xx 是预期内的结果——"订单不存在"、
+    5xx 是服务端出了问题，没有堆栈基本等于没有日志。4xx 是预期内的结果，"订单不存在"、
     "已支付不能取消"每天都会发生几千次，给它们打堆栈只会把真正的故障淹没在噪音里。
-    客户端始终只拿得到 mapping.message，异常原文（可能带内网地址、单号）只留在日志里。
+    客户端始终只拿得到 mapping.message，异常原文可能带内网地址和单号，只留在日志里。
     """
     if mapping.status_code >= 500:
         logger.exception("%s %s 处理失败：%s", request.method, request.url.path, type(exc).__name__)
@@ -144,11 +143,11 @@ def _headers(mapping: ErrorMapping) -> dict[str, str] | None:
 def register_exception_handlers(app: FastAPI) -> None:
     """把映射表里的每个异常类都注册上，再接管框架自带的两类响应。
 
-    starlette 查处理器时会沿异常的 MRO 找最具体的那个，所以父子类同时注册没问题
-    （`LockNotOwnedError` 会命中 `LockError`，而不是更泛的 `RedisError`）。
+    starlette 查处理器时沿异常的 MRO 找最具体的那个，所以父子类同时注册没问题：
+    LockNotOwnedError 会命中 LockError，而不是更泛的 RedisError。
 
-    注册 `starlette.exceptions.HTTPException` 而不是 fastapi 的同名类：后者是前者的子类，
-    注册父类才能连带盖住框架内部（404/405）直接抛的那些。
+    注册 starlette.exceptions.HTTPException 而不是 fastapi 的同名类。后者是前者的子类，
+    注册父类才能连带盖住框架内部 404 / 405 直接抛的那些。
     """
     for exc_type in ERROR_MAPPINGS:
         app.add_exception_handler(exc_type, handle_mapped_error)

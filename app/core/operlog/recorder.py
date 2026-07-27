@@ -1,6 +1,6 @@
 """落库层：队列 + 常驻消费协程。
 
-对应 RuoYi 的 `@Async @EventListener`——采集端只管往队列里扔，写库在后台批量做，业务请求
+采集端只管往队列里扔，写库在后台批量做，业务请求
 不等它。区别是这里队列满了会显式丢弃并告警，行为比线程池的拒绝策略更好预期。
 """
 
@@ -52,7 +52,7 @@ class OperLogRecorder:
         self._task: asyncio.Task[None] | None = None
 
     def emit(self, event: OperLogEvent) -> None:
-        """同步、绝不阻塞请求。队列满了就丢日志——不能让日志拖垮业务。"""
+        """同步、绝不阻塞请求。队列满了就丢日志，不能让日志拖垮业务。"""
         self._ensure_consumer()
         try:
             self._queue.put_nowait(event)

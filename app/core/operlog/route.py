@@ -3,7 +3,7 @@
 为什么不用中间件：中间件拿到的是流式 Response，读 body 得把流消费掉再重建；而且它跑在异常
 处理器之后，异常已经被转成 500 响应，拿不到原始异常。自定义 Route 这两个问题都没有。
 
-为什么不用 Depends：依赖在 endpoint **执行前**就结束了，看不到返回值、异常和耗时。
+不用 Depends 是因为依赖在 endpoint 执行前就结束了，看不到返回值、异常和耗时。
 """
 
 from __future__ import annotations
@@ -146,7 +146,7 @@ def _resolve_outcome(response: Response | None, exc: Exception | None) -> tuple[
 
     走 status_code_for 而不是一律记 500：注册过异常处理器的类型（如 redis 连不上会转成
     503）真实返回的不是 500，审计日志记错状态码比不记更误导人。
-    error_msg 保留原始异常信息——那是给排查用的，和返回给客户端的通用文案是两回事。
+    error_msg 保留原始异常信息，那是给排查用的，和返回给客户端的通用文案是两回事。
     """
     if exc is None:
         return (response.status_code if response is not None else 200), None
@@ -159,7 +159,7 @@ def client_ip(request: Request) -> str | None:
     """默认取直连地址。
 
     X-Forwarded-For 是客户端可以随便伪造的，只有确认前面挂了可信代理（并由它覆写该头）时，
-    才应该把 OPER_LOG_TRUST_PROXY 打开——审计日志里一个能被伪造的 IP 比没有 IP 更糟。
+    才应该把 OPER_LOG_TRUST_PROXY 打开。审计日志里一个能被伪造的 IP 比没有 IP 更糟。
     """
     if get_settings().oper_log_trust_proxy:
         forwarded = request.headers.get("x-forwarded-for")

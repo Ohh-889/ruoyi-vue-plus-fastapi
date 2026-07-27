@@ -23,7 +23,7 @@ def test_no_registered_error_mapping_steals_a_frontend_flow_code() -> None:
     """业务错误误用 9999/8888，症状是"下单失败后用户莫名被登出"，能查一整天。
 
     刻意 import `app.main`：只有组装根跑完，各模块的映射才都登记进 ERROR_MAPPINGS，
-    这条才是对**完整**注册表的检查而不是对半张表的检查。
+    这条才是对完整注册表的检查而不是对半张表的检查。
     """
     import app.main  # noqa: F401  组装根，触发各模块 register_error_mappings
     from app.core.exceptions import ERROR_MAPPINGS

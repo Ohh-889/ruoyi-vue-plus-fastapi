@@ -22,7 +22,7 @@ def oper_log(
 ) -> Callable[[F], F]:
     """声明这个接口要记操作日志。
 
-    只在函数对象上贴一个属性，**不做任何包装**——FastAPI 靠 inspect.signature 解析参数来
+    只在函数对象上贴一个属性，不做任何包装。FastAPI 靠 inspect.signature 解析参数来
     做校验和生成 OpenAPI，包一层很容易把 Annotated / Depends 的类型信息弄丢。真正的拦截
     在 OperLogRoute 里做。
 

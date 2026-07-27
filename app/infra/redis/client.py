@@ -2,12 +2,12 @@
 
 思路对齐 Redisson 的 NameMapper（map 加前缀 / unmap 去前缀），但 redis-py 是命令式
 API，key 散落在各命令的不同参数位置上，没有统一的 "name" 概念，所以需要一张表显式登记
-每个命令的 key 位置——那张表在 `keyspec.py`，这里只负责按它改写参数。
+每个命令的 key 位置。那张表在 keyspec.py，这里只负责按它改写参数。
 
 另外提供两个 redis-py 没有、但业务反复要写的能力：
 
 - `set_json` / `get_json` / `get_model`：redis 只认 str/bytes/int，存结构化数据得自己
-  序列化。这里**没有**做成 Redisson 那种全局 codec（所有 set/get 自动 JSON），因为那样
+  序列化。没有做成全局 codec（所有 set/get 自动 JSON），因为那样
   每个值都变成 JSON 字符串，`INCR`、位操作、以及别的语言读同一个 redis 时都会别扭。
   显式调 `set_json` 能让"这个 key 存的是 JSON"在调用处就看得见。
 - `delete_by_pattern`：按模式批量删。必须用 SCAN 分批 UNLINK，不能图省事用 KEYS + DEL，
@@ -209,8 +209,8 @@ class PrefixedRedis(_KeyPrefixMixin, Redis):
           key 上百万时能把整个服务卡住；SCAN 是分批游标，不阻塞。
         - 用 UNLINK 而不是 DEL。DEL 同步释放内存，删到大 key（几十万成员的 set）会卡；
           UNLINK 把回收交给后台线程。
-        - **反复扫到一轮删不动为止，而不是单轮扫完就返回。** SCAN 只保证"全程存在的 key
-          一定被返回"，而被我们删掉的 key 恰恰不满足这个条件——边删边扫时哈希表收缩重整，
+        - 反复扫到一轮删不动为止，而不是单轮扫完就返回。SCAN 只保证"全程存在的 key
+          一定被返回"，而被我们删掉的 key 恰恰不满足这个条件：边删边扫时哈希表收缩重整，
           还没扫到的 key 会被跳过。实测 fakeredis 上单轮只能扫到 7 个中的 5 个（见回归
           测试 test_delete_by_pattern_spans_multiple_chunks）。代价是末尾多一轮空扫。
 
@@ -218,7 +218,7 @@ class PrefixedRedis(_KeyPrefixMixin, Redis):
         SCAN 可能返回重复 key，但重复 UNLINK 同一个 key 第二次返回 0，计数不会虚高。
         """
         if not pattern:
-            raise ValueError("pattern 不能为空——空模式会匹配到前缀下的全部 key")
+            raise ValueError("pattern 不能为空，空模式会匹配到前缀下的全部 key")
 
         deleted = 0
         while True:

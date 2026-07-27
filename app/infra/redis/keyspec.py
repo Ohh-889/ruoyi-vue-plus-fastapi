@@ -3,8 +3,8 @@
 单独成文件，是因为这张表的改动理由和客户端行为无关：用到了没登记的命令就来这里补一条，
 不需要看懂 `client.py` 里的参数改写逻辑，也不该顺手改到它。
 
-**未登记的命令一律抛 `UnmappedCommandError`，不原样放行。** 放行会把 key 静默写到没有前缀
-的地方，等发现时数据已经脏了。报错很吵，但错在开发期，不会带到线上。
+未登记的命令一律抛 UnmappedCommandError，不原样放行。放行会把 key 静默写到没有前缀的
+地方，等发现时数据已经脏了。报错很吵，但错在开发期，不会带到线上。
 """
 
 from __future__ import annotations
@@ -89,6 +89,6 @@ class UnmappedCommandError(NotImplementedError):
     def __init__(self, command: str) -> None:
         super().__init__(
             f"redis 命令 {command!r} 未在 KEY_SPEC 中登记 key 位置。"
-            f"请在 app/infra/redis/keyspec.py 补上它的 KeySpec——放行会导致 key 被静默写到"
+            f"请在 app/infra/redis/keyspec.py 补上它的 KeySpec。放行会导致 key 被静默写到"
             f"没有前缀的地方。"
         )

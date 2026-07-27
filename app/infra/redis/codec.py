@@ -21,7 +21,7 @@ def json_default(value: Any) -> Any:
     """json.dumps 兜不住的类型在这里收敛。
 
     只收企业项目里真的会往缓存塞的那几种；遇到没覆盖的类型仍然抛 TypeError，
-    不做 str(value) 兜底——那样存进去的是不可逆的字符串，取出来才发现已经晚了。
+    不做 str(value) 兜底，那样存进去的是不可逆的字符串，取出来才发现已经晚了。
     """
     if isinstance(value, BaseModel):
         return value.model_dump(mode="json")

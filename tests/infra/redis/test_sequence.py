@@ -104,7 +104,7 @@ async def test_ttl_outlives_the_period_it_counts_for(
 ) -> None:
     """在 00:00:01 建的日计数器，必须活到当天 23:59:59 之后。
 
-    固定 1 天的 TTL 在这里恰好不够——那正是这个实现按"周期剩余时间"算 TTL 的原因。
+    固定 1 天的 TTL 在这里恰好不够，这就是实现按"周期剩余时间"算 TTL 的原因。
     """
     frozen_now(datetime(2025, 7, 27, 0, 0, 1))
 

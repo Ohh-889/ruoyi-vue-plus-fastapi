@@ -6,7 +6,7 @@ from fastapi import FastAPI
 from app.api.router import router
 from app.config import get_settings
 from app.core.operlog import close_recorder
-from app.core.redis import close_redis_client, get_redis_client
+from app.infra.redis import close_redis_client, get_redis_client
 
 settings = get_settings()
 

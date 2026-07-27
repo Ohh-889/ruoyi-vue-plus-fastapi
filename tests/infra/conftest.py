@@ -3,7 +3,7 @@ from collections.abc import AsyncIterator
 import pytest
 from fakeredis import FakeAsyncRedis, FakeServer
 
-from app.core.redis import PrefixedRedis
+from app.infra.redis import PrefixedRedis
 
 PREFIX = "skroc"
 

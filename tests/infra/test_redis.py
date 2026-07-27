@@ -7,7 +7,7 @@ import pytest
 from fakeredis import FakeAsyncRedis, FakeServer
 from pydantic import BaseModel
 
-from app.core.redis import PrefixedRedis, UnmappedCommandError
+from app.infra.redis import PrefixedRedis, UnmappedCommandError
 
 from .conftest import PREFIX, FakePrefixedRedis
 

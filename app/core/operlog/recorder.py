@@ -107,7 +107,7 @@ class OperLogRecorder:
 
 
 # --- 全局单例 ---------------------------------------------------------------
-# 与 core.redis 一致：定时任务、CLI 拿不到 Request，需要一条不依赖请求上下文的入口。
+# 与 infra.redis 一致：定时任务、CLI 拿不到 Request，需要一条不依赖请求上下文的入口。
 # 惰性创建，让测试能在第一次使用前换掉它。
 
 _recorder: OperLogRecorder | None = None

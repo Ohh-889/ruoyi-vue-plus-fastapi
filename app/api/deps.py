@@ -4,7 +4,7 @@ from typing import Annotated
 
 from fastapi import Depends
 
-from app.core.redis import PrefixedRedis, get_redis_client
+from app.infra.redis import PrefixedRedis, get_redis_client
 
 
 def get_redis() -> PrefixedRedis:

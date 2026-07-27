@@ -2,7 +2,7 @@ import pytest
 from fakeredis import FakeAsyncRedis, FakeServer
 
 from app.api.deps import get_redis
-from app.core.redis import (
+from app.infra.redis import (
     PrefixedRedis,
     close_redis_client,
     get_redis_client,

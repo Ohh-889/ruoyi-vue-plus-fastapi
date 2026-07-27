@@ -134,7 +134,7 @@ class UnmappedCommandError(NotImplementedError):
     def __init__(self, command: str) -> None:
         super().__init__(
             f"redis 命令 {command!r} 未在 KEY_SPEC 中登记 key 位置。"
-            f"请在 app/core/redis.py 补上它的 KeySpec——放行会导致 key 被静默写到"
+            f"请在 app/infra/redis.py 补上它的 KeySpec——放行会导致 key 被静默写到"
             f"没有前缀的地方。"
         )
 
@@ -304,12 +304,16 @@ class PrefixedRedis(_KeyPrefixMixin, Redis):
     async def delete_by_pattern(self, pattern: str, *, chunk_size: int = 500) -> int:
         """按模式批量删 key，返回实际删除的数量。
 
-        两个刻意的选择：
+        三个刻意的选择：
 
         - 用 SCAN 而不是 KEYS。KEYS 会一次遍历整个 keyspace 并阻塞 redis 单线程，
           key 上百万时能把整个服务卡住；SCAN 是分批游标，不阻塞。
         - 用 UNLINK 而不是 DEL。DEL 同步释放内存，删到大 key（几十万成员的 set）会卡；
           UNLINK 把回收交给后台线程。
+        - **反复扫到一轮删不动为止，而不是单轮扫完就返回。** SCAN 只保证"全程存在的 key
+          一定被返回"，而被我们删掉的 key 恰恰不满足这个条件——边删边扫时哈希表收缩重整，
+          还没扫到的 key 会被跳过。实测 fakeredis 上单轮只能扫到 7 个中的 5 个（见回归
+          测试 test_delete_by_pattern_spans_multiple_chunks）。代价是末尾多一轮空扫。
 
         pattern 走的是 scan_iter，所以会自动带上本客户端的前缀，扫不到别的项目的 key。
         SCAN 可能返回重复 key，但重复 UNLINK 同一个 key 第二次返回 0，计数不会虚高。

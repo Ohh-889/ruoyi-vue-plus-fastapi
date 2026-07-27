@@ -18,7 +18,7 @@
 | 包管理 | uv（**不要用 pip / poetry**，锁文件是 `uv.lock`） |
 | Web | FastAPI + Uvicorn |
 | 配置 | pydantic-settings（`app/config.py`） |
-| 缓存 | redis-py asyncio（`app/infra/redis.py`） |
+| 缓存 | redis-py asyncio（`app/infra/redis/`） |
 | Lint/Format | Ruff（line-length 100，规则 `E,F,I,UP,B`） |
 | 测试 | pytest + pytest-asyncio（`asyncio_mode = "auto"`） |
 
@@ -70,16 +70,23 @@ app/
 ├── api/                    # 接口适配层
 │   ├── router.py           # 汇总各 API 版本
 │   ├── deps.py             # 共享依赖（RedisDep 等）
-│   ├── exception_handlers.py  # 按映射表把异常转成 HTTP 响应
+│   ├── exception_handlers.py  # 按映射表把异常转成统一信封的 HTTP 响应
 │   └── v1/
 │       ├── router.py       # 汇总 v1 各模块路由
 │       └── endpoints/      # 只放不属于任何业务上下文的接口（health、根路由）
 ├── core/                   # 技术内核：无 IO、无外部连接，import 就能用
-│   ├── exceptions.py       # 异常 → 状态码/对外文案 映射表
+│   ├── exceptions.py       # 异常 → 状态码/业务码/对外文案 映射表
+│   ├── codes.py            # 与前端约定的协议码（成功码、登出/续签流程码）
+│   ├── response.py         # 统一响应信封 R[T]
+│   ├── pagination.py       # 分页入参 PageQuery / 出参 Page[T]
 │   └── operlog/            # 操作日志（声明 / 拦截 / 落库 三层解耦）
 └── infra/                  # 技术实现：持有连接、要挂进 lifespan
-    ├── redis.py            # key 自动加前缀的客户端
-    └── sequence.py         # 业务单号发号器（redis INCR）
+    └── redis/              # redis 设施：客户端 + 建在它上面的能力
+        ├── __init__.py     # 只导出客户端，能力各走各的模块路径
+        ├── client.py       # 前缀改写机制 + JSON 存取 + 批量删 + 单例
+        ├── keyspec.py      # 每个命令的 key 长在第几个参数上
+        ├── codec.py        # 哪些类型可以进 JSON 缓存
+        └── sequence.py     # 业务单号发号器（redis INCR）
 ```
 
 `core/` 和 `infra/` 的分界见 2.5，两者都不含任何业务概念。
@@ -171,20 +178,40 @@ app/modules/<bounded_context>/          # 例：app/modules/user/
 | `infra/` | 碰 IO、持有连接、要挂进 lifespan、测试里要换成 fake | redis 客户端、单号发号器、DB engine/session、MQ、对象存储、短信网关、`LogSink` 的落库实现 |
 
 **不要用"技术 vs 业务"当标准** —— 这一层里全是技术，等于没有标准，最后什么都往 `core/` 扔。
-换成这条判据以后结论很硬：`redis.py` 持有连接池、有 `close_redis_client()`，是 infra；
-`sequence.py` 自己不持有连接，但每次发号都要 `await redis.eval`，**做 IO 就是 infra**，
+换成这条判据以后结论很硬：`redis/client.py` 持有连接池、有 `close_redis_client()`，是 infra；
+`redis/sequence.py` 自己不持有连接，但每次发号都要 `await redis.eval`，**做 IO 就是 infra**，
 放 `core/` 会让 `core → infra` 反向依赖，把下面第一条分层契约直接踩坏。
 
 反过来 operlog **整个留在 `core/`**：它的 `StdoutSink` 只写 logger，不碰任何外部连接。
 将来接数据库的 `DbSink` 才是 infra，届时放 `infra/operlog.py`，采集层一行不改。
 
-**后面还会长出两个目录，到了再建，不要提前：**
+**`infra/` 按设施建子包，一个设施一个包。** `redis/` 已经是这个形状，DB、MQ、对象存储进来时
+照抄：
 
-1. 出现**第二个进程入口**（worker / CLI）→ 建 `app/bootstrap/`，把 lifespan 的启停顺序和
-   "端口 ← 实现"的注入（`set_recorder(DbSink())` 这类）收敛到一处。否则组装逻辑会被复制，
-   而"先排空日志队列再关 redis"这种知识必须只有一个家。
-2. `infra/` 里同一类设施超过一个文件（DB 的 engine / session / base model / 自定义列类型）
-   → 从平铺文件升级成子包 `infra/db/`，redis 同理。**一个文件够用时不要建包。**
+- `<设施>/client.py`（或 `engine.py` / `session.py`）—— 设施本身，持有连接。
+- `<设施>/<能力>.py` —— **建在这个设施上的能力**，一个能力一个模块（`redis/sequence.py`，
+  以后的 `redis/lock.py`、`redis/ratelimit.py`）。
+- `<设施>/__init__.py` —— **只导出设施本身**（`from app.infra.redis import PrefixedRedis`），
+  能力走自己的路径（`from app.infra.redis.sequence import next_serial`）。都塞进包根会让
+  `from app.infra.redis import next_serial` 读起来像 redis 自带命令，也让包根随能力增长无限膨胀。
+- 包**再往下拆文件按"改动理由"，不按"一个类一个文件"**。`keyspec.py`（命令的 key 位置）和
+  `codec.py`（哪些类型能进 JSON）是两张会独立生长的策略表，改它们的人不需要看懂客户端，
+  所以各自成文件；而 `_KeyPrefixMixin` / `PrefixedPipeline` / `PrefixedRedis` 是同一个机制的
+  三块（后者直接构造前者、共用 mixin），留在 `client.py` 一起读。**一个类一个文件是 Java
+  习惯**，Python 的模块边界单位是模块不是类，硬拆只会把一件事散在三处，还要为循环 import 绕路。
+
+能力按**实现技术**归包而不是按能力平铺，是因为它们本来就是适配器：发号器换成数据库序列时，
+新实现落在 `infra/db/sequence.py`，两个实现各自待在自己的技术包里，删掉旧的不牵连别人。
+代价是 import 路径里出现了存储技术名 —— 可以接受，因为**领域层永远不 import 它们**
+（只认自己 `domain/ports.py` 里的 Protocol），import 它们的只有模块自己的 infrastructure
+适配器，那一层本来就该知道自己是 redis。
+
+**一个文件够用时不要建包**：某个设施只有一个 `client.py` 时就平铺成 `infra/<设施>.py`，
+长出第二个文件再升级。
+
+**另外还会长出一个目录，到了再建，不要提前：** 出现**第二个进程入口**（worker / CLI）→ 建
+`app/bootstrap/`，把 lifespan 的启停顺序和"端口 ← 实现"的注入（`set_recorder(DbSink())`
+这类）收敛到一处。否则组装逻辑会被复制，而"先排空日志队列再关 redis"这种知识必须只有一个家。
 
 另外，只有 **3 个以上模块出现同一个基类需求**时才提 `app/shared/`（`Entity`、`AggregateRoot`
 这类），而且里面只能放**没有业务语义**的东西 —— `Money`、`BaseUser` 属于某个上下文，
@@ -292,7 +319,7 @@ async def close_x() -> None:  # 在 lifespan 里关闭
 
 ---
 
-## 4. 两个必须遵守的既有机制
+## 4. 三个必须遵守的既有机制
 
 ### 4.1 操作日志（`app/core/operlog`）
 
@@ -312,12 +339,48 @@ async def create_user(...): ...
 - 接数据库时实现一个 `LogSink` 用 `set_recorder()` 换掉，**采集层一行都不用改** ——
   改到 `route.py` / `payload.py` 说明方向错了。
 
-### 4.2 Redis key 前缀（`app/infra/redis.py`）
+### 4.2 Redis key 前缀（`app/infra/redis/`）
 
-所有 key 由 `PrefixedRedis` 在 `execute_command` 层统一加前缀。
+所有 key 由 `PrefixedRedis`（`client.py`）在 `execute_command` 层统一加前缀。
 **用到未登记的命令会抛 `UnmappedCommandError`** —— 这是设计如此。
-正确做法是去 `KEY_SPEC` 按该命令真实的 key 位置补一条（注意 `_ONE/_ALL/_PAIRS/_TWO`
-的语义），**绝不能**为了绕开报错去掉前缀或直连原生客户端。
+正确做法是去 `keyspec.py` 的 `KEY_SPEC` 按该命令真实的 key 位置补一条（注意
+`_ONE/_ALL/_PAIRS/_TWO` 的语义），**绝不能**为了绕开报错去掉前缀或直连原生客户端。
+补表不需要动 `client.py` —— 改到它说明这个命令的 key 位置切片规则表达不了，
+那时才在 `_map_args` 里加分支（`SCAN` / `EVAL` 就是这么处理的）。
+
+### 4.3 统一响应信封（`app/core/response.py`）
+
+**所有接口返回 `{code, msg, data}`**，成功码固定 `"0000"`：
+
+```python
+@router.get("/orders/{serial}", response_model=R[OrderResponse])
+async def get_order(serial: str, repo: OrderRepositoryDep) -> R[OrderResponse]:
+    return R.ok(OrderResponse.from_view(view))
+```
+
+- **必须走 `response_model=R[X]`，不许返回 `JSONResponse`。** 返回 `Response` 实例会让
+  FastAPI 跳过 `response_model` 的校验和序列化 —— 文档画的结构和真实返回的东西再没有任何
+  东西保证一致，字段改了名 Swagger 照样显示旧的。这是"两个真相来源"，也是别的骨架里
+  `Success(data=dict)` + 一套只给文档看的 `ResponseModel` 那种写法的根本毛病。
+- **接口里不许出现 `R.fail`。** 抛领域异常，在模块的 `api/errors.py` 登记映射，由
+  `app/api/exception_handlers.py` 统一转 —— 手写 `R.fail` 等于把业务判断写回接口层，
+  而且这条错误不会进异常处理器的分级日志。`R.fail` 只有异常处理器能调。
+- **HTTP 状态码照常给真实值**（404 就是 404，503 带 `Retry-After`），不搞"一律 200 靠 code
+  区分"：那样网关和 APM 的错误率永远是 0，503 的重试语义、限流熔断全部失效，4.2 之上那套
+  按"重试有没有用"分 503/500 的设计也白做。body 的 `code` 给前端做业务分支，HTTP 状态码
+  给机器，各司其职。
+- **业务码默认就是状态码的字符串形式，不要为每个场景编码。** 只有前端**拿到它要走一段特殊
+  流程**时才在 `ErrorMapping` 里显式给 `code=Code.X`（令牌过期触发自动续签、强制登出弹框
+  —— 一个 401 分不出这两种）。判断标准：前端拿到它只是弹个 `msg`，那就不需要码。
+- 这类跨仓库的流程码集中在 `app/core/codes.py`，**但那不是全局错误码表** —— 一张列着所有
+  模块所有错误的表会变成谁都不敢删的文件、把各模块发版绑死（同 2.2 不集中放路由的理由）。
+  业务错误的对外表现由模块自己在 `api/errors.py` 声明。HTTP 状态码常量用标准库
+  `http.HTTPStatus`，不要自己写一份。
+- 列表接口用 `R[Page[X]]`，`Page` 的四个字段名（`records/total/current/size`）**对齐前端
+  表格组件**，不是命名偏好，改一个字母就是全站故障。
+- `Code.SUCCESS` 与前端 `.env` 的 `VITE_SERVICE_SUCCESS_CODE` 是同一份契约，改它要两边一起改。
+- **没登记的异常仍然不兜底**（照常上抛、不带信封）：静默转成一个漂亮的 500 信封会把真正的
+  bug 藏进正常响应里，这条优先于"形状统一"。
 
 ---
 
@@ -355,6 +418,8 @@ async def create_user(...): ...
 - 跨模块直接 import 对方的 `domain/` 或 `infrastructure/`。
 - 为绕开 `UnmappedCommandError` 而跳过 key 前缀。
 - 给查询接口加 `@oper_log`。
+- 接口里返回 `JSONResponse`（绕开 `response_model`，让文档和实现分家）。
+- 在 endpoint 里写 `R.fail(...)` 而不是抛领域异常。
 - 静默吞异常且不记日志。
 - 空 `except:` / 裸 `except Exception: pass`。
 - 为了"以后可能用到"提前抽象出没有第二个实现的接口 —— YAGNI 优先于对称美。

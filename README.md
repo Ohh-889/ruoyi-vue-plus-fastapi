@@ -29,15 +29,21 @@ app/
 ├── main.py                    # 应用入口，挂载 API_PREFIX
 ├── config.py                  # 配置（含 api_prefix，默认 /api）
 ├── core/                      # 技术内核：无 IO、无外部连接
-│   ├── exceptions.py          # 异常 → 状态码/文案 映射表
+│   ├── exceptions.py          # 异常 → 状态码/业务码/文案 映射表
+│   ├── codes.py               # 与前端约定的协议码（成功码、登出/续签流程码）
+│   ├── response.py            # 统一响应信封 R[T]
+│   ├── pagination.py          # 分页入参 PageQuery / 出参 Page[T]
 │   └── operlog/               # 操作日志
 ├── infra/                     # 技术实现：持有连接、要挂进 lifespan
-│   ├── redis.py               # key 自动加前缀的 redis 客户端
-│   └── sequence.py            # 业务单号发号器
+│   └── redis/                 # redis 设施：客户端 + 建在它上面的能力
+│       ├── client.py          # key 自动加前缀的 redis 客户端
+│       ├── keyspec.py         # 每个命令的 key 长在第几个参数上
+│       ├── codec.py           # 哪些类型可以进 JSON 缓存
+│       └── sequence.py        # 业务单号发号器
 └── api/
     ├── router.py              # 汇总各版本路由
     ├── deps.py                # 共享依赖（RedisDep）
-    ├── exception_handlers.py  # 按映射表构造错误响应
+    ├── exception_handlers.py  # 按映射表构造统一信封的错误响应
     └── v1/
         ├── router.py          # 汇总 v1 各模块路由
         └── endpoints/         # 不属于任何业务上下文的接口
@@ -75,7 +81,69 @@ app/modules/order/              # 一个限界上下文
 操作日志采集端）放 `core/`，碰 IO、持有连接、要挂进 lifespan 的（redis、发号器，以及以后的
 数据库、MQ、对象存储）放 `infra/`。依赖方向只能是 `api → infra → core`，反过来不行。
 
+`infra/` 里**一个设施一个子包**：`client.py` 是设施本身，建在它上面的能力各占一个模块
+（`redis/sequence.py`，以后的 `redis/lock.py`），`__init__.py` 只导出设施本身。
+能力按实现技术归包，是因为它们本来就是适配器——领域层只认自己 `domain/ports.py` 里的
+Protocol，从不 import 它们。只有一个文件的设施先平铺成 `infra/<设施>.py`，长出第二个再建包。
+
 完整的分层规则、动手的触发时机和明确禁止事项见 `CLAUDE.md`。
+
+## 统一响应
+
+所有接口返回同一个信封，成功码固定 `"0000"`：
+
+```json
+{ "code": "0000", "msg": "ok", "data": { "serial": "ORD20250727000001" } }
+```
+
+```python
+from app.core.response import R
+
+
+@router.get("/orders/{serial}", response_model=R[OrderResponse])
+async def get_order(serial: str, repo: OrderRepositoryDep) -> R[OrderResponse]:
+    return R.ok(OrderResponse.from_view(view))
+```
+
+**必须走 `response_model=R[X]`，不要返回 `JSONResponse`。** 返回 `Response` 实例会让 FastAPI
+**跳过** `response_model` 的校验和序列化，Swagger 上画的结构就只是一张手绘图 —— 字段改了名、
+少了一个，文档照样显示旧的，没有任何机制拦得住。走 `response_model` 则文档就是实现，
+每个 `R[X]` 在 OpenAPI 里都是一个独立且真实的 schema。
+
+**接口里不要写 `R.fail`。** 抛领域异常，在模块的 `api/errors.py` 登记映射，异常处理器统一转换
+（见下面「异常映射」）。手写 `R.fail` 会把业务判断带回接口层，而且这条错误不会进分级日志。
+
+### 分页
+
+列表接口用 `R[Page[X]]`，字段名对齐前端表格组件（`records` / `total` / `current` / `size`）：
+
+```python
+from app.core.pagination import Page, PageQuery
+
+
+@router.get("/orders", response_model=R[Page[OrderResponse]])
+async def list_orders(query: Annotated[PageQuery, Query()]) -> R[Page[OrderResponse]]:
+    records, total = await queries.list_orders(offset=query.offset, limit=query.size)
+    return R.ok(Page.of([OrderResponse.from_view(v) for v in records], total=total, query=query))
+```
+
+`PageQuery.size` 上限 100。要一次拿全量数据请写专门的导出接口（流式返回），不要调大它 ——
+一个 `size=1000000` 就能让数据库和内存一起躺下。
+
+### 和前端的契约
+
+配套前端 skyroc-admin 用 `String(res.data.code) === VITE_SERVICE_SUCCESS_CODE` 判断成败。
+`Code.SUCCESS`（`app/core/codes.py`）和前端 `.env` 的 `VITE_SERVICE_SUCCESS_CODE`
+是同一份契约，改一边就要改另一边。
+
+**错误响应给真实的 HTTP 状态码**（404 就是 404，503 带 `Retry-After`），不做"一律 200 靠 code
+区分"—— 那样网关和 APM 看到的错误率永远是 0，503 的重试语义、限流熔断全部失效。body 里的
+`code` 给前端做业务分支，HTTP 状态码给机器。
+
+> soybean 系前端默认只在 HTTP 2xx 时才走 `isBackendSuccess` / `onBackendFail`，非 2xx 会掉进
+> `onError` 并显示 axios 的英文报错。用真实状态码时，前端 `src/service/request/error.ts` 的
+> `handleError` 要补上：`error.response?.data?.code` 存在时按后端信封处理（取 `msg`、按码走
+> 登出/续签流程），而不是只在 `error.code === BACKEND_ERROR_CODE` 时才取。
 
 ## 操作日志
 
@@ -122,7 +190,8 @@ from app.infra.redis import get_redis_client  # 定时任务 / CLI 里用单例
 ```
 
 **用到未在 `KEY_SPEC` 登记的命令会抛 `UnmappedCommandError`**，这是设计如此——放行会把 key
-静默写到没有前缀的地方。正确做法是按该命令真实的 key 位置往 `KEY_SPEC` 补一条。
+静默写到没有前缀的地方。正确做法是按该命令真实的 key 位置往 `redis/keyspec.py` 的 `KEY_SPEC`
+补一条，不需要动 `client.py`。
 
 ### JSON 存取
 
@@ -161,7 +230,7 @@ pattern 自动带前缀，扫不到别的项目的 key。**pattern 要收窄到�
 ```python
 from datetime import timedelta
 
-from app.infra.sequence import Period, next_serial, next_value
+from app.infra.redis.sequence import Period, next_serial, next_value
 
 await next_serial("ORD")  # ORD20250727000001
 await next_serial("CT", period=Period.MONTH)  # CT202507000001
@@ -192,7 +261,14 @@ await next_value("quota:user:1", ttl=timedelta(days=1))  # 1, 2, 3… 也可以�
 
 ## 异常映射
 
-技术异常统一转成合适的 HTTP 状态码，业务代码不用在每个接口里 try/except。
+技术异常统一转成合适的 HTTP 状态码 + 统一信封，业务代码不用在每个接口里 try/except。
+
+```
+HTTP/1.1 503 Service Unavailable
+Retry-After: 5
+
+{ "code": "503", "msg": "服务暂时不可用，请稍后再试", "data": null }
+```
 
 | 异常 | 状态码 | 对外文案 | Retry-After |
 | --- | --- | --- | --- |
@@ -209,11 +285,52 @@ await next_value("quota:user:1", ttl=timedelta(days=1))  # 1, 2, 3… 也可以�
 完整异常带堆栈写进 `app.api.exception_handlers` logger。
 
 新增映射改 `app/core/exceptions.py` 的 `ERROR_MAPPINGS` 一处即可，`register_exception_handlers`
-会自动注册。**没登记的异常不会被兜底**，照常往上抛走 FastAPI 默认的 500——静默吞掉未知异常
-会把真正的 bug 藏起来。
+会自动注册。**没登记的异常不会被兜底**，照常往上抛走 FastAPI 默认的 500（也就没有信封）——
+静默把未知异常转成一个漂亮的 500 信封，等于把真正的 bug 藏进正常响应里。
 
 映射表放在 `core/` 而不是 `api/`，是因为操作日志也要用它算真实状态码（core 不能 import api）。
 所以 redis 连不上时，客户端收到 503，审计日志记的也是 503，不会一个 503 一个 500 对不上。
+
+### 业务码
+
+信封里的 `code` **默认就是 HTTP 状态码的字符串形式**（`"404"`、`"503"`）。只有**前端要按码走
+特殊流程**时才在 `ErrorMapping` 里显式指定 —— 一个 401 分不出"自动续签一下就能过"和"必须
+重新登录"，而前端这两条路差别很大：
+
+```python
+from app.core.codes import Code
+
+ErrorMapping(401, "登录已过期", code=Code.TOKEN_EXPIRED)  # 前端据此刷新令牌并重放请求
+```
+
+这类**跨仓库的流程码**集中登记在 `app/core/codes.py`（前端 `.env` 按值配了分支，那份配置不在
+本仓库里），并有测试盯着不许被业务错误重号 —— 某天有人给"库存不足"编了个 `9999`，症状是用户
+下单失败后莫名被登出，查起来能耗掉一天。
+
+**这里刻意不做 RuoYi 那种全局错误码表。** 按限界上下文切分的项目里，一张列着所有模块所有错误
+的表会变成所有人都要改、谁都不敢删的文件，还会把各模块的发版绑死（和不把路由集中放
+`endpoints/` 是同一条理由）。业务错误的对外表现由模块自己在 `api/errors.py` 声明。
+**新增业务码前先问：前端拿到它会做什么？** 答案是"弹个 msg"就不需要码，保持 HTTP 状态码即可。
+
+HTTP 状态码常量也不用自己写一份，标准库的 `http.HTTPStatus` 就是。
+
+### 框架自己产生的响应
+
+`HTTPException`（404 路由不存在、405 方法不对、业务手抛的 403）和入参校验失败（422）也套同一个
+信封 —— 漏掉这两个，前端就会在最常走的两条错误路径上拿到另一种形状。
+
+校验失败的字段级错误放在 `data` 里，前端可以直接标红：
+
+```json
+{
+  "code": "422",
+  "msg": "参数校验失败",
+  "data": [{ "field": "body.lines.0.unit_price", "msg": "Input should be greater than 0", "type": "greater_than" }]
+}
+```
+
+只取 `field` / `msg` / `type`，**不带 pydantic 原始错误里的 `input`** —— 那是用户提交的原值，
+请求体里躺着 password 时会被原样回显给客户端和前端日志。
 
 ## 开发检查
 

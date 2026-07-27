@@ -59,9 +59,30 @@ tests/                         # 目录结构与 app/ 一一对应
 
 ### 业务模块放哪
 
-业务代码**按限界上下文垂直切分**，一个上下文一个目录，内部再分层。仓库里带了两个可运行的
-模块：`app/modules/captcha/`（图形验证码，见下文）和示例模块 `app/modules/order/`
-（下单 / 支付 / 取消 / 查询，接真业务时可以整个删掉）：
+业务代码**按限界上下文垂直切分**，一个上下文一个目录。**模块内部分几层看复杂度，分两档，
+新模块默认走普通档**——分层是控制复杂度的工具，给一个只有几十行规则的模块建四层目录，
+最后每个目录里躺着一个文件，阅读成本反而更高。
+
+**普通档（默认）：模块内平铺。** 适用于技术能力型模块、配置字典 CRUD、纯查询报表。
+现成范例 `app/modules/captcha/`（图形验证码，见下文）：
+
+```
+app/modules/captcha/
+├── README.md          # 对外入口、业务规则在哪、已知缺口
+├── router.py          # 接口层：解析入参 → 调 service → 转响应（不含业务 if）
+├── schemas.py         # 接口层：对外契约
+├── service.py         # 应用层：用例编排 + 本模块全部业务规则
+├── repository.py      # 基础设施层：持久化，key 规范和 TTL 都收在这里
+├── generator.py       # 基础设施层：模块特有的能力，一个能力一个文件
+├── dependencies.py    # 装配：接口 ← 实现，全模块唯一一处
+├── constants.py       # 不需要配置化的常量
+└── exceptions.py      # 业务异常 + 它们的 HTTP 映射
+```
+
+平铺**不等于不分层**，只是层不落成目录，职责对应关系一点没变。
+
+**复杂档：模块内分四层。** 适用于有状态机、多条不变量、要发领域事件的核心业务。
+现成范例 `app/modules/order/`（下单 / 支付 / 取消 / 查询，接真业务时可以整个删掉）：
 
 ```
 app/modules/order/              # 一个限界上下文
@@ -72,11 +93,34 @@ app/modules/order/              # 一个限界上下文
 └── api/                        # 路由 + 对外 schema + 异常映射 —— 接口层跟着业务走
 ```
 
+**升档信号**（出现任意两条就动手）：业务规则超过 3 条 / 出现状态机 / 要发领域事件 /
+同一个位置出现第二个真实实现 / 想脱离 IO 单测规则但查库和判断已经缠在一起。
+升档是移动 + 重命名，不是重写；**降档同样允许**。完整判据见 `CLAUDE.md` 2.3。
+
 新增一个模块时，模块外只动两处：`app/api/v1/router.py` 挂路由，`app/main.py` 登记异常映射。
 
 **路由也放在模块内**，全局 `app/api/` 只留真正跨模块的东西（汇总路由、共享依赖、异常处理器、
 中间件）和 health 这类无主接口；新增模块时在 `app/api/router.py` 加一行挂载即可。这样一次
 需求的改动集中在一个目录里，将来拆服务时能整包搬走。
+
+### 依赖注入
+
+用 FastAPI 自带的 `Depends`，装配集中在每个模块的 `dependencies.py`（复杂档：`api/v1/deps.py`），
+**不引入 `dependency-injector` 这类 DI 容器**：
+
+```python
+CaptchaServiceDep = Annotated[CaptchaService, Depends(get_captcha_service)]
+
+
+async def get_captcha_code(service: CaptchaServiceDep) -> R[CaptchaResponse]: ...
+```
+
+不是"不需要依赖注入"——服务本身就是构造函数注入，`Depends` 也是个带请求级缓存的容器。
+不上第三方容器是因为它的收益（深依赖图自动接线、多进程入口共用同一套装配）目前一条都用不上，
+而代价是实打实的：每个端点要 `@inject`、每个模块要登记进 wiring 列表，**这两样漏了都不报错**。
+
+**这个决定可以安全推迟**：`Annotated[X, Depends(...)]` 是隔离带，将来换容器时端点签名一行不动。
+触发条件（某个 service 依赖 4+ 对象、或出现 worker/CLI 第二个进程入口）写在 `CLAUDE.md` 2.5。
 
 技术设施分 `core/` 和 `infra/` 两层，**分界是会不会碰 IO**：无 IO 的技术内核（异常映射、
 操作日志采集端）放 `core/`，碰 IO、持有连接、要挂进 lifespan 的（redis、发号器，以及以后的
@@ -281,10 +325,9 @@ await next_value("quota:user:1", ttl=timedelta(days=1))  # 1, 2, 3… 也可以�
 | `CAPTCHA_NUMBER_LENGTH` | `1` | 算术验证码每个操作数的位数，给人心算别调大 |
 | `CAPTCHA_EXPIRE_MINUTES` | `2` | 有效期，对齐 RuoYi 的 `CAPTCHA_EXPIRATION` |
 
-**校验没有独立接口**：答案由登录用例内部调
-`app.modules.captcha.application.commands.verify_captcha` 消费——单开一个校验接口等于给
-攻击者一个不用账号密码就能无限试答案的靶子。答案取出即作废（`GETDEL`），答错也一样，
-必须换一张新图。
+**校验没有独立接口**：答案由登录用例内部调 `CaptchaService.verify()` 消费——单开一个校验
+接口等于给攻击者一个不用账号密码就能无限试答案的靶子。答案取出即作废（`GETDEL`），
+答错也一样，必须换一张新图。
 
 **这个接口还没有限流**，而 RuoYi 在它上面挂了 `@RateLimiter(60s / 10 次 / IP)`：画图是
 CPU 活（约 1ms/张），接上限流设施后要补。细节见 `app/modules/captcha/README.md`。

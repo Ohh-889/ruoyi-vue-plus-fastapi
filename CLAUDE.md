@@ -91,37 +91,8 @@ app/
 
 `core/` 和 `infra/` 的分界见 2.5，两者都不含任何业务概念。
 
-业务代码**按限界上下文垂直切分**，每个上下文内部再分层：
-
-```
-app/modules/<bounded_context>/          # 例：app/modules/user/
-├── domain/
-│   ├── entities.py         # 实体（有标识、有生命周期），业务不变量在这里守
-│   ├── value_objects.py    # 值对象（不可变、按值相等），用 frozen dataclass
-│   ├── services.py         # 领域服务：跨实体、放哪个实体都别扭的业务规则
-│   ├── repositories.py     # 仓储 **接口**（Protocol），只描述领域需要什么
-│   ├── ports.py            # 仓储之外的端口（发号器、外部服务），同样是 Protocol
-│   ├── events.py           # 领域事件
-│   └── exceptions.py       # 领域异常（不带 HTTP 状态码！）
-├── application/
-│   ├── commands.py         # 写用例：一个用例一个类/函数，是事务边界
-│   ├── queries.py          # 读用例：可以绕开领域层直接查，不必强套聚合
-│   └── dto.py              # 应用层出入参（与 API schema 分开，见 2.4）
-├── infrastructure/
-│   ├── models.py           # ORM 模型（持久化关注点，**不是**领域实体）
-│   ├── repositories.py     # 仓储实现，实现 domain/repositories.py 的 Protocol
-│   └── ...                 # 外部服务适配器（短信、支付、对象存储）
-└── api/                    # 本上下文的接口层，跟着业务走而不是放全局 app/api/
-    ├── errors.py           # 本模块领域异常 → HTTP 的映射表
-    └── v1/
-        ├── routes.py       # APIRouter(route_class=OperLogRoute)，只做解析/调用例/转响应
-        ├── deps.py         # 装配：端口 ← 具体实现，全模块唯一一处
-        └── schemas.py      # 对外契约（Pydantic），改动 = 破坏兼容
-```
-
-**现成的完整范例：`app/modules/order/`**（示例模块，接真业务时可以整个删掉）。新写模块时
-照着它抄，比照着上面的树抄准确 —— 它是跑得通、有测试覆盖的。每个模块还要写一个
-`README.md`，说明对外入口、发出的事件、业务规则在哪、有哪些临时实现。
+业务代码**按限界上下文垂直切分**，一个上下文一个目录：`app/modules/<name>/`。
+模块内部分几层看复杂度，两档规范见 2.3。
 
 **为什么按上下文切分而不是全局的 `app/domain/` + `app/application/`：** 企业项目的
 变更几乎总是"改某个业务"而不是"改所有实体"，垂直切分让一次需求的改动集中在一个目录里，
@@ -138,22 +109,104 @@ app/modules/<bounded_context>/          # 例：app/modules/user/
 新增业务模块时只动两处：`app/api/v1/router.py` 加一行 `include_router`，
 `app/main.py` 加一行 `register_error_mappings`，其余全部写在模块自己的目录内。
 
-**跨模块调用规则：** A 模块只能通过 B 模块的**应用层**入口或领域事件访问 B，
-**绝不允许**跨模块 import 对方的 `domain/`、`infrastructure/` 或 `api/`。发现需要跨模块直连
+**跨模块调用规则：** A 模块只能通过 B 模块的**用例入口**（普通档的 `service.py`、复杂档的
+`application/`）或领域事件访问 B，**绝不允许**import 对方的其他任何文件。发现需要跨模块直连
 实体时，说明限界上下文划错了，先讨论边界再动手。复用对方的 schema 也不行 —— 那是 B 对**外部
 调用方**的契约，A 跟着它变等于把两个模块的发版绑死；要什么字段就在自己这边声明。
 
-### 2.3 什么时候**不要**上 DDD
+### 2.3 业务模块分两档：默认走普通档
 
-分层是为了控制复杂度，不是仪式。以下情况保持简单，别硬造：
+**新模块一律从普通档起步，出现升档信号才拆成复杂档。** 分层是控制复杂度的工具，不是仪式：
+给一个只有几十行规则的模块建四层目录，最后每个目录里躺着一个文件，阅读成本反而更高。
 
-- 纯技术设施（缓存客户端、日志、限流）→ 放 `app/core/`，它没有领域概念，不分层。
-- 纯读接口 / 报表 → 走 `application/queries.py` 直接查库返回 DTO，**不要**为了对称先
-  查出聚合再拆开。
-- 真正的 CRUD 配置表（字典、参数配置）→ 允许应用层直接用仓储，不必造只有 getter 的实体。
+判据只有一句：**这块有没有"业务规则"（不变量、状态机、跨实体计算）？** 有规则就建模；
+只是搬运数据、调用外部技术，就别建模。为空壳实体写三层胶水是本项目明确反对的。
 
-判断依据：**这块有没有"业务规则"？** 有规则（不变量、状态机、计算）就建模；只有搬运
-数据就别建模。为空壳实体写三层胶水是本项目明确反对的。
+#### 普通档（默认）：模块内平铺
+
+适用：技术能力型模块（验证码、附件、短信）、配置字典类 CRUD、纯查询与报表模块。
+
+```
+app/modules/captcha/        # 现成范例
+├── README.md          # 对外入口、业务规则在哪、已知缺口
+├── router.py          # 路由：解析入参 → 调 service → 转响应（不含业务 if）
+├── schemas.py         # 对外契约（Pydantic），改动 = 破坏兼容
+├── service.py         # 用例编排：分几步、什么顺序、出错怎么办
+├── repository.py      # 本模块的持久化，key 规范和 TTL 都收在这里
+├── generator.py       # 模块特有的能力实现，按需增删（一个能力一个文件）
+├── dependencies.py    # 装配：接口 ← 实现，全模块唯一一处
+├── constants.py       # 不需要配置化的常量（key 前缀、字符集）
+└── exceptions.py      # 领域异常 + 它们的 HTTP 映射表
+```
+
+**平铺不等于不分层**，只是层不落成目录，职责对应关系一点没变：
+
+| 文件 | 对应的层 |
+| --- | --- |
+| `router.py` / `schemas.py` | 接口适配层 |
+| `service.py` | 应用层（用例编排、事务边界） |
+| `repository.py` / `generator.py` | 基础设施层 |
+| 业务规则 | 暂时寄居在 `service.py` 或值对象里 —— **长到第 4 条就该升档** |
+
+普通档**允许 `service.py` 直接 import `repository.py`**：不建 Protocol 端口、不搞领域/ORM
+双模型、不为对称造只有 getter 的实体。但 `dependencies.py` 那个注入口子**不许省** —— 省掉
+之后测试只能 monkeypatch 模块属性，换个 import 写法就断（对照 `app.dependency_overrides`）。
+
+#### 复杂档：模块内分四层
+
+适用：有状态机、多条不变量、跨实体规则、要发领域事件的核心业务（订单、支付、库存、权限）。
+
+```
+app/modules/order/          # 现成范例，跑得通、有测试覆盖
+├── README.md
+├── domain/                 # 不 import 任何框架
+│   ├── entities.py         # 实体，业务不变量在这里守
+│   ├── value_objects.py    # 值对象（frozen dataclass）
+│   ├── services.py         # 跨实体、放哪个实体都别扭的规则
+│   ├── repositories.py     # 仓储**接口**（Protocol）
+│   ├── ports.py            # 仓储之外的端口（发号器、外部服务）
+│   ├── events.py           # 领域事件
+│   └── exceptions.py       # 领域异常（不带 HTTP 状态码！）
+├── application/
+│   ├── commands.py         # 写用例，事务边界
+│   ├── queries.py          # 读用例，可绕开领域层直接查
+│   └── dto.py              # 用例出入参（与 API schema 分开，见 2.4）
+├── infrastructure/
+│   ├── models.py           # ORM 模型（持久化关注点，**不是**领域实体）
+│   ├── repositories.py     # 实现 domain 的 Protocol
+│   └── ...                 # 外部服务适配器（短信、支付、对象存储）
+└── api/
+    ├── errors.py           # 领域异常 → HTTP 映射表
+    └── v1/
+        ├── routes.py       # APIRouter(route_class=OperLogRoute)
+        ├── deps.py         # 装配：端口 ← 具体实现
+        └── schemas.py      # 对外契约
+```
+
+#### 升档信号（出现任意两条就动手）
+
+- 业务规则超过 3 条，`service.py` 里开始出现成片的 `if`
+- 出现状态机（一个 `status` 字段 + "什么状态能转到什么状态"的规则）
+- 要发领域事件，或需要跨实体、跨聚合的一致性
+- 同一个位置出现第二个**真实**实现（不是"以后可能有"）
+- 想脱离 IO 单测业务规则，但查库和判断已经缠在一起
+
+**升档是移动 + 重命名，不是重写**，一次提交做得完：`service.py` 拆成
+`application/commands.py` + `domain/entities.py`，`repository.py` 拆成
+`domain/repositories.py`（Protocol）+ `infrastructure/repositories.py`（实现）。
+**别为了怕将来升档而提前升档** —— 那正是第 7 节 YAGNI 那条要拦的。
+
+**降档同样允许**：需求砍掉后模块只剩 CRUD，就把四层收回平铺。只升不降的规范，半年后全项目
+都是四层。
+
+#### 两档共同的硬规则
+
+1. 依赖方向向内（2.1）。普通档表现为 `router → service → repository`，反过来不行。
+2. 接口层不写业务判断 —— 普通档的 `router.py` 同样一个业务 `if` 都不该有。
+3. 跨模块只走对方的用例入口（`service.py` / `application/`），其余文件一律不许 import。
+4. 每个模块必须有 `README.md`：对外入口、业务规则在哪、已知的临时实现和缺口。
+5. 测试目录镜像模块结构（第 5 节）。
+6. 纯技术设施（缓存客户端、日志、限流）不进 `modules/`，按 2.5 的判据放 `core/` 或 `infra/`。
 
 ### 2.4 三种"数据对象"不要混用
 
@@ -167,6 +220,12 @@ app/modules/<bounded_context>/          # 例：app/modules/user/
 它们看起来字段重复 —— 这是刻意的。让实体直接当 ORM 模型或响应体，等于把数据库结构和
 对外 API 焊死在业务规则上，是这类项目最常见的腐化起点。转换写在边界上（仓储负责
 实体 ↔ ORM，接口层负责 DTO ↔ Schema）。
+
+**上面这张表是复杂档的形状。普通档只有 API Schema 一种**（`<模块>/schemas.py`），
+`service.py` 直接返回它，不再摞一层 DTO —— 用例只有 HTTP 一个入口时，DTO 那层就是原样
+复制一遍字段。**升档触发点是出现第二个调用入口**：定时任务、CLI、消息消费者要复用同一个
+用例时，它们不该被迫构造一个 Pydantic 请求体，那时才拆出 `application/dto.py`。
+`app/modules/captcha/` 是这条例外的范例。
 
 ### 2.5 `core/` 和 `infra/` 怎么分，以及后面还会长出什么
 
@@ -212,6 +271,27 @@ app/modules/<bounded_context>/          # 例：app/modules/user/
 **另外还会长出一个目录，到了再建，不要提前：** 出现**第二个进程入口**（worker / CLI）→ 建
 `app/bootstrap/`，把 lifespan 的启停顺序和"端口 ← 实现"的注入（`set_recorder(DbSink())`
 这类）收敛到一处。否则组装逻辑会被复制，而"先排空日志队列再关 redis"这种知识必须只有一个家。
+
+#### 依赖注入：什么时候才轮到 DI 容器
+
+**默认用 FastAPI 的 `Depends` + 模块内的 `dependencies.py`，不引入 `dependency-injector`
+这类容器。** 出现下面**任意一条**才考虑：
+
+1. 某个 service 依赖 **4 个以上**对象，且它们各自还有依赖 —— 手写开始出现层层 `get_*`；
+2. 出现**第二个进程入口**（worker / CLI / 消息消费者），同一套对象图要装配两遍。
+
+触发时**先建 `app/bootstrap/`**（纯函数装配，零依赖，解决绝大部分多入口问题）；等纯函数
+开始明显重复、或需要按环境整组替换实现，再上容器。
+
+**这个决定可以安全推迟**，因为 `Annotated[X, Depends(...)]` 是一层隔离带：换方案时端点签名
+一行不动，只改各模块的 `dependencies.py` 和测试里 override 的写法（容器要用
+`container.x.override(...)`，`app.dependency_overrides` 那套 key 对 `Provide[...]` 不适用）。
+成本随模块数线性增长，不会因为拖延而失控 —— 所以**不要为了"以后统一"提前引入**。
+
+容器的代价也要摆在明处，别只看到"自动"：每个端点都要 `@inject`、每个模块都要登记进 wiring
+列表，**这两样漏了都不报错**，拿到的是 `Provide` 标记对象本身，直到调它的方法才炸；而且
+`Annotated` 里那个类型容器并不校验。再加上一个全局 `containers.py` 与本项目的垂直切分相冲
+——加个模块要去改中央文件。
 
 另外，只有 **3 个以上模块出现同一个基类需求**时才提 `app/shared/`（`Entity`、`AggregateRoot`
 这类），而且里面只能放**没有业务语义**的东西 —— `Money`、`BaseUser` 属于某个上下文，
@@ -374,8 +454,12 @@ async def get_order(serial: str, repo: OrderRepositoryDep) -> R[OrderResponse]:
   —— 一个 401 分不出这两种）。判断标准：前端拿到它只是弹个 `msg`，那就不需要码。
 - 这类跨仓库的流程码集中在 `app/core/codes.py`，**但那不是全局错误码表** —— 一张列着所有
   模块所有错误的表会变成谁都不敢删的文件、把各模块发版绑死（同 2.2 不集中放路由的理由）。
-  业务错误的对外表现由模块自己在 `api/errors.py` 声明。HTTP 状态码常量用标准库
-  `http.HTTPStatus`，不要自己写一份。
+  业务错误的对外表现由模块自己在 `api/errors.py`（普通档：`exceptions.py`）声明。
+- **写状态码的地方一律用 `http.HTTPStatus`，不写字面量、也不自己定义一份常量。**
+  `ErrorMapping(HTTPStatus.CONFLICT, ...)` 比 `ErrorMapping(409, ...)` 一眼看得懂在说什么，
+  少见的码（409/422/423）尤其明显。它是 int 子类，`str()` 出来还是 `"409"`，业务码不受影响。
+  例外只有**区间比较**：`if status_code >= 500` 保持字面量，写成
+  `>= HTTPStatus.INTERNAL_SERVER_ERROR` 反而看不出这是在分 4xx / 5xx。
 - 列表接口用 `R[Page[X]]`，`Page` 的四个字段名（`records/total/current/size`）**对齐前端
   表格组件**，不是命名偏好，改一个字母就是全站故障。
 - `Code.SUCCESS` 与前端 `.env` 的 `VITE_SERVICE_SUCCESS_CODE` 是同一份契约，改它要两边一起改。
@@ -423,3 +507,6 @@ async def get_order(serial: str, repo: OrderRepositoryDep) -> R[OrderResponse]:
 - 静默吞异常且不记日志。
 - 空 `except:` / 裸 `except Exception: pass`。
 - 为了"以后可能用到"提前抽象出没有第二个实现的接口 —— YAGNI 优先于对称美。
+- 在 2.5 的触发条件出现前引入 DI 容器（`dependency-injector` 一类）—— 用 `Depends`
+  + 模块内 `dependencies.py`；换方案时端点一行不用改，没有"提前统一"的必要。
+- 跨模块直接 import 对方的 `router.py` / `repository.py` 等非用例入口文件（普通档同理）。

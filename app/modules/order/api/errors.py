@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+from http import HTTPStatus
+
 from app.core.exceptions import ErrorMapping
 from app.modules.order.domain.exceptions import (
     InvalidOrder,
@@ -18,8 +20,8 @@ from app.modules.order.domain.exceptions import (
 )
 
 ORDER_ERROR_MAPPINGS: dict[type[Exception], ErrorMapping] = {
-    OrderNotFound: ErrorMapping(404, "订单不存在"),
-    # 409 而不是 400：请求本身是合法的，是资源当前状态不允许——客户端改状态后可以重试
-    OrderStateConflict: ErrorMapping(409, "订单当前状态不允许该操作"),
-    InvalidOrder: ErrorMapping(400, "订单数据不合法"),
+    OrderNotFound: ErrorMapping(HTTPStatus.NOT_FOUND, "订单不存在"),
+    # CONFLICT 而不是 BAD_REQUEST：请求本身是合法的，是资源当前状态不允许——客户端改状态后可以重试
+    OrderStateConflict: ErrorMapping(HTTPStatus.CONFLICT, "订单当前状态不允许该操作"),
+    InvalidOrder: ErrorMapping(HTTPStatus.BAD_REQUEST, "订单数据不合法"),
 }

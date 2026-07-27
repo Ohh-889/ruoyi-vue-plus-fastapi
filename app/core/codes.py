@@ -28,8 +28,8 @@ class Code(StrEnum):
 
     # ---- 认证流程码 ----
     # 后端还没接认证，**目前没有任何地方产生它们**。先登记是因为前端已经按值配好了分支，
-    # 这里留着号防止业务错误占用；接认证时在 auth 模块的 api/errors.py 里
-    # `ErrorMapping(401, "登录已过期", code=Code.TOKEN_EXPIRED)` 直接用。
+    # 这里留着号防止业务错误占用；接认证时在 auth 模块的异常映射表里
+    # `ErrorMapping(HTTPStatus.UNAUTHORIZED, "登录已过期", code=Code.TOKEN_EXPIRED)` 直接用。
 
     #: 令牌过期：前端自动刷新令牌并重放原请求。
     #: **刷新令牌接口本身绝不能返回它**，否则刷新失败会无限重试自己（前端注释里明写了这点）。

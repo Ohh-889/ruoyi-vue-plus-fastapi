@@ -16,18 +16,23 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from http import HTTPStatus
 
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import LockError, RedisError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
-DEFAULT_STATUS_CODE = 500
+DEFAULT_STATUS_CODE = HTTPStatus.INTERNAL_SERVER_ERROR
 
 
 @dataclass(frozen=True, slots=True)
 class ErrorMapping:
     """一类异常对外表现成什么样。"""
 
+    #: 传 `http.HTTPStatus` 常量而不是字面量（`HTTPStatus.CONFLICT` 比 `409` 一眼看得懂它
+    #: 在说什么）。它是 int 的子类，`str()` 出来仍然是 `"409"`，所以 `business_code` 和
+    #: `JSONResponse(status_code=...)` 都照常工作——**这条依赖 Python 3.11+**，更老的版本
+    #: `str(HTTPStatus.CONFLICT)` 会得到 `"HTTPStatus.CONFLICT"` 并被原样写进响应体。
     status_code: int
     #: 返回给客户端的文案，必须是与具体异常无关的通用句子
     message: str
@@ -48,13 +53,19 @@ class ErrorMapping:
 
 ERROR_MAPPINGS: dict[type[Exception], ErrorMapping] = {
     # 抢锁失败说明同一资源正在被别的请求处理，是可重试的瞬时状态，不是服务端故障
-    LockError: ErrorMapping(503, "业务处理中，请稍后再试", retry_after=1),
+    LockError: ErrorMapping(
+        HTTPStatus.SERVICE_UNAVAILABLE, "业务处理中，请稍后再试", retry_after=1
+    ),
     # AuthenticationError / BusyLoadingError 都是 ConnectionError 的子类，一并落到这里
-    RedisConnectionError: ErrorMapping(503, "服务暂时不可用，请稍后再试", retry_after=5),
-    RedisTimeoutError: ErrorMapping(503, "服务暂时不可用，请稍后再试", retry_after=5),
+    RedisConnectionError: ErrorMapping(
+        HTTPStatus.SERVICE_UNAVAILABLE, "服务暂时不可用，请稍后再试", retry_after=5
+    ),
+    RedisTimeoutError: ErrorMapping(
+        HTTPStatus.SERVICE_UNAVAILABLE, "服务暂时不可用，请稍后再试", retry_after=5
+    ),
     # 兜底：ResponseError / DataError 这类多半是代码写错了（类型不匹配、参数非法），
     # 重试也没用，所以是 500 而不是 503
-    RedisError: ErrorMapping(500, "服务内部错误"),
+    RedisError: ErrorMapping(HTTPStatus.INTERNAL_SERVER_ERROR, "服务内部错误"),
 }
 
 

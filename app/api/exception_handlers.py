@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import logging
+from http import HTTPStatus
 from typing import Any, cast
 
 from fastapi import FastAPI
@@ -99,7 +100,8 @@ async def handle_validation_error(request: Request, exc: Exception) -> JSONRespo
 
     logger.info("%s %s 参数校验失败：%s", request.method, request.url.path, details)
 
-    return _envelope(422, "422", VALIDATION_MESSAGE, data=details)
+    status = HTTPStatus.UNPROCESSABLE_ENTITY
+    return _envelope(status, str(status), VALIDATION_MESSAGE, data=details)
 
 
 def _envelope(

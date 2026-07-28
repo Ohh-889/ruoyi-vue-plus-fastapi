@@ -53,7 +53,5 @@ UniqueConstraint("tenant_id", name="uq_sys_tenant_tenant_id")
   先拆约束，RuoYi 全项目也没建过外键。完整性由用例保证。
 - **`menu_ids` 存成逗号分隔的字符串**，规范做法是关联表。保持这个形状是为了和 RuoYi 的存量数据
   以及前端提交的格式对得上。真要改的话，前端和导入脚本都要跟着动。
-- **没有初始化数据。** RuoYi 的 `sys_tenant` 里有一条 `000000` 的管理组租户，得有迁移或初始化
-  命令把它建出来，否则 `TenantScoped` 的默认值指向一个不存在的租户。
-- 状态枚举 `TenantStatus` 和 `UserStatus`、`DeptStatus` 取值完全一样。第三次重复了，要不要抽到
-  一处可以定了。
+- `55c723a4ee4b_seed_initial_tenant.py` 初始化 `000000` 管理组租户，使 `TenantBase` 的默认
+  租户编号与部门、用户 seed 数据对应。

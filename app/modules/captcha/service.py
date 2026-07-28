@@ -28,6 +28,15 @@ class CaptchaService:
         self._generator = generator
         self._enabled = enabled
 
+    @property
+    def enabled(self) -> bool:
+        """要不要校验验证码。
+
+        调用方（登录、注册）据此决定调不调 verify。它们自己去读配置也行，但那样开关就
+        散在几个模块里，改一处漏一处的结果是某个入口悄悄不再校验。
+        """
+        return self._enabled
+
     async def issue(self) -> CaptchaResponse:
         """出一张验证码：图发给前端，答案留在 redis 里。
 

@@ -1,0 +1,310 @@
+"""登录、登出、续签的用例测试。
+
+用户和租户是替身，令牌仓储是真的（跑在 fakeredis 上）：本模块自己的规则全长在令牌上，
+把它换成内存字典等于把要测的东西测掉了。
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+import pytest
+
+from app.modules.auth.exceptions import (
+    AccessTokenExpired,
+    InvalidRefreshToken,
+    NotAuthenticated,
+)
+from app.modules.auth.repository import TokenRepository
+from app.modules.auth.schemas import LoginRequest
+from app.modules.auth.service import AuthService
+from app.modules.captcha.exceptions import CaptchaMismatch
+from app.modules.tenant.exceptions import TenantDisabled
+from app.modules.user.exceptions import BadCredentials, UserDisabled
+from tests.infra.redis.conftest import FakePrefixedRedis
+
+from .conftest import ALICE, FakeCaptchaService, FakeTenantService, FakeUserService, make_service
+
+
+def a_login(**overrides: str) -> LoginRequest:
+    return LoginRequest(username="alice", password="s3cret", **overrides)
+
+
+# --- 登录 -------------------------------------------------------------------
+
+
+async def test_logging_in_returns_two_different_tokens(service: AuthService) -> None:
+    token = await service.login(a_login())
+
+    assert token.token
+    assert token.refresh_token
+    assert token.token != token.refresh_token
+
+
+async def test_the_issued_token_resolves_to_the_logged_in_user(service: AuthService) -> None:
+    token = await service.login(a_login())
+
+    session = await service.resolve(token.token)
+
+    assert session.user_id == ALICE.id
+    assert session.username == ALICE.username
+    assert session.nickname == ALICE.nickname
+    assert session.tenant_id == ALICE.tenant_id
+
+
+async def test_every_login_issues_a_fresh_token(service: AuthService) -> None:
+    """两次登录互不影响，同一个人可以在手机和电脑上同时登着。"""
+    first = await service.login(a_login())
+    second = await service.login(a_login())
+
+    assert first.token != second.token
+    assert (await service.resolve(first.token)).user_id == ALICE.id
+    assert (await service.resolve(second.token)).user_id == ALICE.id
+
+
+async def test_the_raw_token_is_not_what_lands_in_redis(
+    service: AuthService, redis: FakePrefixedRedis
+) -> None:
+    """存的是摘要。redis 被 dump 出去时，看到的人不能拿着 key 直接登进来。"""
+    token = await service.login(a_login())
+
+    keys = await redis.keys("*")
+
+    assert keys
+    assert not any(token.token in key or token.refresh_token in key for key in keys)
+
+
+async def test_the_credentials_reach_the_user_module_as_is(
+    service: AuthService, users: FakeUserService
+) -> None:
+    await service.login(a_login())
+
+    assert users.authenticated == [
+        {"tenant_id": "000000", "username": "alice", "password": "s3cret"}
+    ]
+
+
+async def test_the_requested_tenant_is_used_everywhere(
+    service: AuthService, users: FakeUserService, tenants: FakeTenantService
+) -> None:
+    await service.login(a_login(tenant_id="000001"))
+
+    assert tenants.checked == ["000001"]
+    assert users.authenticated[0]["tenant_id"] == "000001"
+
+
+async def test_the_client_ip_is_recorded(service: AuthService, users: FakeUserService) -> None:
+    await service.login(a_login(), client_ip="10.0.0.9")
+
+    assert users.logins == [(ALICE.id, "10.0.0.9")]
+
+
+async def test_a_wrong_password_issues_nothing(
+    users: FakeUserService, tenants: FakeTenantService, tokens: TokenRepository
+) -> None:
+    users.authenticate_error = BadCredentials("alice")
+    service = make_service(users, tenants, FakeCaptchaService(enabled=False), tokens)
+
+    with pytest.raises(BadCredentials):
+        await service.login(a_login())
+
+    assert users.logins == []
+
+
+async def test_a_disabled_tenant_is_refused_before_the_password_is_checked(
+    users: FakeUserService, tokens: TokenRepository
+) -> None:
+    """租户停掉之后，它名下的人该看到"租户已停用"，而不是一个个去试密码对不对。"""
+    tenants = FakeTenantService(error=TenantDisabled("000000"))
+    service = make_service(users, tenants, FakeCaptchaService(enabled=False), tokens)
+
+    with pytest.raises(TenantDisabled):
+        await service.login(a_login())
+
+    assert users.authenticated == []
+
+
+# --- 登录时的验证码 -----------------------------------------------------------
+
+
+async def test_the_captcha_is_checked_before_anything_is_queried(
+    users: FakeUserService, tenants: FakeTenantService, tokens: TokenRepository
+) -> None:
+    captcha = FakeCaptchaService(enabled=True, error=CaptchaMismatch("u-1"))
+    service = make_service(users, tenants, captcha, tokens)
+
+    with pytest.raises(CaptchaMismatch):
+        await service.login(a_login(code="nope", uuid="u-1"))
+
+    assert tenants.checked == []
+    assert users.authenticated == []
+
+
+async def test_a_disabled_captcha_is_not_checked(
+    service: AuthService, captcha: FakeCaptchaService
+) -> None:
+    await service.login(a_login())
+
+    assert captcha.calls == []
+
+
+async def test_a_missing_captcha_answer_does_not_slip_through(
+    users: FakeUserService, tenants: FakeTenantService, tokens: TokenRepository
+) -> None:
+    """开着验证码却不传，也得走一遍校验（拿空串去查，结果是查不到答案）。"""
+    captcha = FakeCaptchaService(enabled=True)
+    service = make_service(users, tenants, captcha, tokens)
+
+    await service.login(a_login())
+
+    assert captcha.calls == [("", "")]
+
+
+# --- 校验访问令牌 -------------------------------------------------------------
+
+
+async def test_an_unknown_token_is_refused(service: AuthService) -> None:
+    with pytest.raises(NotAuthenticated):
+        await service.resolve("nope")
+
+
+async def test_an_expired_token_is_told_apart_from_an_unknown_one(
+    users: FakeUserService, tenants: FakeTenantService, tokens: TokenRepository
+) -> None:
+    """两者必须是不同的异常：前端一个去续签、一个跳登录页，一个 401 分不出来。"""
+    service = make_service(
+        users, tenants, FakeCaptchaService(enabled=False), tokens, access_ttl=timedelta(seconds=-1)
+    )
+    token = await service.login(a_login())
+
+    with pytest.raises(AccessTokenExpired):
+        await service.resolve(token.token)
+
+
+# --- 登出 -------------------------------------------------------------------
+
+
+async def test_logging_out_kills_the_token(service: AuthService) -> None:
+    token = await service.login(a_login())
+
+    await service.logout(token.token)
+
+    with pytest.raises(NotAuthenticated):
+        await service.resolve(token.token)
+
+
+async def test_logging_out_kills_the_refresh_token_too(service: AuthService) -> None:
+    """只删访问令牌的话，人已经登出了，手里的刷新令牌还能把自己换回来。"""
+    token = await service.login(a_login())
+
+    await service.logout(token.token)
+
+    with pytest.raises(InvalidRefreshToken):
+        await service.refresh(token.refresh_token)
+
+
+async def test_logging_out_twice_is_not_an_error(service: AuthService) -> None:
+    """点登出 → 超时 → 再点一次，第二次不该弹红框，那次登出其实是成功的。"""
+    token = await service.login(a_login())
+
+    await service.logout(token.token)
+    await service.logout(token.token)
+
+
+async def test_logging_out_one_session_leaves_the_other_alone(service: AuthService) -> None:
+    phone = await service.login(a_login())
+    laptop = await service.login(a_login())
+
+    await service.logout(phone.token)
+
+    assert (await service.resolve(laptop.token)).user_id == ALICE.id
+
+
+# --- 续签 -------------------------------------------------------------------
+
+
+async def test_refreshing_issues_a_working_pair(service: AuthService) -> None:
+    token = await service.login(a_login())
+
+    renewed = await service.refresh(token.refresh_token)
+
+    assert renewed.token != token.token
+    assert (await service.resolve(renewed.token)).user_id == ALICE.id
+
+
+async def test_a_refresh_token_only_works_once(service: AuthService) -> None:
+    """被偷走的那张，只要真正的用户先用掉，攻击者手上那张就废了。"""
+    token = await service.login(a_login())
+
+    await service.refresh(token.refresh_token)
+
+    with pytest.raises(InvalidRefreshToken):
+        await service.refresh(token.refresh_token)
+
+
+async def test_refreshing_kills_the_old_access_token(service: AuthService) -> None:
+    """换发之后旧令牌还能用的话，泄漏出去的那张就是永久有效的。"""
+    token = await service.login(a_login())
+
+    await service.refresh(token.refresh_token)
+
+    with pytest.raises(NotAuthenticated):
+        await service.resolve(token.token)
+
+
+async def test_an_unknown_refresh_token_is_refused(service: AuthService) -> None:
+    with pytest.raises(InvalidRefreshToken):
+        await service.refresh("nope")
+
+
+async def test_refreshing_rechecks_the_account(
+    service: AuthService, users: FakeUserService
+) -> None:
+    """停用是靠这一步生效的：会话躺在 redis 里不会自己失效，续签时重新查库才拦得住。"""
+    token = await service.login(a_login())
+    users.get_active_error = UserDisabled("alice")
+
+    with pytest.raises(UserDisabled):
+        await service.refresh(token.refresh_token)
+
+
+async def test_a_failed_refresh_does_not_leave_the_old_token_usable(
+    service: AuthService, users: FakeUserService
+) -> None:
+    """账号被停用时，旧令牌也必须一起作废，否则封号后还能再用一个有效期。"""
+    token = await service.login(a_login())
+    users.get_active_error = UserDisabled("alice")
+
+    with pytest.raises(UserDisabled):
+        await service.refresh(token.refresh_token)
+
+    with pytest.raises(NotAuthenticated):
+        await service.resolve(token.token)
+
+
+async def test_the_issued_pair_reports_its_own_lifetimes(
+    users: FakeUserService, tenants: FakeTenantService, tokens: TokenRepository
+) -> None:
+    """报的有效期要和真正生效的那个是同一个值，不是各读一次配置。"""
+    service = make_service(
+        users,
+        tenants,
+        FakeCaptchaService(enabled=False),
+        tokens,
+        access_ttl=timedelta(minutes=5),
+    )
+
+    token = await service.login(a_login())
+
+    assert token.expires_in == 300
+    assert token.refresh_expires_in == int(tokens.refresh_ttl.total_seconds())
+
+
+async def test_refreshing_reports_the_lifetimes_too(service: AuthService) -> None:
+    """续签和登录发出来的东西必须完全一样，包括这两个字段。"""
+    token = await service.login(a_login())
+
+    renewed = await service.refresh(token.refresh_token)
+
+    assert renewed.expires_in == token.expires_in
+    assert renewed.refresh_expires_in == token.refresh_expires_in

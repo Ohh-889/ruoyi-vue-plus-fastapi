@@ -46,6 +46,12 @@ class Settings(BaseSettings):
     # 校验得了，只有重新设置密码时才会用新轮数。
     password_bcrypt_rounds: int = Field(default=12, ge=4, le=31)
 
+    # 自助注册开关。关着时 POST /auth/register 一律拒绝，不查库也不校验验证码。默认关闭：
+    # 开着等于允许任何人往租户里加账号，多数企业部署只由管理员建号。RuoYi 把它放在
+    # sys_config 的 sys.account.registerUser，可以按租户配；这里是全局的，配置模块落地后
+    # 再细化。
+    register_enabled: bool = False
+
     # 图形验证码。关掉后 GET /auth/code 只回一个 captcha_enabled=false，不出图也不写 redis，
     # 前端据此不显示验证码输入框。关掉等于登录接口失去了唯一的机器人防线，只在内网部署
     # 或本地开发时关。
@@ -59,6 +65,13 @@ class Settings(BaseSettings):
     # 验证码有效期（分钟）。对齐 RuoYi 的 CAPTCHA_EXPIRATION=2：够填完表单，又短到让
     # 打码平台来不及批量转卖。
     captcha_expire_minutes: int = 2
+
+    # 访问令牌的有效期（分钟）。到期后前端拿 9999 自动续签，用户无感，调短的代价很小。
+    # 它同时是"账号被停用后最长还能用多久"的上限：续签时才会重新查库校验用户和租户。
+    auth_access_token_expire_minutes: int = 30
+    # 刷新令牌的有效期（天），也就是多久不打开系统就要重新输密码。
+    # 每次续签都会换发一张新的并作废旧的，所以活跃用户不会被这个时间踢下线。
+    auth_refresh_token_expire_days: int = 7
 
     # 邮件发送。默认关闭，关着时调用发信会抛错而不是静默丢弃，免得上线后以为发出去了。
     mail_enabled: bool = False

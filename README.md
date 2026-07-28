@@ -118,9 +118,10 @@ app/modules/order/              # 一个限界上下文
 新增一个模块时，模块外只动两处：`app/api/v1/router.py` 挂路由，`app/main.py` 登记异常映射。
 带 ORM 模型的模块还要去 `migrations/env.py` 的 import 清单补一行。
 
-`app/modules/user/`、`app/modules/dept/`、`app/modules/tenant/` 目前只有模型和迁移那一层
-（`models.py` / `constants.py` / `exceptions.py`），接口和用例随登录流程、组织架构、租户管理
-一起做，缺口列在各自的 `README.md` 里。
+`app/modules/user/`、`app/modules/tenant/` 有模型和用例那两层，对外只暴露 `service.py`，
+还没有自己的接口；`app/modules/dept/` 只有模型。缺口列在各自的 `README.md` 里。
+`app/modules/auth/` 做了注册和登录（见下文），它额外暴露一个 `CurrentUserDep`：别的模块要
+"当前登录的是谁"就声明它，不要自己去解 `Authorization` 头。
 
 **路由也放在模块内**，全局 `app/api/` 只留真正跨模块的东西（汇总路由、共享依赖、异常处理器、
 中间件）和 health 这类无主接口；新增模块时在 `app/api/router.py` 加一行挂载即可。这样一次
@@ -512,6 +513,86 @@ await next_value("quota:user:1", ttl=timedelta(days=1))  # 1, 2, 3… 也可以�
 
 **这个接口还没有限流**，而 RuoYi 在它上面挂了 `@RateLimiter(60s / 10 次 / IP)`：画图是
 CPU 活（约 1ms/张），接上限流设施后要补。细节见 `app/modules/captcha/README.md`。
+
+## 用户注册
+
+`POST /api/v1/auth/register`（对标 RuoYi 的 `AuthController.register()`）：
+
+```json
+{ "tenant_id": "000000", "username": "alice", "password": "s3cret", "uuid": "9f2c…", "code": "AB12" }
+```
+
+```json
+{ "code": "0000", "msg": "注册成功", "data": { "user_id": 3, "username": "alice" } }
+```
+
+`tenant_id` 不传落在默认租户 `000000` 下；验证码关闭时 `uuid` / `code` 不用传。
+注册**不发令牌**，成功后前端跳登录页。
+
+| 配置项 | 默认 | 说明 |
+| --- | --- | --- |
+| `REGISTER_ENABLED` | `false` | 开着等于允许任何人往租户里加账号，默认关闭，关着时接口直接 403 |
+
+依次校验：注册开关 → 验证码 → 租户可用且没到人数上限 → 租户内账号名没被占用。先验验证码
+再查库，匿名请求就驱动不了 SQL；代价是验证码用过即作废，后面任何一步失败都要换一张新图。
+
+账号名限字母开头的字母、数字、下划线、连字符，2-30 位。禁掉 `#` 是硬要求：用户软删除时靠
+它把账号名归档成 `原名#<id>`，放开就有人能抢占归档名。密码 5-30 位，同时受 bcrypt 的 72
+字节上限约束（25 个汉字就超了），两条都在 schema 层拦。
+
+还没有的：登录日志（RuoYi 的 `sys_logininfor`）、接口限流、按租户配置的注册开关。
+细节和缺口见 `app/modules/auth/README.md`。
+
+## 登录
+
+`POST /api/v1/auth/login`（对标 RuoYi 的 `AuthController.login()`）：
+
+```json
+{ "userName": "alice", "password": "s3cret", "uuid": "9f2c…", "code": "AB12", "tenantId": "000000" }
+```
+
+```json
+{ "code": "0000", "msg": "登录成功",
+  "data": { "token": "xY3…", "refreshToken": "pQ7…", "expiresIn": 1800, "refreshExpiresIn": 604800 } }
+```
+
+两个 `expiresIn` 是秒，客户端据此提前续签，不用等一次 401 才知道令牌过期了。RuoYi 的
+`LoginVo` 另有 `client_id` / `openid` / `scope` 三个字段，这里没有：前两个分别要
+`sys_client` 表和第三方登录，本项目都没有；`scope` 在 RuoYi 里也从没被赋过值。
+理由逐条列在 `app/modules/auth/README.md`。
+
+之后每个请求带 `Authorization: Bearer <token>`。配套的三个接口：
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /api/v1/auth/getUserInfo` | 当前登录用户，返回 `userId` / `userName` / `nickname` / `roles` / `buttons` |
+| `POST /api/v1/auth/refreshToken` | 传 `{ "refreshToken": "…" }`，换一对新的 |
+| `POST /api/v1/auth/logout` | 两张令牌一起作废 |
+
+**这几个接口的字段名和路径是驼峰**，对齐前端 skyroc-admin 的 `Api.Auth` 和 `AUTH_URLS`：
+它把登录表单对象直接发过来，也直接按 `token` / `refreshToken` / `userId` 取值，中间没有大小写
+转换。注册接口是蛇形，对齐的是 RuoYi `RegisterBody`，两套刻意不统一 —— 改哪一边都是单方面
+破坏一个已经在用的调用方。
+
+| 配置项 | 默认 | 说明 |
+| --- | --- | --- |
+| `AUTH_ACCESS_TOKEN_EXPIRE_MINUTES` | `30` | 访问令牌有效期。前端到期自动续签，用户无感 |
+| `AUTH_REFRESH_TOKEN_EXPIRE_DAYS` | `7` | 多久不打开系统要重新输密码。续签会换发新的，活跃用户不受影响 |
+
+令牌是随机串不是 JWT，服务端存着才算数，所以登出和封号删一个 key 就立刻生效；redis 里存的
+是它的 sha256，dump 出去也登不进来。刷新令牌一次性，用过即作废并连带作废旧的访问令牌。
+
+前端要靠业务码分岔，这三种不能串号：令牌过期给 `9999`（自动续签并重放），令牌不认识或已
+登出给 `8888`（跳登录页），**续签失败也给 `8888`** —— 给 9999 的话前端会拿它去续签，
+而失败的正是续签接口本身，自己触发自己会无限重试。`tests/core/test_codes.py` 有一条精确
+名单盯着这几个码没被业务错误占用。
+
+依次校验：验证码 → 租户可用 → 账号密码。账号不存在和密码错误抛同一个异常、同一句文案，
+分开就等于对外提供了一个枚举账号名的接口；查无此人时也真算一次哈希，否则掐响应时间就能
+把注册过的账号筛出来。
+
+还没有的：`roles` / `buttons` 恒为空（角色和菜单模块未建）、停用账号最多再撑一个访问令牌
+有效期、单点登录、登录限流。细节和缺口见 `app/modules/auth/README.md`。
 
 ## 接口传输加解密
 

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, Index, Integer, String, UniqueConstraint
+from sqlalchemy import BigInteger, Index, Integer, String, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.infra.db import TenantBase
@@ -20,9 +20,13 @@ from app.modules.user.constants import (
     USER_TYPE_SYSTEM,
     USERNAME_MAX_LENGTH,
     Sex,
-    UserStatus,
 )
 from app.modules.user.exceptions import UserDisabled
+from app.shared.enums import Status
+
+# 空串默认值要写成 text("''")。直接给 Python 的 ""，autogenerate 每次都会拿它和数据库报回来
+# 的 '' 比，判定不一致，生成一条改默认值的空迁移。
+_EMPTY = text("''")
 
 
 class User(SoftDeleteMixin, TenantBase):
@@ -50,7 +54,7 @@ class User(SoftDeleteMixin, TenantBase):
     dept_id: Mapped[int | None] = mapped_column(BigInteger, comment="部门ID")
     username: Mapped[str] = mapped_column(String(USERNAME_MAX_LENGTH), comment="用户账号")
     nickname: Mapped[str] = mapped_column(
-        String(64), default="", server_default="", comment="用户昵称"
+        String(64), default="", server_default=_EMPTY, comment="用户昵称"
     )
     user_type: Mapped[str] = mapped_column(
         String(10),
@@ -73,12 +77,12 @@ class User(SoftDeleteMixin, TenantBase):
     # 存哈希，绝不存明文。空串表示还没设过密码，此时 verify_password 返回 False。
     # 100 跟 RuoYi 一致，bcrypt 哈希固定 60 字符，够放。
     password: Mapped[str] = mapped_column(
-        String(100), default="", server_default="", comment="密码哈希"
+        String(100), default="", server_default=_EMPTY, comment="密码哈希"
     )
     status: Mapped[str] = mapped_column(
         String(1),
-        default=UserStatus.NORMAL,
-        server_default=UserStatus.NORMAL.value,
+        default=Status.NORMAL,
+        server_default=Status.NORMAL.value,
         comment="账号状态（0正常 1停用）",
     )
     # 128 而不是 IPv6 上限的 45，前面挂了代理时这里记的往往是一串转发链。
@@ -101,7 +105,7 @@ class User(SoftDeleteMixin, TenantBase):
 
         default= 只在 INSERT 时生效，没落库的 User() 读到的 status 是 None，会被判成停用。
         """
-        if self.status != UserStatus.NORMAL:
+        if self.status != Status.NORMAL:
             raise UserDisabled(self.username)
 
     def mark_deleted(self) -> None:

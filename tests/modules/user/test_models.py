@@ -4,9 +4,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.infra.db.mixins import DelFlag
-from app.modules.user.constants import Sex, UserStatus
+from app.modules.user.constants import Sex
 from app.modules.user.exceptions import UserDisabled
 from app.modules.user.models import User
+from app.shared.enums import Status
 
 from .conftest import make_user
 
@@ -17,7 +18,7 @@ def test_defaults_land_on_a_freshly_inserted_row(session: Session) -> None:
 
     user = session.scalars(select(User)).one()
     assert user.del_flag == DelFlag.EXISTS
-    assert user.status == UserStatus.NORMAL
+    assert user.status == Status.NORMAL
     assert user.sex == Sex.UNKNOWN
     assert user.password == ""
     assert user.created_at is not None
@@ -110,7 +111,7 @@ def test_a_normal_account_may_log_in(session: Session) -> None:
 
 
 def test_a_disabled_account_may_not_log_in(session: Session) -> None:
-    session.add(make_user(status=UserStatus.DISABLED))
+    session.add(make_user(status=Status.DISABLED))
     session.commit()
 
     with pytest.raises(UserDisabled):

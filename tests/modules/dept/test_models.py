@@ -3,9 +3,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.infra.db.mixins import DelFlag
-from app.modules.dept.constants import ROOT_DEPT_ID, DeptStatus
+from app.modules.dept.constants import ROOT_DEPT_ID
 from app.modules.dept.exceptions import DeptCycle
 from app.modules.dept.models import Dept
+from app.shared.enums import Status
 
 from .conftest import make_dept
 
@@ -16,7 +17,7 @@ def test_defaults_land_on_a_freshly_inserted_row(session: Session) -> None:
 
     dept = session.scalars(select(Dept)).one()
     assert dept.parent_id == ROOT_DEPT_ID
-    assert dept.status == DeptStatus.NORMAL
+    assert dept.status == Status.NORMAL
     assert dept.order_num == 0
     assert dept.del_flag == DelFlag.EXISTS
 

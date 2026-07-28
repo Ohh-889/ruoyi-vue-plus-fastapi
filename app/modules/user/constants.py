@@ -15,13 +15,6 @@ USERNAME_MAX_LENGTH = 64
 SUPER_ADMIN_ID = 1
 
 
-class UserStatus(StrEnum):
-    """账号状态。取值沿用 RuoYi，前端字典和存量数据都是这么存的。"""
-
-    NORMAL = "0"
-    DISABLED = "1"
-
-
 class Sex(StrEnum):
     """用户性别。"""
 

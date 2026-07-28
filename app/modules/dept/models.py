@@ -11,7 +11,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import BigInteger, Index, Integer, String, or_
+from sqlalchemy import BigInteger, Index, Integer, String, or_, text
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -21,9 +21,13 @@ from app.modules.dept.constants import (
     ANCESTOR_SEPARATOR,
     DEPT_NAME_MAX_LENGTH,
     ROOT_DEPT_ID,
-    DeptStatus,
 )
 from app.modules.dept.exceptions import DeptCycle
+from app.shared.enums import Status
+
+# 空串默认值要写成 text("''")。直接给 Python 的 ""，autogenerate 每次都会拿它和数据库报回来
+# 的 '' 比，判定不一致，生成一条改默认值的空迁移。
+_EMPTY = text("''")
 
 
 class Dept(SoftDeleteMixin, TenantBase):
@@ -46,10 +50,10 @@ class Dept(SoftDeleteMixin, TenantBase):
         BigInteger, default=ROOT_DEPT_ID, server_default=str(ROOT_DEPT_ID), comment="父部门id"
     )
     ancestors: Mapped[str] = mapped_column(
-        String(500), default="", server_default="", comment="祖级列表"
+        String(500), default="", server_default=_EMPTY, comment="祖级列表"
     )
     dept_name: Mapped[str] = mapped_column(
-        String(DEPT_NAME_MAX_LENGTH), default="", server_default="", comment="部门名称"
+        String(DEPT_NAME_MAX_LENGTH), default="", server_default=_EMPTY, comment="部门名称"
     )
     dept_category: Mapped[str | None] = mapped_column(String(100), comment="部门类别编码")
     order_num: Mapped[int] = mapped_column(
@@ -61,8 +65,8 @@ class Dept(SoftDeleteMixin, TenantBase):
     email: Mapped[str | None] = mapped_column(String(50), comment="邮箱")
     status: Mapped[str] = mapped_column(
         String(1),
-        default=DeptStatus.NORMAL,
-        server_default=DeptStatus.NORMAL.value,
+        default=Status.NORMAL,
+        server_default=Status.NORMAL.value,
         comment="部门状态（0正常 1停用）",
     )
 

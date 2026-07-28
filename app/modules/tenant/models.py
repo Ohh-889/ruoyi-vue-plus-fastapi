@@ -18,13 +18,13 @@ from app.infra.db.mixins import SoftDeleteMixin
 from app.modules.tenant.constants import (
     MENU_ID_SEPARATOR,
     UNLIMITED_ACCOUNTS,
-    TenantStatus,
 )
 from app.modules.tenant.exceptions import (
     TenantAccountLimitReached,
     TenantDisabled,
     TenantExpired,
 )
+from app.shared.enums import Status
 
 
 class Tenant(SoftDeleteMixin, AuditedBase):
@@ -65,8 +65,8 @@ class Tenant(SoftDeleteMixin, AuditedBase):
     )
     status: Mapped[str] = mapped_column(
         String(1),
-        default=TenantStatus.NORMAL,
-        server_default=TenantStatus.NORMAL.value,
+        default=Status.NORMAL,
+        server_default=Status.NORMAL.value,
         comment="租户状态（0正常 1停用）",
     )
 
@@ -85,7 +85,7 @@ class Tenant(SoftDeleteMixin, AuditedBase):
 
         停用和过期分开抛，前端要引导到不同的地方：一个是找管理员，一个是去续费。
         """
-        if self.status != TenantStatus.NORMAL:
+        if self.status != Status.NORMAL:
             raise TenantDisabled(self.tenant_id)
         if self.is_expired(now):
             raise TenantExpired(self.tenant_id)
@@ -123,8 +123,8 @@ class TenantPackage(SoftDeleteMixin, AuditedBase):
     )
     status: Mapped[str] = mapped_column(
         String(1),
-        default=TenantStatus.NORMAL,
-        server_default=TenantStatus.NORMAL.value,
+        default=Status.NORMAL,
+        server_default=Status.NORMAL.value,
         comment="状态（0正常 1停用）",
     )
 

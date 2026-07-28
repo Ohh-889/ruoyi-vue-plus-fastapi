@@ -1,0 +1,119 @@
+"""用户模块的用例入口。外部模块只调这里的方法，不碰 models.py 和 repository.py。
+
+密码在这一层进出，明文和哈希都不往外走：repository 只认已经算好的哈希串，auth 模块从头到
+尾看不到任何一种形式的密码，它拿到的是 `AuthenticatedUser`。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.security import dummy_verify, hash_password, verify_password
+from app.modules.user.exceptions import BadCredentials, UsernameTaken, UserNotFound
+from app.modules.user.models import User
+from app.modules.user.repository import UserRepository
+
+
+@dataclass(frozen=True, slots=True)
+class AuthenticatedUser:
+    """已经验过身份的用户，是本模块给外部模块的契约。
+
+    只有身份，没有密码哈希、没有状态字段。给出去的是实体的话，调用方迟早会自己读
+    `user.password` 或者自己判 `status`，那两条规则就散到模块外面去了。
+    """
+
+    id: int
+    tenant_id: str
+    username: str
+    nickname: str
+
+
+def _identity(user: User) -> AuthenticatedUser:
+    return AuthenticatedUser(
+        id=user.id,
+        tenant_id=user.tenant_id,
+        username=user.username,
+        nickname=user.nickname,
+    )
+
+
+class UserService:
+    def __init__(self, session: AsyncSession, repository: UserRepository) -> None:
+        self._session = session
+        self._repository = repository
+
+    async def authenticate(
+        self, *, tenant_id: str, username: str, password: str
+    ) -> AuthenticatedUser:
+        """校验账号密码，通过了返回身份，否则抛 `BadCredentials`。
+
+        账号不存在和密码不对抛的是同一个异常，异常消息里也不写是哪一种。分开的话，调用方
+        只要比对文案就能把库里有哪些账号名枚举出来。
+
+        密码先验、状态后验。反过来的话，不知道密码的人也能试出哪些账号被停用了。
+        """
+        user = await self._repository.find_by_username(tenant_id, username)
+        if user is None:
+            # 查无此人也真算一次哈希。不算的话"账号不存在"是一毫秒、"密码错了"是几百毫秒，
+            # 掐表就能把注册过的账号筛出来。
+            dummy_verify()
+            raise BadCredentials(username)
+
+        if not verify_password(password, user.password):
+            raise BadCredentials(username)
+
+        user.ensure_can_login()
+        return _identity(user)
+
+    async def get_active(self, user_id: int) -> AuthenticatedUser:
+        """按 id 取一个当前可用的用户。
+
+        续签令牌时用。停用和删号是靠这一步生效的：会话记录躺在 redis 里不会自己失效，
+        重新查一遍库，被停掉的账号最多再撑一个访问令牌的有效期。
+        """
+        user = await self._repository.find_by_id(user_id)
+        if user is None:
+            raise UserNotFound(user_id)
+
+        user.ensure_can_login()
+        return _identity(user)
+
+    async def record_login(self, user_id: int, ip: str | None) -> None:
+        """登录成功后记一次最后登录信息，自成一个事务。"""
+        await self._repository.touch_login(user_id, ip)
+        await self._session.commit()
+
+    async def count_in_tenant(self, tenant_id: str) -> int:
+        """租户下的用户数。租户模块判人数上限要用它，那边不查用户表。"""
+        return await self._repository.count_by_tenant(tenant_id)
+
+    async def create(self, *, tenant_id: str, username: str, password: str) -> int:
+        """建一个用户，返回落库后的用户 id。
+
+        一次调用一个事务，就一条 INSERT。提交放在这里而不是接口层：会话依赖不替谁提交，
+        谁划事务边界谁负责。
+
+        昵称先跟账号名一致，注册表单没有这一项。用户进系统后自己改。
+        """
+        if await self._repository.exists_by_username(tenant_id, username):
+            raise UsernameTaken(username)
+
+        user = User(
+            tenant_id=tenant_id,
+            username=username,
+            nickname=username,
+            password=hash_password(password),
+        )
+        try:
+            await self._repository.add(user)
+        except IntegrityError as exc:
+            # 查重和插入之间有窗口，同名的两个请求会一起通过上面那道检查。唯一索引是真正
+            # 的裁判，撞上了按"账号名被占用"处理，不能让它变成 500。
+            await self._session.rollback()
+            raise UsernameTaken(username) from exc
+
+        await self._session.commit()
+        return user.id

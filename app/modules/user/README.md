@@ -2,16 +2,35 @@
 
 用户上下文。对应 RuoYi 的 `sys_user`，但只承担"用户是谁"，角色、部门、菜单各自是别的上下文。
 
-当前只有表结构那一层，还没有对外接口。
+当前有表结构和用例两层，还没有自己的 HTTP 接口。
 
 ## 对外入口
 
-暂无。接口和用例（`router.py` / `service.py` / `repository.py`）随登录流程一起做。
-外部模块要用到用户数据时走那时的 `service.py`，不要 import `models.py`。
+`service.py` 的 `UserService`，外部模块只调它，不要 import `models.py` / `repository.py`：
+
+- `create(tenant_id=, username=, password=)` —— 建一个用户，返回落库后的 id。密码在这里
+  哈希，明文不往下走。一次调用一个事务。
+- `count_in_tenant(tenant_id)` —— 租户下还活着的用户数。租户模块判人数上限要用它。
+- `authenticate(tenant_id=, username=, password=)` —— 校验账号密码，通过了返回
+  `AuthenticatedUser`，否则抛 `BadCredentials`。
+- `get_active(user_id)` —— 按 id 取一个当前可用的用户。续签令牌时用，停用和删号靠它生效。
+- `record_login(user_id, ip)` —— 记最后登录的 IP 和时间，自成一个事务。
+
+**密码的两种形式都不出这个模块**：明文只到 `authenticate` 为止，哈希只到 `repository`
+为止，调用方拿到的是 `AuthenticatedUser`（id / tenant_id / username / nickname）。给出去
+实体的话，调用方迟早会自己读 `user.password` 或自己判 `status`，那两条规则就散出去了。
+
+现在的调用方是 `app/modules/auth/`（注册和登录）。用户自己的增删改查接口随后台管理一起做。
 
 ## 业务规则在哪
 
-`models.py` 上有两条，都是长在表结构上的：
+`service.py`：
+
+- 账号名在租户内唯一。先查一遍，再靠唯一索引兜底——两个同名请求会一起通过查重，撞索引
+  时按"账号名被占用"处理，不能让它变成 500。
+- 昵称初始等于账号名，注册表单没有这一项。
+
+`models.py` 上三条，都是长在表结构上的：
 
 - `User.ensure_can_login()` —— 停用的账号不放行。所有登录方式（密码、短信、扫码）都必须过
   这一道。
@@ -39,11 +58,14 @@ select(User).where(
 ```
 
 自动追加条件在 join、子查询和关系加载里行为不一致，出问题时表现是"某几行莫名其妙查不到"。
-等 `repository.py` 落地后，这两个条件收敛到那里，查询语句就是有限的几条。
+这两个条件收敛在 `repository.py`，查询语句就是那么几条。
+
+租户编号由调用方传进 `service.py`，不读 ContextVar：注册发生在登录之前，那时调用链上还没有
+租户上下文。接了租户中间件之后，接口层从上下文取值再传进来，这一层不用改。
 
 ## 已知缺口
 
-- **没有接口层、没有 repository**，只有模型和迁移。
+- **没有自己的接口层**，用户管理的增删改查随后台管理一起做。
 - `create_by` / `update_by` / `create_dept` 只建了列，不自动填 —— 还没有"当前登录用户"上下文。
   接了登录之后补一个 `before_flush` 监听器，表不用改。
 - `dept_id` / `avatar` 没有外键，`sys_dept` 和文件表都还没建。

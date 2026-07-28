@@ -1,0 +1,265 @@
+"""用例的测试，连内存 sqlite。
+
+建用户必须断言数据真的落库了：会话依赖不替谁提交，用例忘了 commit 的话数据会被静默丢掉，
+只看返回值发现不了。
+"""
+
+from __future__ import annotations
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+
+from app.core.security import verify_password
+from app.modules.user.exceptions import (
+    BadCredentials,
+    UserDisabled,
+    UsernameTaken,
+    UserNotFound,
+)
+from app.modules.user.models import User
+from app.modules.user.repository import UserRepository
+from app.modules.user.service import UserService
+from app.shared.enums import Status
+
+from .conftest import make_user
+
+
+async def rows_in(engine: AsyncEngine) -> list[User]:
+    """另开一个会话去读，验的是数据真的提交了，而不是躺在当前会话的缓存里。"""
+    async with AsyncSession(engine) as check:
+        return list((await check.scalars(select(User))).all())
+
+
+async def rows_in_session(session: AsyncSession) -> list[User]:
+    """在当前会话里读，用来改完状态接着提交。"""
+    return list((await session.scalars(select(User))).all())
+
+
+async def test_creating_a_user_commits_the_row(
+    service: UserService, async_engine: AsyncEngine
+) -> None:
+    user_id = await service.create(tenant_id="000000", username="alice", password="s3cret")
+
+    saved = await rows_in(async_engine)
+    assert [(row.id, row.tenant_id, row.username) for row in saved] == [
+        (user_id, "000000", "alice")
+    ]
+
+
+async def test_the_password_is_stored_as_a_hash(
+    service: UserService, async_engine: AsyncEngine
+) -> None:
+    await service.create(tenant_id="000000", username="alice", password="s3cret")
+
+    stored = (await rows_in(async_engine))[0].password
+    assert stored != "s3cret"
+    assert verify_password("s3cret", stored)
+
+
+async def test_the_nickname_starts_out_as_the_account_name(
+    service: UserService, async_engine: AsyncEngine
+) -> None:
+    await service.create(tenant_id="000000", username="alice", password="s3cret")
+
+    assert (await rows_in(async_engine))[0].nickname == "alice"
+
+
+async def test_a_taken_account_name_is_refused(
+    service: UserService, async_session: AsyncSession
+) -> None:
+    async_session.add(make_user(username="alice"))
+    await async_session.commit()
+
+    with pytest.raises(UsernameTaken):
+        await service.create(tenant_id="000000", username="alice", password="s3cret")
+
+
+async def test_a_refused_registration_writes_nothing(
+    service: UserService, async_session: AsyncSession, async_engine: AsyncEngine
+) -> None:
+    async_session.add(make_user(username="alice"))
+    await async_session.commit()
+
+    with pytest.raises(UsernameTaken):
+        await service.create(tenant_id="000000", username="alice", password="s3cret")
+
+    assert len(await rows_in(async_engine)) == 1
+
+
+async def test_another_tenant_may_use_the_same_account_name(
+    service: UserService, async_session: AsyncSession
+) -> None:
+    async_session.add(make_user(tenant_id="000001", username="alice"))
+    await async_session.commit()
+
+    await service.create(tenant_id="000000", username="alice", password="s3cret")
+
+
+async def test_a_name_freed_by_a_soft_delete_can_be_taken_again(
+    service: UserService, async_session: AsyncSession
+) -> None:
+    """删除时账号名归档成 `原名#<id>`，不然唯一索引会拦下这次注册。"""
+    user = make_user(username="alice")
+    async_session.add(user)
+    await async_session.commit()
+    user.mark_deleted()
+    await async_session.commit()
+
+    await service.create(tenant_id="000000", username="alice", password="s3cret")
+
+
+async def test_a_unique_index_clash_reads_as_a_taken_name(
+    service: UserService,
+    repository: UserRepository,
+    async_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """查重和插入之间有窗口，并发的两个请求会一起通过查重，唯一索引才是真正的裁判。
+
+    让查重睁眼说瞎话，就凑出了后一个请求撞索引的那一刻。撞出来必须是 UsernameTaken，
+    不能是 500。
+    """
+    async_session.add(make_user(username="alice"))
+    await async_session.commit()
+
+    async def blind(tenant_id: str, username: str) -> bool:
+        return False
+
+    monkeypatch.setattr(repository, "exists_by_username", blind)
+
+    with pytest.raises(UsernameTaken):
+        await service.create(tenant_id="000000", username="alice", password="s3cret")
+
+
+async def test_counting_delegates_to_the_repository(
+    service: UserService, async_session: AsyncSession
+) -> None:
+    async_session.add_all([make_user(username="alice"), make_user(username="bob")])
+    await async_session.commit()
+
+    assert await service.count_in_tenant("000000") == 2
+
+
+# --- 登录 -------------------------------------------------------------------
+
+
+async def registered(service: UserService, **overrides: str) -> int:
+    """走 create 建一个人，密码就是真哈希，authenticate 才算真的验过。"""
+    params = {"tenant_id": "000000", "username": "alice", "password": "s3cret"}
+    return await service.create(**{**params, **overrides})  # type: ignore[arg-type]
+
+
+async def test_the_right_password_returns_the_identity(service: UserService) -> None:
+    user_id = await registered(service)
+
+    identity = await service.authenticate(tenant_id="000000", username="alice", password="s3cret")
+
+    assert identity.id == user_id
+    assert identity.username == "alice"
+    assert identity.tenant_id == "000000"
+
+
+async def test_a_wrong_password_is_refused(service: UserService) -> None:
+    await registered(service)
+
+    with pytest.raises(BadCredentials):
+        await service.authenticate(tenant_id="000000", username="alice", password="nope")
+
+
+async def test_an_unknown_account_is_refused_the_same_way(service: UserService) -> None:
+    """和密码错抛同一个异常。分开的话，比对文案就能把库里的账号名枚举出来。"""
+    with pytest.raises(BadCredentials):
+        await service.authenticate(tenant_id="000000", username="nobody", password="s3cret")
+
+
+async def test_an_account_from_another_tenant_cannot_log_in_here(service: UserService) -> None:
+    await registered(service, tenant_id="000001")
+
+    with pytest.raises(BadCredentials):
+        await service.authenticate(tenant_id="000000", username="alice", password="s3cret")
+
+
+async def test_a_disabled_account_is_refused_after_the_password_checks_out(
+    service: UserService, async_session: AsyncSession
+) -> None:
+    """先验密码再看状态：反过来的话，不知道密码的人也能试出哪些账号被停用了。"""
+    await registered(service)
+    user = (await rows_in_session(async_session))[0]
+    user.status = Status.DISABLED
+    await async_session.commit()
+
+    with pytest.raises(UserDisabled):
+        await service.authenticate(tenant_id="000000", username="alice", password="s3cret")
+
+
+async def test_a_soft_deleted_account_cannot_log_in(
+    service: UserService, async_session: AsyncSession
+) -> None:
+    await registered(service)
+    user = (await rows_in_session(async_session))[0]
+    user.mark_deleted()
+    await async_session.commit()
+
+    with pytest.raises(BadCredentials):
+        await service.authenticate(tenant_id="000000", username="alice", password="s3cret")
+
+
+async def test_an_account_with_no_password_yet_cannot_log_in(
+    service: UserService, async_session: AsyncSession
+) -> None:
+    """password 列默认是空串，没设过密码的账号该拿到"密码错误"，不是 500。"""
+    async_session.add(make_user(username="bob"))
+    await async_session.commit()
+
+    with pytest.raises(BadCredentials):
+        await service.authenticate(tenant_id="000000", username="bob", password="")
+
+
+# --- 续签时重新取用户 ---------------------------------------------------------
+
+
+async def test_get_active_returns_the_identity(service: UserService) -> None:
+    user_id = await registered(service)
+
+    assert (await service.get_active(user_id)).username == "alice"
+
+
+async def test_get_active_refuses_a_deleted_account(
+    service: UserService, async_session: AsyncSession
+) -> None:
+    user_id = await registered(service)
+    user = (await rows_in_session(async_session))[0]
+    user.mark_deleted()
+    await async_session.commit()
+
+    with pytest.raises(UserNotFound):
+        await service.get_active(user_id)
+
+
+async def test_get_active_refuses_a_disabled_account(
+    service: UserService, async_session: AsyncSession
+) -> None:
+    """封号是靠这一步生效的：会话躺在 redis 里，续签时重新查库才拦得住。"""
+    user_id = await registered(service)
+    user = (await rows_in_session(async_session))[0]
+    user.status = Status.DISABLED
+    await async_session.commit()
+
+    with pytest.raises(UserDisabled):
+        await service.get_active(user_id)
+
+
+# --- 最后登录信息 -------------------------------------------------------------
+
+
+async def test_recording_a_login_commits_the_row(
+    service: UserService, async_engine: AsyncEngine
+) -> None:
+    user_id = await registered(service)
+
+    await service.record_login(user_id, "10.0.0.9")
+
+    saved = (await rows_in(async_engine))[0]
+    assert saved.login_ip == "10.0.0.9"
+    assert saved.login_date is not None

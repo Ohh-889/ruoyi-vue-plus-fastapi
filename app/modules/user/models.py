@@ -12,9 +12,8 @@ from datetime import datetime
 from sqlalchemy import BigInteger, Index, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.infra.db import Base
-from app.infra.db.mixins import AuditMixin, SoftDeleteMixin
-from app.infra.db.tenant import TenantScoped
+from app.infra.db import TenantBase
+from app.infra.db.mixins import SoftDeleteMixin
 from app.modules.user.constants import (
     ARCHIVED_NAME_SEPARATOR,
     SUPER_ADMIN_ID,
@@ -26,7 +25,7 @@ from app.modules.user.constants import (
 from app.modules.user.exceptions import UserDisabled
 
 
-class User(TenantScoped, AuditMixin, SoftDeleteMixin, Base):
+class User(SoftDeleteMixin, TenantBase):
     __tablename__ = "sys_user"
     # dict 形式的表级参数必须是元组的最后一个元素。
     __table_args__ = (

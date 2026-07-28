@@ -1,0 +1,27 @@
+from app.infra.db import AuditedBase, Base, TenantBase
+
+# 只导入不使用：模型要先注册进 metadata，下面的断言才看得到它们。
+from app.modules.dept.models import Dept
+from app.modules.user.models import User
+
+
+def test_abstract_bases_do_not_create_tables() -> None:
+    """漏写 __abstract__ 会凭空多出一张表，而且 autogenerate 会照着它生成迁移。"""
+    assert AuditedBase.__abstract__
+    assert TenantBase.__abstract__
+    assert set(Base.metadata.tables) == {"sys_user", "sys_dept"}
+
+
+def test_a_tenant_table_gets_the_audit_and_tenant_columns() -> None:
+    columns = set(Base.metadata.tables["sys_dept"].columns.keys())
+
+    assert {"tenant_id", "create_dept", "create_by", "update_by", "created_at", "updated_at"} <= (
+        columns
+    )
+
+
+def test_soft_delete_is_opt_in_not_baked_into_the_base() -> None:
+    """并进基类的话，字典、公告、岗位这些没有软删除的表会凭空多一列没人维护的 del_flag。"""
+    assert not hasattr(TenantBase, "del_flag")
+    assert hasattr(User, "del_flag")
+    assert hasattr(Dept, "del_flag")

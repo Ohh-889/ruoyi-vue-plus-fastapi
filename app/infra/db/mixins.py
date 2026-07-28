@@ -1,6 +1,8 @@
 """ORM 通用列：审计字段和软删除标记。
 
-    class User(TenantScoped, AuditMixin, SoftDeleteMixin, Base):
+审计字段已经并进 AuditedBase / TenantBase，直接继承那两个就有了。软删除是正交的，要就自己加：
+
+    class User(SoftDeleteMixin, TenantBase):
         ...
 
 时间戳取的是数据库服务端时区。部署时把 MySQL 的 time_zone 设成 '+00:00'，否则换了时区的

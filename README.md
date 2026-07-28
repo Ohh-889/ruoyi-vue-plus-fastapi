@@ -30,7 +30,7 @@ app/
 ├── config.py                  # 配置（含 api_prefix，默认 /api）
 ├── core/                      # 技术内核：无 IO、无外部连接
 │   ├── exceptions.py          # 异常 → 状态码/业务码/文案 映射表
-│   ├── fieldcrypt.py          # 字段落库加解密：密钥环、轮换、blind index
+│   ├── security.py            # 密码哈希（bcrypt）
 │   ├── codes.py               # 与前端约定的协议码（成功码、登出/续签流程码）
 │   ├── response.py            # 统一响应信封 R[T]
 │   ├── pagination.py          # 分页入参 PageQuery / 出参 Page[T]
@@ -40,8 +40,12 @@ app/
 │   │   └── route.py           # 策略：CryptoRoute + @api_encrypt
 │   └── operlog/               # 操作日志
 ├── infra/                     # 技术实现：持有连接、要挂进 lifespan
-│   ├── db/
-│   │   └── types.py           # 加密列类型 EncryptedStr / BlindIndex
+│   ├── db/                    # 数据库设施：引擎 + 会话 + 列类型
+│   │   ├── base.py            # ORM 公共基类，Alembic 认这份 metadata
+│   │   ├── engine.py          # 异步引擎和连接池
+│   │   ├── session.py         # 会话工厂、请求级会话（不自动提交）
+│   │   ├── mixins.py          # 审计字段 AuditMixin / 软删除 SoftDeleteMixin
+│   │   └── tenant.py          # 租户列 TenantScoped + 当前租户上下文
 │   ├── mail/                  # 邮件设施：发信客户端 + 拼信 + 身份解析
 │   │   ├── client.py          # 发信流程、SMTP transport、异常翻译
 │   │   ├── config.py          # SMTP 配置、按次账号、发件身份回落
@@ -54,7 +58,7 @@ app/
 │       └── sequence.py        # 业务单号发号器
 └── api/
     ├── router.py              # 汇总各版本路由
-    ├── deps.py                # 共享依赖（RedisDep / MailerDep）
+    ├── deps.py                # 共享依赖（RedisDep / MailerDep / SessionDep）
     ├── exception_handlers.py  # 按映射表构造统一信封的错误响应
     └── v1/
         ├── router.py          # 汇总 v1 各模块路由
@@ -110,6 +114,10 @@ app/modules/order/              # 一个限界上下文
 升档是移动 + 重命名，不是重写；**降档同样允许**。完整判据见 `CLAUDE.md` 2.3。
 
 新增一个模块时，模块外只动两处：`app/api/v1/router.py` 挂路由，`app/main.py` 登记异常映射。
+带 ORM 模型的模块还要去 `migrations/env.py` 的 import 清单补一行。
+
+`app/modules/user/` 目前只有模型和迁移那一层（`models.py` / `constants.py` / `exceptions.py`），
+接口和用例随登录流程一起做，缺口列在它自己的 `README.md` 里。
 
 **路由也放在模块内**，全局 `app/api/` 只留真正跨模块的东西（汇总路由、共享依赖、异常处理器、
 中间件）和 health 这类无主接口；新增模块时在 `app/api/router.py` 加一行挂载即可。这样一次
@@ -235,6 +243,112 @@ async def create_user(payload: UserCreate) -> UserOut: ...
 
 `OPER_LOG_TRUST_PROXY` 控制是否从 `X-Forwarded-For` 取 IP。该头客户端可伪造，只有确认前面
 挂了会覆写它的可信代理时才开——审计日志里一个能被伪造的 IP 比没有 IP 更糟。
+
+## 数据库
+
+MySQL 8，SQLAlchemy 2.0 异步，驱动是 `asyncmy`。建库时字符集必须和连接串一致：
+
+```sql
+CREATE DATABASE skroc DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+```
+
+MySQL 的 `utf8` 只有 3 字节，存 emoji 会报错；库建成 `latin1` 的话，密文 base64 侥幸能存，
+中文明文列会静默变问号。
+
+```python
+from app.api.deps import SessionDep  # 接口里用依赖
+from app.infra.db import get_session_factory  # 定时任务 / CLI 里用工厂
+```
+
+**会话不会自动提交。** 事务边界属于用例（`application/commands.py`），写完要自己
+`await session.commit()`。依赖里按"请求成功就提交"会让一个用例里的多次写各成一个事务，中间
+失败就留下写了一半的数据。代价是忘了提交时数据被静默丢掉——所以写用例的测试要断言数据真的
+落库了，只断言返回值发现不了。
+
+ORM 模型不放 `infra/db/`，跟着各自的业务模块走（`<模块>/infrastructure/models.py`，平铺档
+是 `<模块>/models.py`），都继承 `app.infra.db.Base`。范例见 `app/modules/user/models.py`。
+
+### 通用列：审计、软删除、租户
+
+```python
+class User(TenantScoped, AuditMixin, SoftDeleteMixin, Base):
+    __tablename__ = "sys_user"
+```
+
+- `AuditMixin` —— `create_dept` / `create_by` / `update_by` / `created_at` / `updated_at`。
+  前三个现在只建列不自动填，还没有"当前登录用户"上下文，接了登录再补监听器，表不用改。
+- `SoftDeleteMixin` —— `del_flag`，`"0"` 存在、`"1"` 删除（对齐 RuoYi 的
+  `logicNotDeleteValue` / `logicDeleteValue`，存量数据导过来不用转换）。
+- `TenantScoped` —— `tenant_id`，`varchar(20)` 默认 `'000000'`（跟 RuoYi 一致，存量数据导过来
+  不用转换）。当前租户放 `ContextVar`，用 `tenant_scope()` 进出。
+
+**`tenant_id` 和 `del_flag` 上都不建单列索引，索引由各张表在 `__table_args__` 里声明成复合的。**
+`del_flag` 只有两个值且 99% 的行都一样，单列索引优化器基本不走，只剩写放大；`tenant_id` 的单列
+索引则会和 `(tenant_id, …)` 那些复合索引重复——最左前缀本来就覆盖了单列查询。代价是可能忘记
+建，所以 `tests/infra/db/test_tenant.py` 会遍历 metadata，卡住任何 `tenant_id` 不是某个索引最左列
+的表。`sys_user` 上是 `(tenant_id, username)` 唯一索引 + `(tenant_id, del_flag)`。
+
+**这两个都没有全局过滤器，条件要查询自己写：**
+
+```python
+select(User).where(
+    User.tenant_id == require_current_tenant_id(),
+    User.del_flag == DelFlag.EXISTS,
+)
+```
+
+自动追加条件在 join、子查询和关系加载里行为并不一致，出问题时的表现是"某几行莫名其妙查不到"，
+排查代价远高于多写一个 where，而且导出、对账这类要看已删除数据的场景就没有口子了。要收敛就
+收敛到各模块的 repository，那里查询语句是有限的几条。
+
+**软删除和唯一索引会互相绊。** `sys_user` 的唯一约束是 `(tenant_id, username)`，软删除后行还在
+表里，名字就被永久占着——重新注册同名会撞 1062，而冲突的那一行业务查询根本看不见。MySQL 没有
+部分唯一索引（PostgreSQL 的 `WHERE del_flag='0'` 用不了），所以删除时要把名字腾出来，
+见 `User.mark_deleted()`。**给带软删除的表加唯一约束时都要先想这一条。**
+
+`DATABASE_POOL_RECYCLE` 必须小于 MySQL 服务端的 `wait_timeout`（默认 28800 秒）。服务端
+单方面掐掉空闲连接后，池里的死连接会以 `Lost connection` 随机打到某个请求上，而且只在低峰期
+复现。`pool_pre_ping` 已经默认开着，兜住漏网的那些。
+
+### 迁移
+
+```bash
+uv run alembic revision --autogenerate -m "create sys_user"
+uv run alembic upgrade head
+uv run alembic downgrade -1
+```
+
+连接串由 `migrations/env.py` 从 `.env` 读，`alembic.ini` 里的 `sqlalchemy.url` 故意留空——
+那个文件要进 git。
+
+**加了新模块的 ORM 模型，必须去 `migrations/env.py` 的 import 清单里补一行。** 漏掉的话
+autogenerate 在 metadata 里看不见那张表，会把它当成"库里多出来的表"生成 `drop_table`，
+review 时看起来完全正常。
+
+`migrations/versions/` 是生成物，不手改，ruff 已排除。但**生成出来的脚本要读一遍再执行**：
+`--autogenerate` 认不出改名，把列改个名字会生成"删旧列 + 加新列"，跑完数据就没了。
+
+## 密码哈希
+
+```python
+from app.core.security import dummy_verify, hash_password, verify_password
+```
+
+用 bcrypt 而不是 argon2id，理由只有一条：RuoYi 用 hutool 的 `BCrypt`，库里存的是 `$2a$10$…`，
+pyca/bcrypt 认这个前缀，**存量用户导过来不用重置密码**。换 argon2 就得让所有人先改一次密码。
+
+三个必须知道的行为：
+
+- **密码有 72 字节上限。** bcrypt 只看前 72 字节，pyca/bcrypt 5.0 起超长直接抛 `ValueError`
+  而不是静默截断。中文一个字 3 字节，25 个汉字就超了——所以 `hash_password` 会抛
+  `PasswordTooLong`（已登记成 400），接口层的 schema 还要按**字节数**限长，给出字段级报错。
+- **`verify_password` 永远不抛异常。** 哈希串为空或格式不对都返回 `False`。`password` 列默认是
+  空串，从没设过密码的账号来登录，正确结果是"密码错误"而不是 500。
+- **账号不存在时要调 `dummy_verify()`。** 不调的话"查无此人"是一毫秒、"密码错了"是几百毫秒，
+  掐表就能把注册过的账号一个个筛出来。
+
+`PASSWORD_BCRYPT_ROUNDS` 默认 12，每加 1 耗时翻倍。轮数记在哈希串里，调大不影响存量密码，
+只有重新设置密码时才用新轮数。
 
 ## Redis
 
@@ -423,82 +537,6 @@ openssl pkey -in server.pem -pubout -out server.pub
 - **前端要读响应头就得配 CORS。** 跨域时在 `CORSMiddleware` 的 `expose_headers` 里加上
   `X-Encrypt-Key`，不然浏览器读不到它。这里不替 CORS 中间件下决定。
 - 加密逻辑本身在 `app/core/crypto/envelope.py`，不依赖框架也不读配置，可以单独拿去用。
-
-## 字段落库加密
-
-敏感字段写进库之前加密，读出来自动解密。在模型上声明一次就够，业务代码拿到的一直是明文。
-
-```python
-from app.infra.db.types import BlindIndex, EncryptedStr, register_blind_index_sync
-
-
-class SysUser(Base):
-    phone: Mapped[str] = mapped_column(EncryptedStr(256))
-    phone_index: Mapped[str] = mapped_column(BlindIndex("phone"), index=True)
-```
-
-```python
-register_blind_index_sync()  # 建 sessionmaker 的地方调一次，重复调无害
-
-session.add(SysUser(phone="13800138000"))  # 只赋源列，索引列自动跟上
-session.scalars(select(SysUser).where(SysUser.phone_index == "13800138000"))  # 查询传原文
-```
-
-`BlindIndex("phone")` 里的 `"phone"` 是取值的源列。`register_blind_index_sync()` 挂一个
-`before_flush` 监听器，flush 前把源列的值抄进索引列 —— 源列没改动的 flush 不会碰它，
-改个用户名不会白带一列进 UPDATE。
-
-**这一步不能省。** 不装监听器时两列就是互不相干的数据，漏赋不报错：行照样写进去、索引是
-NULL、那个人从此查不到；改了 `phone` 忘了改索引更糟 —— 索引指向旧值，新号查不到、旧号
-查得到但取出来是新号。两种都不抛异常，往返读写的测试也全过。
-
-密文格式是 `enc:v1:<密钥id>:<base64(nonce‖密文‖tag)>`，AES-256-GCM。
-
-### 为什么要多一列索引
-
-nonce 每次随机，同一个手机号两次加密结果不同 —— 这挡住了"密文一样就是同一个人"的推断，
-代价是加密列**没法直接做 WHERE 等值查询**。`BlindIndex` 存的是 `HMAC-SHA256(索引密钥, 原文)`，
-写入和查询条件都会走同一个 HMAC，所以查得到。
-
-用 HMAC 不用裸 SHA256：手机号一共就那么多个，裸哈希能直接穷举反推。加了密钥之后，
-只拿到库、拿不到密钥的人算不出来。
-
-**只支持等值查询**，前缀匹配、范围查询、排序都做不了，这是方案的固有限制不是实现偷懒。
-另外写入和查询要用同一种归一化形式（大小写、空格、区号），否则同一个人会算出两个索引值 ——
-归一化是业务的事，`blind_index()` 不替你决定。
-
-### 密钥和轮换
-
-| 配置项 | 说明 |
-| --- | --- |
-| `FIELD_CRYPTO_KEYS` | `id1:base64密钥,id2:base64密钥`，32 字节。`openssl rand -base64 32` |
-| `FIELD_CRYPTO_ACTIVE_KEY` | 新数据用哪个 id 写 |
-| `FIELD_CRYPTO_INDEX_KEY` | blind index 的 HMAC 密钥，和上面那组分开 |
-
-密文里带着密钥 id，所以轮换是加一个新密钥、把 `ACTIVE_KEY` 指过去，**旧密钥留在配置里**，
-旧数据照样解得开，不用停机重刷全表。
-
-**用过的密钥 id 永远不能删。** 删掉那批行就再也打不开了，`UnknownKeyId` 会把丢的是哪个 id
-和现有哪些 id 都写在异常里，但找回旧密钥是唯一的出路。
-
-索引密钥换掉的话，所有索引列都要重算一遍，期间按加密字段的等值查询查不到数据 ——
-所以它和数据密钥分开，轮换数据密钥不影响索引。
-
-### 约定与已知缺口
-
-- **加密列的长度按密文算。** 大约是明文字节数的 4/3 再加 60。留小了数据库静默截断，
-  然后这列就永久解不开了。11 位手机号给 128，200 字地址给 512。
-- **读到明文默认报错**（`PlaintextInEncryptedColumn`）。存量数据迁移期把列声明成
-  `EncryptedStr(256, allow_plaintext_reads=True)`，读出来重存一遍，迁完就关掉。
-  静默返回明文的话，加密链路整个坏掉都不会有人发现。
-- **批量 UPDATE 不会同步索引。** 监听器挂在 ORM 的 flush 上，`session.execute(update(...))`
-  这种直接发 SQL 的写法根本不经过它，索引会停在旧值。要改加密字段就走 ORM 改对象，
-  非要批量的话自己把两列一起更新。这条有测试钉着（`test_bulk_update_does_not_sync_the_index`）。
-- **索引密钥换了要重刷所有索引列。** 期间按加密字段的等值查询查不到数据。
-- 解不开一律是 500 而不是 4xx：那是服务端密钥配错或数据被改过，跟调用方传了什么无关。
-  堆栈进日志，客户端只拿到"服务内部错误"。
-- 加解密逻辑在 `app/core/fieldcrypt.py`，不依赖 SQLAlchemy。要给 redis 或别的存储加密字段，
-  直接调 `encrypt()` / `decrypt()`，不用经过列类型。
 
 ## 邮件发送
 

@@ -26,6 +26,7 @@ from app.modules.dept import models as dept_models  # noqa: F401
 from app.modules.menu import models as menu_models  # noqa: F401
 from app.modules.operlog import models as operlog_models  # noqa: F401
 from app.modules.oss import models as oss_models  # noqa: F401
+from app.modules.post import models as post_models  # noqa: F401
 from app.modules.role import models as role_models  # noqa: F401
 from app.modules.tenant import models as tenant_models  # noqa: F401
 from app.modules.user import models as user_models  # noqa: F401

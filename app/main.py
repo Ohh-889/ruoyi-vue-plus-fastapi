@@ -8,6 +8,7 @@ from app.api.router import router
 from app.config import get_settings
 from app.core.exceptions import register_error_mappings
 from app.core.operlog import close_recorder
+from app.infra.db import close_engine, get_engine
 from app.infra.mail import MAIL_ERROR_MAPPINGS, get_mailer
 from app.infra.redis import close_redis_client, get_redis_client
 from app.modules.captcha.exceptions import CAPTCHA_ERROR_MAPPINGS
@@ -20,12 +21,16 @@ settings = get_settings()
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     get_redis_client()  # 提前建好连接池，配置有问题在启动时就暴露
     get_mailer()  # 同理：TLS 开关冲突这类配置错，要在启动时炸而不是等第一封信
+    # 只能暴露连接串本身的语法错误：建引擎不连接，连不上要等第一条 SQL
+    get_engine()
     try:
         yield
     finally:
-        # 先排空操作日志队列再关 redis，顺序反了会丢掉最后一批
+        # 先排空操作日志队列再关下面两个，顺序反了会丢掉最后一批。
+        # 数据库放最后：日志改成落库之后，排空队列还要用它。
         await close_recorder()
         await close_redis_client()
+        await close_engine()
 
 
 app = FastAPI(

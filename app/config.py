@@ -11,6 +11,18 @@ class Settings(BaseSettings):
     app_debug: bool = False
     api_prefix: str = "/api"
 
+    # 驱动固定 asyncmy（异步）。charset 必须是 utf8mb4：MySQL 的 utf8 只有 3 字节，
+    # 存 emoji 和部分生僻字会直接报错。
+    database_url: str = "mysql+asyncmy://root:root@localhost:3306/skroc?charset=utf8mb4"
+    # 打印所有 SQL 及其参数。只在本地排查用，生产开等于把明文参数全写进日志。
+    database_echo: bool = False
+    database_pool_size: int = 10
+    database_max_overflow: int = 20
+    database_pool_timeout: float = 30.0
+    # 连接回收周期（秒），必须小于 MySQL 服务端的 wait_timeout（默认 28800）。服务端单方面
+    # 断开空闲连接后，池里的死连接会以 "Lost connection" 打到业务上，且只在低峰期复现。
+    database_pool_recycle: int = 3600
+
     redis_url: str = "redis://localhost:6379/0"
     # 所有 redis key 的统一前缀，留空则不加前缀
     redis_prefix: str = "skroc"

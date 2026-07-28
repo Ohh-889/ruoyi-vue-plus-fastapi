@@ -6,18 +6,22 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "aiosmtplib>=4.0",
+    "alembic>=1.14",
     "anyio>=4.0",
+    "asyncmy>=0.2.9",
+    "bcrypt>=5.0",
     "captcha>=0.7.1",
     "cryptography>=44.0.0",
     "fastapi>=0.116.0",
     "pydantic-settings>=2.10.0",
     "redis>=6.0.0",
-    "sqlalchemy>=2.0.36",
+    "sqlalchemy[asyncio]>=2.0.36",
     "uvicorn[standard]>=0.35.0",
 ]
 
 [dependency-groups]
 dev = [
+    "aiosqlite>=0.20",
     "fakeredis[lua]>=2.26.0",
     "httpx>=0.28.0",
     "pytest>=8.4.0",
@@ -33,6 +37,8 @@ asyncio_default_fixture_loop_scope = "function"
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+# 迁移脚本是 alembic 生成的，格式不归我们管。env.py 是手写的，仍然要过 lint。
+extend-exclude = ["migrations/versions"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]

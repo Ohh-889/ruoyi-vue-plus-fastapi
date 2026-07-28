@@ -48,8 +48,8 @@ select(User).where(
   接了登录之后补一个 `before_flush` 监听器，表不用改。
 - `dept_id` / `avatar` 没有外键，`sys_dept` 和文件表都还没建。
 - `tenant_id` 没有指向 `sys_tenant` 的外键，那张表还没建。默认值 `'000000'` 是 RuoYi 的默认租户。
-- **超管账号本身还没有初始化脚本。** `SUPER_ADMIN_ID = 1` 只是个常量，得有一条把 id=1 的账号
-  建出来的迁移或初始化命令，而且这个 id 必须显式指定，不能靠自增分配。
+- `fe995a5c583b_seed_initial_users.py` 显式初始化 id=1 的超级管理员和两个数据权限测试账号；
+  `SUPER_ADMIN_ID = 1` 与种子数据保持一致，不依赖自增分配。
 - **"租户管理员"还没有。** RuoYi 用 `admin` 这个角色 key 区分它和全局超管（`superadmin`），
   跟角色模块一起做。
 - **id 用 MySQL 自增，RuoYi 用的是雪花**（`idType: ASSIGN_ID`，建表语句里 `user_id` 没有

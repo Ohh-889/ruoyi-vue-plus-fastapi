@@ -39,6 +39,8 @@ app/
 │   │   ├── messages.py        # 报文：换请求体/响应体，重算内容相关的头
 │   │   └── route.py           # 策略：CryptoRoute + @api_encrypt
 │   └── operlog/               # 操作日志
+├── shared/                    # 跨模块共享、且不属于任何上下文的东西
+│   └── enums.py               # Status（启用/停用），对齐前端字典 sys_normal_disable
 ├── infra/                     # 技术实现：持有连接、要挂进 lifespan
 │   ├── db/                    # 数据库设施：引擎 + 会话 + 列类型
 │   │   ├── base.py            # Base / AuditedBase / TenantBase，Alembic 认这份 metadata
@@ -337,6 +339,11 @@ uv run alembic downgrade -1
 **加了新模块的 ORM 模型，必须去 `migrations/env.py` 的 import 清单里补一行。** 漏掉的话
 autogenerate 在 metadata 里看不见那张表，会把它当成"库里多出来的表"生成 `drop_table`，
 review 时看起来完全正常。
+
+列的 `server_default` 给空串时要写成 `text("''")`，不能直接给 Python 的 `""`。后者
+autogenerate 每次都会拿它和数据库报回来的 `''` 比，判定不一致，生成一条只改默认值的空迁移。
+改完可以这样验：先 `upgrade head`，再 `revision --autogenerate` 一次，生成出来的 `upgrade()`
+里应该只有 `pass`。
 
 `migrations/versions/` 是生成物，不手改，ruff 已排除。但**生成出来的脚本要读一遍再执行**：
 `--autogenerate` 认不出改名，把列改个名字会生成"删旧列 + 加新列"，跑完数据就没了。

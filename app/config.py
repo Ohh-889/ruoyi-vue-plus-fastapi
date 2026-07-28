@@ -13,7 +13,7 @@ class Settings(BaseSettings):
 
     # 驱动固定 asyncmy（异步）。charset 必须是 utf8mb4：MySQL 的 utf8 只有 3 字节，
     # 存 emoji 和部分生僻字会直接报错。
-    database_url: str = "mysql+asyncmy://root:root@localhost:3306/skroc?charset=utf8mb4"
+    database_url: str = "mysql+asyncmy://root:123456@localhost:3306/skyroc?charset=utf8mb4"
     # 打印所有 SQL 及其参数。只在本地排查用，生产开等于把明文参数全写进日志。
     database_echo: bool = False
     database_pool_size: int = 10

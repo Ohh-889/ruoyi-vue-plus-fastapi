@@ -10,7 +10,14 @@ def test_abstract_bases_do_not_create_tables() -> None:
     """漏写 __abstract__ 会凭空多出一张表，而且 autogenerate 会照着它生成迁移。"""
     assert AuditedBase.__abstract__
     assert TenantBase.__abstract__
-    assert set(Base.metadata.tables) == {"sys_user", "sys_dept", "sys_tenant", "sys_tenant_package"}
+    assert set(Base.metadata.tables) == {
+        "sys_user",
+        "sys_user_post",
+        "sys_user_role",
+        "sys_dept",
+        "sys_tenant",
+        "sys_tenant_package",
+    }
 
 
 def test_a_tenant_table_gets_the_audit_and_tenant_columns() -> None:

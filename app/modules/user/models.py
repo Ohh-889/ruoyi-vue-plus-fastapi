@@ -12,7 +12,7 @@ from datetime import datetime
 from sqlalchemy import BigInteger, Index, Integer, String, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.infra.db import TenantBase
+from app.infra.db import Base, TenantBase
 from app.infra.db.mixins import SoftDeleteMixin
 from app.modules.user.constants import (
     ARCHIVED_NAME_SEPARATOR,
@@ -119,3 +119,23 @@ class User(SoftDeleteMixin, TenantBase):
         super().mark_deleted()
         suffix = f"{ARCHIVED_NAME_SEPARATOR}{self.id}"
         self.username = self.username[: USERNAME_MAX_LENGTH - len(suffix)] + suffix
+
+
+class UserPost(Base):
+    """用户和岗位的关联。"""
+
+    __tablename__ = "sys_user_post"
+    __table_args__ = ({"comment": "用户与岗位关联表"},)
+
+    user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, comment="用户ID")
+    post_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, comment="岗位ID")
+
+
+class UserRole(Base):
+    """用户和角色的关联。"""
+
+    __tablename__ = "sys_user_role"
+    __table_args__ = ({"comment": "用户和角色关联表"},)
+
+    user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, comment="用户ID")
+    role_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, comment="角色ID")

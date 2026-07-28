@@ -1,0 +1,81 @@
+"""Alembic 运行环境。
+
+连接串从 `app.config` 读，不写进 alembic.ini —— 那个文件要进 git，生产密码不能躺在里面。
+
+引擎在这里直接建，不走 `async_engine_from_config`：alembic.ini 是 configparser，值里的
+`%` 会被当成插值语法，密码里有 `%` 就会在启动时报 InterpolationSyntaxError。
+"""
+
+import asyncio
+from logging.config import fileConfig
+
+from alembic import context
+from sqlalchemy import pool
+from sqlalchemy.engine import Connection
+from sqlalchemy.ext.asyncio import create_async_engine
+
+from app.config import get_settings
+from app.infra.db import Base
+
+# 每个业务模块的 ORM 模型都要在这里 import 一次，只导入不使用（下面的 noqa 就是为此）。
+# 漏掉一个，autogenerate 在 metadata 里看不见那张表，会把它当成"库里多出来的表"生成
+# drop_table —— 一条把数据删干净的迁移，而且 review 时看起来完全正常。
+# 模块多起来之后这份清单挪进 app/bootstrap/。
+from app.modules.user import models  # noqa: F401
+
+config = context.config
+
+if config.config_file_name is not None:
+    fileConfig(config.config_file_name)
+
+target_metadata = Base.metadata
+
+
+def _configure(**kwargs: object) -> None:
+    context.configure(
+        target_metadata=target_metadata,
+        # 默认只比对列的增删，改了类型或长度不会生成迁移。列宽改小会静默截断数据，
+        # 这种改动必须能被 autogenerate 发现。
+        compare_type=True,
+        compare_server_default=True,
+        **kwargs,
+    )
+
+
+def run_migrations_offline() -> None:
+    """只生成 SQL 不执行，用于把迁移交给 DBA 审核。"""
+    _configure(
+        url=get_settings().database_url,
+        literal_binds=True,
+        dialect_opts={"paramstyle": "named"},
+    )
+
+    with context.begin_transaction():
+        context.run_migrations()
+
+
+def do_run_migrations(connection: Connection) -> None:
+    _configure(connection=connection)
+
+    with context.begin_transaction():
+        context.run_migrations()
+
+
+async def run_async_migrations() -> None:
+    # NullPool：迁移是一次性进程，连完就退，留着连接池没有意义
+    connectable = create_async_engine(get_settings().database_url, poolclass=pool.NullPool)
+
+    async with connectable.connect() as connection:
+        await connection.run_sync(do_run_migrations)
+
+    await connectable.dispose()
+
+
+def run_migrations_online() -> None:
+    asyncio.run(run_async_migrations())
+
+
+if context.is_offline_mode():
+    run_migrations_offline()
+else:
+    run_migrations_online()

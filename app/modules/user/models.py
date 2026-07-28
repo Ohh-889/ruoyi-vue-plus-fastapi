@@ -1,0 +1,118 @@
+"""用户表。
+
+只有表结构和长在结构上的规则，密码怎么算、查询怎么过滤都不在这一层。
+
+账号唯一性是 (tenant_id, username)，跨租户可以重名，租户内不行。
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from sqlalchemy import BigInteger, Index, Integer, String, UniqueConstraint
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.infra.db import Base
+from app.infra.db.mixins import AuditMixin, SoftDeleteMixin
+from app.infra.db.tenant import TenantScoped
+from app.modules.user.constants import (
+    ARCHIVED_NAME_SEPARATOR,
+    SUPER_ADMIN_ID,
+    USER_TYPE_SYSTEM,
+    USERNAME_MAX_LENGTH,
+    Sex,
+    UserStatus,
+)
+from app.modules.user.exceptions import UserDisabled
+
+
+class User(TenantScoped, AuditMixin, SoftDeleteMixin, Base):
+    __tablename__ = "sys_user"
+    # dict 形式的表级参数必须是元组的最后一个元素。
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "username", name="uq_sys_user_tenant_id_username"),
+        # 列表查询的固定条件就是这两个。del_flag 单独建索引没用（只有两个值），挂在
+        # tenant_id 后面才有意义；最左前缀顺带覆盖了"只按租户查"。
+        Index("ix_sys_user_tenant_id_del_flag", "tenant_id", "del_flag"),
+        {"comment": "用户信息表"},
+    )
+
+    # 列名沿用 RuoYi 的 user_id，导存量数据和现成的 .sql 脚本都认它。属性名叫 id。
+    # BigInteger 是为了装得下 RuoYi 那边雪花生成的 19 位 id。
+    # sqlite 上换回 INTEGER，只有 INTEGER PRIMARY KEY 才是 rowid 别名，BIGINT 不自增。
+    id: Mapped[int] = mapped_column(
+        "user_id",
+        BigInteger().with_variant(Integer, "sqlite"),
+        primary_key=True,
+        autoincrement=True,
+        comment="用户ID",
+    )
+    # sys_dept 还没建，先留可空列不加外键。
+    dept_id: Mapped[int | None] = mapped_column(BigInteger, comment="部门ID")
+    username: Mapped[str] = mapped_column(String(USERNAME_MAX_LENGTH), comment="用户账号")
+    nickname: Mapped[str] = mapped_column(
+        String(64), default="", server_default="", comment="用户昵称"
+    )
+    user_type: Mapped[str] = mapped_column(
+        String(10),
+        default=USER_TYPE_SYSTEM,
+        server_default=USER_TYPE_SYSTEM,
+        comment="用户类型（sys_user系统用户）",
+    )
+    # 没填留 NULL，不是 RuoYi DDL 里的空串。空串和 NULL 混着存，查"没填手机号的用户"
+    # 要写两个条件，漏一个就少一批人。
+    email: Mapped[str | None] = mapped_column(String(50), comment="用户邮箱")
+    phonenumber: Mapped[str | None] = mapped_column(String(11), comment="手机号码")
+    # 默认"未知"，RuoYi DDL 里默认的是"男"。没填过就算成男性会一路错进统计报表。
+    sex: Mapped[str] = mapped_column(
+        String(1),
+        default=Sex.UNKNOWN,
+        server_default=Sex.UNKNOWN.value,
+        comment="用户性别（0男 1女 2未知）",
+    )
+    avatar: Mapped[int | None] = mapped_column(BigInteger, comment="头像文件ID")
+    # 存哈希，绝不存明文。空串表示还没设过密码，此时 verify_password 返回 False。
+    # 100 跟 RuoYi 一致，bcrypt 哈希固定 60 字符，够放。
+    password: Mapped[str] = mapped_column(
+        String(100), default="", server_default="", comment="密码哈希"
+    )
+    status: Mapped[str] = mapped_column(
+        String(1),
+        default=UserStatus.NORMAL,
+        server_default=UserStatus.NORMAL.value,
+        comment="账号状态（0正常 1停用）",
+    )
+    # 128 而不是 IPv6 上限的 45，前面挂了代理时这里记的往往是一串转发链。
+    login_ip: Mapped[str | None] = mapped_column(String(128), comment="最后登录IP")
+    login_date: Mapped[datetime | None] = mapped_column(comment="最后登录时间")
+    remark: Mapped[str | None] = mapped_column(String(500), comment="备注")
+
+    @property
+    def is_super_admin(self) -> bool:
+        """是不是全局超级管理员。
+
+        只看 id，不查角色，不能拿它做接口鉴权。用在"不许删掉超管账号"这类地方。
+        """
+        return self.id == SUPER_ADMIN_ID
+
+    def ensure_can_login(self) -> None:
+        """非正常状态一律拒。传进来的应该是从库里查出来的行。
+
+        密码登录、短信登录、扫码都要过这一道，漏掉一个就是一条绕过停用的路。
+
+        default= 只在 INSERT 时生效，没落库的 User() 读到的 status 是 None，会被判成停用。
+        """
+        if self.status != UserStatus.NORMAL:
+            raise UserDisabled(self.username)
+
+    def mark_deleted(self) -> None:
+        """标记删除，同时把账号名归档成 `原名#<id>`。调用前这一行必须已经落库。
+
+        不改名的话账号名永久占着 (tenant_id, username) 唯一索引，删掉 alice 之后再建一个
+        alice 会撞 1062，而冲突的那行业务查询看不见。MySQL 没有部分唯一索引，绕不过去。
+
+        归档名靠 id 保证不重复，前提是注册时禁掉了 ARCHIVED_NAME_SEPARATOR。
+        """
+        super().mark_deleted()
+        suffix = f"{ARCHIVED_NAME_SEPARATOR}{self.id}"
+        self.username = self.username[: USERNAME_MAX_LENGTH - len(suffix)] + suffix

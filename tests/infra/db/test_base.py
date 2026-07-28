@@ -2,6 +2,7 @@ from app.infra.db import AuditedBase, Base, TenantBase
 
 # 只导入不使用：模型要先注册进 metadata，下面的断言才看得到它们。
 from app.modules.dept.models import Dept
+from app.modules.tenant import models as tenant_models  # noqa: F401
 from app.modules.user.models import User
 
 
@@ -9,7 +10,7 @@ def test_abstract_bases_do_not_create_tables() -> None:
     """漏写 __abstract__ 会凭空多出一张表，而且 autogenerate 会照着它生成迁移。"""
     assert AuditedBase.__abstract__
     assert TenantBase.__abstract__
-    assert set(Base.metadata.tables) == {"sys_user", "sys_dept"}
+    assert set(Base.metadata.tables) == {"sys_user", "sys_dept", "sys_tenant", "sys_tenant_package"}
 
 
 def test_a_tenant_table_gets_the_audit_and_tenant_columns() -> None:

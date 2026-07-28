@@ -29,7 +29,8 @@ class MissingTenantContext(RuntimeError):
 class TenantScoped:
     """需要按租户隔离的表继承它。
 
-    列上没有指向 sys_tenant 的外键，那张表还没建。建了之后补一条只加约束的迁移，列本身不动。
+    列上没有指向 sys_tenant.tenant_id 的外键。跨模块的约束会把两个模块的 schema 焊死，将来
+    拆服务时得先拆约束；RuoYi 全项目也没建过外键。完整性由用例保证。
 
     也不建单列索引，实际查询几乎总是"租户 + 别的条件"，最左前缀本来就覆盖了单列查询。代价是
     每张表都要自己保证 tenant_id 是某个索引的最左列，漏了就是全表扫描，测试里有一条守着。

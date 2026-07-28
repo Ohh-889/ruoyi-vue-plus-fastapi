@@ -116,9 +116,9 @@ app/modules/order/              # 一个限界上下文
 新增一个模块时，模块外只动两处：`app/api/v1/router.py` 挂路由，`app/main.py` 登记异常映射。
 带 ORM 模型的模块还要去 `migrations/env.py` 的 import 清单补一行。
 
-`app/modules/user/` 和 `app/modules/dept/` 目前只有模型和迁移那一层（`models.py` /
-`constants.py` / `exceptions.py`），接口和用例随登录流程、组织架构管理一起做，缺口列在各自的
-`README.md` 里。
+`app/modules/user/`、`app/modules/dept/`、`app/modules/tenant/` 目前只有模型和迁移那一层
+（`models.py` / `constants.py` / `exceptions.py`），接口和用例随登录流程、组织架构、租户管理
+一起做，缺口列在各自的 `README.md` 里。
 
 **路由也放在模块内**，全局 `app/api/` 只留真正跨模块的东西（汇总路由、共享依赖、异常处理器、
 中间件）和 health 这类无主接口；新增模块时在 `app/api/router.py` 加一行挂载即可。这样一次

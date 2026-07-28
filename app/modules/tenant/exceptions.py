@@ -14,6 +14,14 @@ class TenantError(Exception):
     """租户模块的业务异常基类。"""
 
 
+class TenantNotFound(TenantError):
+    """租户编号在库里没有对应的行。"""
+
+    def __init__(self, tenant_id: str) -> None:
+        super().__init__(f"租户不存在：{tenant_id}")
+        self.tenant_id = tenant_id
+
+
 class TenantDisabled(TenantError):
     """租户被停用，整个租户的人都不能登录。"""
 
@@ -44,6 +52,8 @@ class TenantAccountLimitReached(TenantError):
 # 停用和过期都用 403：凭据是对的，是这个租户不让用，重新登录也没有意义。两者分开是因为
 # 过期的处理方式是续费，前端可能要引导到不同的地方，文案得说清楚是哪种。
 TENANT_ERROR_MAPPINGS: dict[type[Exception], ErrorMapping] = {
+    # 400 而不是 404：路径上没有这个租户，是请求里带的编号不对。404 会让前端以为接口不存在。
+    TenantNotFound: ErrorMapping(HTTPStatus.BAD_REQUEST, "租户不存在"),
     TenantDisabled: ErrorMapping(HTTPStatus.FORBIDDEN, "租户已停用，请联系管理员"),
     TenantExpired: ErrorMapping(HTTPStatus.FORBIDDEN, "租户已过期，请联系管理员续期"),
     # 409：请求本身没毛病，是和当前租户已有的用户数冲突。

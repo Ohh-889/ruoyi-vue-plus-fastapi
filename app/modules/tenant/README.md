@@ -2,11 +2,19 @@
 
 租户上下文。对应 RuoYi 的 `sys_tenant` 和 `sys_tenant_package`。
 
-当前只有表结构那一层，还没有对外接口，也**没有测试**。
+当前有表结构和用例两层，还没有自己的 HTTP 接口。
 
 ## 对外入口
 
-暂无。接口和用例随租户管理一起做。
+`service.py` 的 `TenantService`，外部模块只调它，不要 import `models.py` / `repository.py`：
+
+- `ensure_usable(tenant_id)` —— 租户存在、没停用、没过期。登录和续签令牌都要过这一道，
+  放在校验账号密码之前：租户停掉之后，它名下的人该看到"租户已停用"，而不是一个账号一个
+  账号地试出密码是对的、但进不去。
+- `ensure_can_accept_new_user(tenant_id, current_user_count)` —— 在上面那三条之外再判人数
+  上限。人数由调用方数好传进来，用户表属于 user 上下文，这一层不查它。
+
+现在的调用方是 `app/modules/auth/`（注册和登录）。租户管理的增删改查随后台管理一起做。
 
 ## 这两张表不带 tenant_id 隔离
 
@@ -45,7 +53,9 @@ UniqueConstraint("tenant_id", name="uq_sys_tenant_tenant_id")
 
 ## 已知缺口
 
-- **没有接口层、没有 repository、没有 service，也没有测试。**
+- **没有接口层。** 租户管理的增删改查、`/auth/tenant/list` 那个登录页下拉框都还没做。
+- **人数上限在并发下会超一两个**：两个请求拿到同一个当前人数一起通过。要严格卡住得锁租户行，
+  代价是每次建用户都串行化。
 - **`expire_time` 是不带时区的 `DATETIME`**，和审计字段一样取数据库服务端时区。`is_expired()`
   的 `now` 必须和写库时同一个时区，跨时区部署会差出几个小时且不报错。
 - **`package_id` 指向 `sys_tenant_package`，没有外键**；`sys_user.tenant_id` 指向

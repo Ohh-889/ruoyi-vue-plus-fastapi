@@ -345,7 +345,42 @@ autogenerate 每次都会拿它和数据库报回来的 `''` 比，判定不一�
 改完可以这样验：先 `upgrade head`，再 `revision --autogenerate` 一次，生成出来的 `upgrade()`
 里应该只有 `pass`。
 
-`migrations/versions/` 是生成物，不手改，ruff 已排除。但**生成出来的脚本要读一遍再执行**：
+### 初始数据
+
+`alembic upgrade head` 会依次执行三条 seed 迁移：
+
+- 部门：10 个部门，对应 RuoYi 的 `sys_dept` 初始数据；
+- 用户：超级管理员和两个数据权限测试账号；
+- 租户：默认管理租户 `000000`。
+
+部门和用户 id 显式写死，因为 `sys_user.dept_id`、部门负责人和以后角色的数据权限范围都会按这些
+id 引用；靠自增分配会导致不同环境的引用值不一致。
+
+接管一个已经有数据的库时用 `alembic stamp head` 跳过，别让 seed 往里插。
+
+### 写数据迁移
+
+**数据迁移里不要 import ORM 模型。** 模型跟着代码演进，而迁移是历史快照：今天 `Dept` 有
+`ancestors`，半年后这列改了名，那条老迁移就会在新环境上炸，而它本该原样重现当时的状态。用
+`sa.table()` / `sa.column()` 声明当时那一刻的列：
+
+```python
+sys_dept = sa.table("sys_dept", sa.column("dept_id", sa.BigInteger), ...)
+
+
+def upgrade() -> None:
+    op.bulk_insert(sys_dept, [{...}])
+
+
+def downgrade() -> None:
+    # 按 id 精确删，整表 delete 会把系统用起来之后建的数据一起清掉
+    op.execute(sys_dept.delete().where(sys_dept.c.dept_id.in_([...])))
+```
+
+没声明的列走数据库默认值。**`downgrade()` 必须写**，否则降级再升级会撞主键。
+
+`migrations/versions/` 里 autogenerate 出来的部分是生成物，不手改，ruff 已排除。数据迁移
+alembic 生成不了，只能手写，但同样别去改已经跑过的那些。但**生成出来的脚本要读一遍再执行**：
 `--autogenerate` 认不出改名，把列改个名字会生成"删旧列 + 加新列"，跑完数据就没了。
 
 ## 密码哈希

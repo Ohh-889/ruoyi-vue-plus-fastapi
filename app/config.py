@@ -1,6 +1,7 @@
 from functools import lru_cache
 from typing import Literal
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -28,13 +29,10 @@ class Settings(BaseSettings):
     # 才需要。注意这两个不是一对，是两对密钥各取一半。
     api_crypto_public_key: str = ""
 
-    # 字段落库加密。格式 `id1:base64密钥,id2:base64密钥`，密钥 32 字节。
-    # 用过的 id 永远不能删：密文里记着用的是哪个，删掉那批数据就再也解不开。
-    field_crypto_keys: str = ""
-    # 新数据用哪个密钥写。轮换就是加一个新密钥、把这里指过去，旧数据不用动。
-    field_crypto_active_key: str = ""
-    # blind index 的 HMAC 密钥，和上面那组分开。它一换，所有索引列都要重算。
-    field_crypto_index_key: str = ""
+    # 密码哈希的 bcrypt 轮数，每加 1 耗时翻倍。12 轮在现在的服务器上约 200-300ms，是安全和
+    # 登录体验的常规折中，随硬件逐年上调。调大不影响存量哈希：轮数记在哈希串里，老密码照常
+    # 校验得了，只有重新设置密码时才会用新轮数。
+    password_bcrypt_rounds: int = Field(default=12, ge=4, le=31)
 
     # 图形验证码。关掉后 GET /auth/code 只回一个 captcha_enabled=false，不出图也不写 redis，
     # 前端据此不显示验证码输入框。关掉等于登录接口失去了唯一的机器人防线，只在内网部署

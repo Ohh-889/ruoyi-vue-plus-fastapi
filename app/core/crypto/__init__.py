@@ -10,8 +10,6 @@
 
 保护的是明文不落进 devtools、网关日志和抓包，不是认证也不是授权 —— 公钥在前端 JS 里，
 攻击者照样构造得出合法密文。
-
-字段落库加密是另一回事，见 app/core/fieldcrypt.py：那边的密钥只有服务端有，要能轮换。
 """
 
 from app.core.crypto.envelope import (

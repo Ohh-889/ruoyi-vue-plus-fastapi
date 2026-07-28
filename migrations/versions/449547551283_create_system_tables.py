@@ -1,8 +1,8 @@
 """create system tables
 
-Revision ID: ec5425a5288c
+Revision ID: 449547551283
 Revises:
-Create Date: 2026-07-28 17:38:45.321949
+Create Date: 2026-07-28 17:43:46.187612
 
 """
 from typing import Sequence, Union
@@ -12,7 +12,7 @@ import sqlalchemy as sa
 
 
 # revision identifiers, used by Alembic.
-revision: str = 'ec5425a5288c'
+revision: str = '449547551283'
 down_revision: Union[str, Sequence[str], None] = None
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
@@ -24,8 +24,8 @@ def upgrade() -> None:
     op.create_table('sys_dept',
     sa.Column('dept_id', sa.BigInteger().with_variant(sa.Integer(), 'sqlite'), autoincrement=True, nullable=False, comment='部门id'),
     sa.Column('parent_id', sa.BigInteger(), server_default='0', nullable=False, comment='父部门id'),
-    sa.Column('ancestors', sa.String(length=500), server_default='', nullable=False, comment='祖级列表'),
-    sa.Column('dept_name', sa.String(length=30), server_default='', nullable=False, comment='部门名称'),
+    sa.Column('ancestors', sa.String(length=500), server_default=sa.text("('')"), nullable=False, comment='祖级列表'),
+    sa.Column('dept_name', sa.String(length=30), server_default=sa.text("('')"), nullable=False, comment='部门名称'),
     sa.Column('dept_category', sa.String(length=100), nullable=True, comment='部门类别编码'),
     sa.Column('order_num', sa.Integer(), server_default='0', nullable=False, comment='显示顺序'),
     sa.Column('leader', sa.BigInteger(), nullable=True, comment='负责人'),
@@ -88,13 +88,13 @@ def upgrade() -> None:
     sa.Column('user_id', sa.BigInteger().with_variant(sa.Integer(), 'sqlite'), autoincrement=True, nullable=False, comment='用户ID'),
     sa.Column('dept_id', sa.BigInteger(), nullable=True, comment='部门ID'),
     sa.Column('username', sa.String(length=64), nullable=False, comment='用户账号'),
-    sa.Column('nickname', sa.String(length=64), server_default='', nullable=False, comment='用户昵称'),
+    sa.Column('nickname', sa.String(length=64), server_default=sa.text("('')"), nullable=False, comment='用户昵称'),
     sa.Column('user_type', sa.String(length=10), server_default='sys_user', nullable=False, comment='用户类型（sys_user系统用户）'),
     sa.Column('email', sa.String(length=50), nullable=True, comment='用户邮箱'),
     sa.Column('phonenumber', sa.String(length=11), nullable=True, comment='手机号码'),
     sa.Column('sex', sa.String(length=1), server_default='2', nullable=False, comment='用户性别（0男 1女 2未知）'),
     sa.Column('avatar', sa.BigInteger(), nullable=True, comment='头像文件ID'),
-    sa.Column('password', sa.String(length=100), server_default='', nullable=False, comment='密码哈希'),
+    sa.Column('password', sa.String(length=100), server_default=sa.text("('')"), nullable=False, comment='密码哈希'),
     sa.Column('status', sa.String(length=1), server_default='0', nullable=False, comment='账号状态（0正常 1停用）'),
     sa.Column('login_ip', sa.String(length=128), nullable=True, comment='最后登录IP'),
     sa.Column('login_date', sa.DateTime(), nullable=True, comment='最后登录时间'),

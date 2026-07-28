@@ -41,7 +41,7 @@ app/
 │   └── operlog/               # 操作日志
 ├── infra/                     # 技术实现：持有连接、要挂进 lifespan
 │   ├── db/                    # 数据库设施：引擎 + 会话 + 列类型
-│   │   ├── base.py            # ORM 公共基类，Alembic 认这份 metadata
+│   │   ├── base.py            # Base / AuditedBase / TenantBase，Alembic 认这份 metadata
 │   │   ├── engine.py          # 异步引擎和连接池
 │   │   ├── session.py         # 会话工厂、请求级会话（不自动提交）
 │   │   ├── mixins.py          # 审计字段 AuditMixin / 软删除 SoftDeleteMixin
@@ -116,8 +116,9 @@ app/modules/order/              # 一个限界上下文
 新增一个模块时，模块外只动两处：`app/api/v1/router.py` 挂路由，`app/main.py` 登记异常映射。
 带 ORM 模型的模块还要去 `migrations/env.py` 的 import 清单补一行。
 
-`app/modules/user/` 目前只有模型和迁移那一层（`models.py` / `constants.py` / `exceptions.py`），
-接口和用例随登录流程一起做，缺口列在它自己的 `README.md` 里。
+`app/modules/user/` 和 `app/modules/dept/` 目前只有模型和迁移那一层（`models.py` /
+`constants.py` / `exceptions.py`），接口和用例随登录流程、组织架构管理一起做，缺口列在各自的
+`README.md` 里。
 
 **路由也放在模块内**，全局 `app/api/` 只留真正跨模块的东西（汇总路由、共享依赖、异常处理器、
 中间件）和 health 这类无主接口；新增模块时在 `app/api/router.py` 加一行挂载即可。这样一次
@@ -270,17 +271,29 @@ ORM 模型不放 `infra/db/`，跟着各自的业务模块走（`<模块>/infras
 
 ### 通用列：审计、软删除、租户
 
+三个基类按"带哪些公共列"分，对应 RuoYi 的 `BaseEntity` / `TenantEntity`：
+
+| 基类 | 公共列 | 什么表用 |
+| --- | --- | --- |
+| `Base` | 无 | 关联表、日志表（`sys_user_role` 这类只有两个外键的） |
+| `AuditedBase` | 审计字段 | 全局表（菜单、租户表自己） |
+| `TenantBase` | 审计字段 + `tenant_id` | 绝大多数业务表 |
+
 ```python
-class User(TenantScoped, AuditMixin, SoftDeleteMixin, Base):
+class User(SoftDeleteMixin, TenantBase):
     __tablename__ = "sys_user"
 ```
 
-- `AuditMixin` —— `create_dept` / `create_by` / `update_by` / `created_at` / `updated_at`。
-  前三个现在只建列不自动填，还没有"当前登录用户"上下文，接了登录再补监听器，表不用改。
+- 审计字段 —— `create_dept` / `create_by` / `update_by` / `created_at` / `updated_at`。前三个
+  现在只建列不自动填，还没有"当前登录用户"上下文，接了登录再补监听器，表不用改。
+- `tenant_id` —— `varchar(20)` 默认 `'000000'`（跟 RuoYi 一致，存量数据导过来不用转换）。
+  当前租户放 `ContextVar`，用 `tenant_scope()` 进出。
 - `SoftDeleteMixin` —— `del_flag`，`"0"` 存在、`"1"` 删除（对齐 RuoYi 的
-  `logicNotDeleteValue` / `logicDeleteValue`，存量数据导过来不用转换）。
-- `TenantScoped` —— `tenant_id`，`varchar(20)` 默认 `'000000'`（跟 RuoYi 一致，存量数据导过来
-  不用转换）。当前租户放 `ContextVar`，用 `tenant_scope()` 进出。
+  `logicNotDeleteValue` / `logicDeleteValue`）。
+
+**软删除没有并进基类，它和"租户 + 审计"不是同一批表。** RuoYi 有 10 张表继承 `TenantEntity`，
+其中只有 4 张带 `@TableLogic`——字典、公告、岗位、OSS 这些有租户和审计但不软删除。并进去等于
+给它们凭空加一列没人维护、永远等于 `'0'` 的 `del_flag`。要软删除就自己加上 `SoftDeleteMixin`。
 
 **`tenant_id` 和 `del_flag` 上都不建单列索引，索引由各张表在 `__table_args__` 里声明成复合的。**
 `del_flag` 只有两个值且 99% 的行都一样，单列索引优化器基本不走，只剩写放大；`tenant_id` 的单列

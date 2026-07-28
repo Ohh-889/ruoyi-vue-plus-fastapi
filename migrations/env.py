@@ -21,6 +21,7 @@ from app.infra.db import Base
 # 漏掉一个，autogenerate 在 metadata 里看不见那张表，会把它当成"库里多出来的表"生成
 # drop_table —— 一条把数据删干净的迁移，而且 review 时看起来完全正常。
 # 模块多起来之后这份清单挪进 app/bootstrap/。
+from app.modules.client import models as client_models  # noqa: F401
 from app.modules.dept import models as dept_models  # noqa: F401
 from app.modules.menu import models as menu_models  # noqa: F401
 from app.modules.operlog import models as operlog_models  # noqa: F401

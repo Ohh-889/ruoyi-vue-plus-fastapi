@@ -5,30 +5,37 @@ description = "FastAPI backend service"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "aiosmtplib>=4.0",
-    "alembic>=1.14",
-    "anyio>=4.0",
-    "asyncmy>=0.2.9",
-    "bcrypt>=5.0",
-    "captcha>=0.7.1",
-    "cryptography>=44.0.0",
-    "fastapi>=0.116.0",
-    "pydantic-settings>=2.10.0",
-    "redis>=6.0.0",
-    "sqlalchemy[asyncio]>=2.0.36",
-    "user-agents>=2.2.0",
-    "uvicorn[standard]>=0.35.0",
+  "aiosmtplib>=4.0",
+  "alembic>=1.14",
+  "anyio>=4.0",
+  "asyncmy>=0.2.9",
+  "bcrypt>=5.0",
+  "captcha>=0.7.1",
+  "cryptography>=44.0.0",
+  "fastapi>=0.116.0",
+  "pydantic-settings>=2.10.0",
+  "redis>=6.0.0",
+  "sqlalchemy[asyncio]>=2.0.36",
+  "user-agents>=2.2.0",
+  "uvicorn[standard]>=0.35.0",
 ]
 
 [dependency-groups]
 dev = [
-    "aiosqlite>=0.20",
-    "fakeredis[lua]>=2.26.0",
-    "httpx>=0.28.0",
-    "pytest>=8.4.0",
-    "pytest-asyncio>=1.0.0",
-    "ruff>=0.12.0",
+  "aiosqlite>=0.20",
+  "fakeredis[lua]>=2.26.0",
+  "httpx>=0.28.0",
+  "pytest>=8.4.0",
+  "pytest-asyncio>=1.0.0",
+  "ruff>=0.12.0",
 ]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -43,10 +50,3 @@ extend-exclude = ["migrations/versions"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
-
-[build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
-
-[tool.hatch.build.targets.wheel]
-packages = ["app"]

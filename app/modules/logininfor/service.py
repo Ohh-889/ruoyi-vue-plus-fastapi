@@ -17,11 +17,13 @@ from dataclasses import dataclass
 from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.infra.ipregion import get_ip_region
 from app.modules.logininfor.constants import (
     BROWSER_MAX_LENGTH,
     CLIENT_KEY_MAX_LENGTH,
     DEVICE_TYPE_MAX_LENGTH,
     IP_MAX_LENGTH,
+    LOCATION_MAX_LENGTH,
     MESSAGE_MAX_LENGTH,
     OS_MAX_LENGTH,
     USERNAME_MAX_LENGTH,
@@ -69,6 +71,7 @@ class LoginInfoService:
             device_type=_fit(attempt.device_type, DEVICE_TYPE_MAX_LENGTH),
             status=attempt.status,
             ipaddr=_fit(attempt.ip, IP_MAX_LENGTH),
+            login_location=_fit(get_ip_region().locate(attempt.ip), LOCATION_MAX_LENGTH),
             browser=_fit(browser, BROWSER_MAX_LENGTH),
             os=_fit(os_name, OS_MAX_LENGTH),
             msg=_fit(attempt.message, MESSAGE_MAX_LENGTH),

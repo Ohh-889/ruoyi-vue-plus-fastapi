@@ -4,7 +4,8 @@
 `SysLogininforServiceImpl` 那个事件监听器。
 
 记的是**认证事件**：谁在什么时候、从哪个 IP、用什么设备，登录成功还是失败、登出、注册。
-和操作日志（`sys_oper_log`）分开：那张表记的是"登录之后干了什么"。
+和操作日志（`sys_oper_log`）分开：那张表记的是"登录之后干了什么"，而且它的"操作人"来自
+已解析的令牌——登录的时候还没有令牌，那一列只会是空的。所以认证接口一个都不标 `@oper_log`。
 
 当前有表结构和用例两层，还没有自己的 HTTP 接口。
 
@@ -43,6 +44,7 @@ RuoYi 的监听器里要调一次 IP 归属地查询（`AddressUtils.getRealAddr
 | `user_name` | 失败时是用户填的那个串（账号名 / 邮箱），成功时是库里的账号名 |
 | `status` / `msg` | 成功固定文案；失败记的就是发给用户的那一句，连"还可以再试 3 次"一起 |
 | `ipaddr` | `Caller.ip`，走 operlog 那个取法，`X-Forwarded-For` 只有开了 `OPER_LOG_TRUST_PROXY` 才认 |
+| `login_location` | `app/infra/ipregion.py` 按 IP 算：非法 → `XX XX`，内网 → `内网IP`，公网查地址库 |
 | `browser` / `os` | `useragent.py` 包了一层 `user-agents`，认不出留空 |
 | `client_key` / `device_type` | `ClientService.ensure_grant_allowed()` 返回的那个端，客户端还没校验通过时留空 |
 | `login_time` | 数据库的 `now()`，和审计字段、`sys_user.login_date` 用同一个时钟 |
@@ -53,8 +55,8 @@ RuoYi 的监听器里要调一次 IP 归属地查询（`AddressUtils.getRealAddr
 ## 已知缺口
 
 - **没有接口层。** 查不了、导不出、清不掉。RuoYi 有列表、导出、清空、按 id 删四个接口。
-- **`login_location` 恒为空。** 需要一个 IP 归属地库或外部服务。真接的时候记得它是外部
-  调用，那时这一层就该挪到队列后面去了。
+- **公网 IP 的归属地是"未知"。** 内网和非法 IP 判得出来（`内网IP` / `XX XX`），公网地址要接
+  一个地址库才有城市名，见 `app/infra/ipregion.py`。
 - **登录、登出、注册三种事件只能靠 `msg` 分辨。** `status` 只有成功/失败两个值，跟着 RuoYi
   的表结构走。要按事件类型筛选得加一列。
 - **没有清理策略。** 这张表只增不减，登录频繁的部署要自己加定时清理或分区。

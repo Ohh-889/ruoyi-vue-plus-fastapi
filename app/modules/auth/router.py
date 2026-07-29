@@ -41,6 +41,14 @@ class SecureRoute(CryptoRoute, OperLogRoute):
     """先解密再采集操作日志。两个 Route 都是包一层再调 super()，反过来继承的话日志里记的是密文。"""
 
 
+# 登录、登出、注册**故意不标 @oper_log**：这三件事已经进了登录日志（sys_logininfor），那张表
+# 的字段就是为它们设计的——客户端、浏览器、操作系统、失败原因，操作日志一样都没有，而
+# oper_name 在登录时还没有身份可填，只会是空的。两边都记等于同一件事写两张表，还得同时维护。
+# RuoYi 同理：AuthController 上一个 @Log 都没有。
+#
+# 发码接口保留：它记的是"谁的邮箱在什么时候被请求发码"，登录日志不覆盖这件事。
+
+
 # route_class 不从父路由继承，每个 router 都要自己声明
 router = APIRouter(prefix="/auth", tags=["auth"], route_class=SecureRoute)
 
@@ -49,8 +57,6 @@ router = APIRouter(prefix="/auth", tags=["auth"], route_class=SecureRoute)
 # 密码不该出现在浏览器 devtools、网关日志和抓包里。开着它就必须配 API_CRYPTO_PRIVATE_KEY，
 # 前端对应 fetchLogin 的 encrypt: true，两边同时开或同时关。
 @api_encrypt()
-# password 和 token 都按子串命中全局敏感字段名单，请求体和响应体进操作日志时都已经是掩码
-@oper_log("用户认证", business_type=BusinessType.OTHER, exclude_params=["emailCode"])
 async def login(
     body: LoginRequest, caller: CallerDep, service: AuthServiceDep
 ) -> R[LoginTokenResponse]:
@@ -69,7 +75,6 @@ async def send_email_code(body: EmailCodeRequest, email_login: EmailLoginDep) ->
 
 
 @router.post("/logout", response_model=R[None], summary="退出登录")
-@oper_log("用户认证", business_type=BusinessType.OTHER)
 async def logout(token: BearerTokenDep, caller: CallerDep, service: AuthServiceDep) -> R[None]:
     await service.logout(token, caller=caller)
     return R.ok(msg="退出成功")
@@ -96,8 +101,6 @@ async def get_user_info(session: CurrentUserDep) -> R[UserInfoResponse]:
     status_code=HTTPStatus.CREATED,
     summary="用户注册",
 )
-# password 按子串命中全局敏感字段名单，操作日志里记的是掩码，不用再列进 exclude_params
-@oper_log("用户注册", business_type=BusinessType.INSERT)
 async def register(
     body: RegisterRequest, caller: CallerDep, service: RegistrationServiceDep
 ) -> R[RegisterResponse]:

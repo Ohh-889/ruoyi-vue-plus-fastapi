@@ -40,7 +40,9 @@ from app.modules.user.service import AuthenticatedUser
 from tests.infra.redis.conftest import PREFIX, FakePrefixedRedis
 
 # 用例默认拿到的那个账号
-ALICE = AuthenticatedUser(id=42, tenant_id="000000", username="alice", nickname="爱丽丝")
+ALICE = AuthenticatedUser(
+    id=42, tenant_id="000000", username="alice", nickname="爱丽丝", dept_name="研发部"
+)
 
 # 登录请求默认带的客户端。替身不查库，值本身不重要，只要每处用的是同一个。
 PC_CLIENT_ID = "e5cd7e4891bf95d1d19206ce24a7b32e"

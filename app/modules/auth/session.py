@@ -42,6 +42,9 @@ class AuthSession(BaseModel):
     tenant_id: str
     username: str
     nickname: str
+    # 部门名，操作日志的 dept_name 从这里取。登录时查一次存下来，之后每个请求都不用再查。
+    # 代价是调岗之后要等换发令牌才更新，和昵称一样。
+    dept_name: str = ""
     # 这次登录是从哪个端来的。存下来登出才记得出 client_key / device_type，在线会话列表
     # 也要它们；只存 client_id 的话每次都得回头查一遍 sys_client。
     # 三个都可选：老会话是在加这几个字段之前签发的，反序列化时不能因此炸掉。

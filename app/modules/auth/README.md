@@ -196,6 +196,11 @@ key 露出去，露出去的如果是原文，看到的人直接就登进来了�
 
 成功、失败、登出、注册各记一条到 `sys_logininfor`，落库在 `modules/logininfor`。
 
+**这四个接口都不标 `@oper_log`**：操作日志那张表没有客户端、浏览器、操作系统、失败原因，
+而登录时还没有身份可填进"操作人"，记进去只是同一件事写两张表。`POST /auth/email/code`
+是例外，它标了——那条记的是"谁的邮箱被请求发码"，登录日志不覆盖。RuoYi 同理，
+它的 `AuthController` 上一个 `@Log` 都没有。
+
 RuoYi 把 `recordLogininfor` 撒在五个策略、`SysLoginService` 和 `SysRegisterService` 里，
 一共八处，加一种登录方式就得记得再抄一遍。这里所有登录方式共用 `AuthService.login` 里的
 一个 try/except：

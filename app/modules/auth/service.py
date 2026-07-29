@@ -199,6 +199,7 @@ class AuthService:
                 tenant_id=user.tenant_id,
                 username=user.username,
                 nickname=user.nickname,
+                dept_name=user.dept_name,
                 client_id=client.client_id if client else None,
                 client_key=client.client_key if client else None,
                 device_type=client.device_type if client else None,

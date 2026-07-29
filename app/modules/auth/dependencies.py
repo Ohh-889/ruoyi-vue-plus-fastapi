@@ -159,9 +159,18 @@ def get_bearer_token(
 BearerTokenDep = Annotated[str, Depends(get_bearer_token)]
 
 
-async def get_current_session(token: BearerTokenDep, service: AuthServiceDep) -> AuthSession:
-    """当前请求是谁。需要登录的接口声明 `CurrentUserDep` 就有了。"""
-    return await service.resolve(token)
+async def get_current_session(
+    request: Request, token: BearerTokenDep, service: AuthServiceDep
+) -> AuthSession:
+    """当前请求是谁。需要登录的接口声明 `CurrentUserDep` 就有了。
+
+    顺手把会话挂到 `request.state.user`，操作日志的"操作人"和"租户"从那里取
+    （`core/operlog/route.py` 的 `oper_name` / `oper_tenant_id`）。挂在这里而不是写个
+    中间件：中间件要为每个请求解一遍令牌，等于把认证做两遍，而且匿名接口白解。
+    """
+    session = await service.resolve(token)
+    request.state.user = session
+    return session
 
 
 CurrentUserDep = Annotated[AuthSession, Depends(get_current_session)]

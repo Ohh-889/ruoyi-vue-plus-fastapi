@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from app.core.security import verify_password
 from app.modules.user.exceptions import (
     BadCredentials,
+    EmailNotRegistered,
     UserDisabled,
     UsernameTaken,
     UserNotFound,
@@ -263,3 +264,80 @@ async def test_recording_a_login_commits_the_row(
     saved = (await rows_in(async_engine))[0]
     assert saved.login_ip == "10.0.0.9"
     assert saved.login_date is not None
+
+
+# --- 邮箱登录 -----------------------------------------------------------------
+
+
+async def with_email(
+    session: AsyncSession, email: str = "alice@example.com", **overrides: object
+) -> User:
+    """建一个带邮箱的账号。注册接口不收邮箱，这一列目前只能由管理员或导入脚本填。"""
+    user = make_user(email=email, **overrides)
+    session.add(user)
+    await session.commit()
+    return user
+
+
+async def test_an_address_finds_its_account(
+    service: UserService, async_session: AsyncSession
+) -> None:
+    await with_email(async_session)
+
+    assert (await service.get_active_by_email("000000", "alice@example.com")).username == "alice"
+
+
+async def test_an_unregistered_address_is_refused(service: UserService) -> None:
+    with pytest.raises(EmailNotRegistered):
+        await service.get_active_by_email("000000", "nobody@example.com")
+
+
+async def test_an_address_does_not_cross_tenants(
+    service: UserService, async_session: AsyncSession
+) -> None:
+    await with_email(async_session)
+
+    with pytest.raises(EmailNotRegistered):
+        await service.get_active_by_email("000001", "alice@example.com")
+
+
+async def test_a_disabled_account_cannot_log_in_by_email(
+    service: UserService, async_session: AsyncSession
+) -> None:
+    """状态那道和密码登录共用，走哪条路进来都拦得住。"""
+    await with_email(async_session, status=Status.DISABLED)
+
+    with pytest.raises(UserDisabled):
+        await service.get_active_by_email("000000", "alice@example.com")
+
+
+async def test_a_soft_deleted_account_cannot_log_in_by_email(
+    service: UserService, async_session: AsyncSession
+) -> None:
+    user = await with_email(async_session)
+    user.mark_deleted()
+    await async_session.commit()
+
+    with pytest.raises(EmailNotRegistered):
+        await service.get_active_by_email("000000", "alice@example.com")
+
+
+async def test_a_registered_address_exists(
+    service: UserService, async_session: AsyncSession
+) -> None:
+    await with_email(async_session)
+
+    assert await service.email_exists("000000", "alice@example.com") is True
+
+
+async def test_an_unregistered_address_does_not_exist(service: UserService) -> None:
+    assert await service.email_exists("000000", "nobody@example.com") is False
+
+
+async def test_a_disabled_account_still_counts_as_existing(
+    service: UserService, async_session: AsyncSession
+) -> None:
+    """让他收到码、走到登录再被告知"账号已停用"，比发码这一步沉默地什么都不发好排查。"""
+    await with_email(async_session, status=Status.DISABLED)
+
+    assert await service.email_exists("000000", "alice@example.com") is True

@@ -16,16 +16,9 @@ from app.modules.user.repository import UserRepository
 from app.modules.user.service import UserService
 
 
-def get_user_repository(session: SessionDep) -> UserRepository:
-    return UserRepository(session)
-
-
-def get_user_service(
-    session: SessionDep,
-    repository: Annotated[UserRepository, Depends(get_user_repository)],
-) -> UserService:
-    # 两处拿到的是同一个会话对象，Depends 在一次请求内会缓存结果
-    return UserService(session, repository)
+def get_user_service(session: SessionDep) -> UserService:
+    # service 和仓储共用这一个会话对象，事务边界因此落在用例上
+    return UserService(session, UserRepository(session))
 
 
 UserServiceDep = Annotated[UserService, Depends(get_user_service)]

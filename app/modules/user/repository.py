@@ -32,6 +32,24 @@ class UserRepository:
         )
         return await self._session.scalar(stmt)
 
+    async def find_by_email(self, tenant_id: str, email: str) -> User | None:
+        """邮箱登录用，按租户内的邮箱取整行，找不到返回 None。
+
+        邮箱列上没有唯一约束（RuoYi 的表结构就没有），同一个邮箱可能有多行。取第一行是
+        为了不在登录路径上抛 MultipleResultsFound，代价是撞邮箱时登进哪个账号不确定。
+        建唯一索引是解法，但那会卡住存量数据里已经重复的行。
+        """
+        stmt = (
+            select(User)
+            .where(
+                User.tenant_id == tenant_id,
+                User.email == email,
+                User.del_flag == DelFlag.EXISTS,
+            )
+            .limit(1)
+        )
+        return await self._session.scalar(stmt)
+
     async def find_by_id(self, user_id: int) -> User | None:
         """按用户 id 取整行，找不到返回 None。
 

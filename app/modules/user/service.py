@@ -12,7 +12,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import dummy_verify, hash_password, verify_password
-from app.modules.user.exceptions import BadCredentials, UsernameTaken, UserNotFound
+from app.modules.user.exceptions import (
+    BadCredentials,
+    EmailNotRegistered,
+    UsernameTaken,
+    UserNotFound,
+)
 from app.modules.user.models import User
 from app.modules.user.repository import UserRepository
 
@@ -67,6 +72,27 @@ class UserService:
 
         user.ensure_can_login()
         return _identity(user)
+
+    async def get_active_by_email(self, tenant_id: str, email: str) -> AuthenticatedUser:
+        """邮箱登录用：拿邮箱换一个当前可用的用户。
+
+        这一层不验邮箱验证码，调用方验过了才来。所以"没有这个邮箱"可以直说——能走到这里
+        的人已经证明了自己收得到那个邮箱的信，告诉他没注册过不泄漏任何他不知道的事。
+        """
+        user = await self._repository.find_by_email(tenant_id, email)
+        if user is None:
+            raise EmailNotRegistered(email)
+
+        user.ensure_can_login()
+        return _identity(user)
+
+    async def email_exists(self, tenant_id: str, email: str) -> bool:
+        """租户内有没有用这个邮箱的账号。发验证码之前问一次，别给陌生地址发信。
+
+        停用的账号也算存在：让他收到码、走到登录再被告知"账号已停用"，比在发码这一步
+        沉默地什么都不发要好排查。
+        """
+        return await self._repository.find_by_email(tenant_id, email) is not None
 
     async def get_active(self, user_id: int) -> AuthenticatedUser:
         """按 id 取一个当前可用的用户。

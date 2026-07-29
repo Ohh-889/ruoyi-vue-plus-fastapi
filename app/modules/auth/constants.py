@@ -29,3 +29,12 @@ PASSWORD_MAX_LENGTH = 30
 LOGIN_USERNAME_MAX_LENGTH = 64
 # 密码同理，比注册上限放宽。超过 72 字节的密码 verify_password 一律判 False，不会报错。
 LOGIN_PASSWORD_MAX_LENGTH = 128
+# 64 是 sys_client.client_id 的列宽，比它长的客户端库里不可能存在。
+CLIENT_ID_MAX_LENGTH = 64
+# 授权类型是个短标识（password / sms / social），32 位只是防滥用，不是协议约定。
+GRANT_TYPE_MAX_LENGTH = 32
+
+# POST /auth/login 实现的是账号密码登录，只认这一种授权类型。客户端开通了 sms 也不行 ——
+# 短信登录是另一套流程（发码、验码），这个接口拿到的是密码，验的也只能是密码。
+# 别的登录方式接进来时，各自带上自己的类型，在这里加一个常量。
+PASSWORD_GRANT_TYPE = "password"

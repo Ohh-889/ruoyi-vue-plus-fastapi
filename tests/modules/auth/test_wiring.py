@@ -1,4 +1,4 @@
-"""装配的冒烟测试：真的走一遍 HTTP → auth → user/tenant/captcha → sqlite + fakeredis。
+"""装配的冒烟测试：真的走一遍 HTTP → auth → user/tenant/captcha/client → sqlite + fakeredis。
 
 test_router.py 和 test_service.py 都把依赖换成了替身，验不到装配本身：dependencies.py 少接
 一根线、验证码的开关和答案存储对不上，那边照样全绿。
@@ -20,13 +20,17 @@ from sqlalchemy.pool import NullPool
 
 from app.api.deps import get_redis
 from app.config import get_settings
-from app.core.security import verify_password
+from app.core.security import hash_password, verify_password
 from app.infra.db import Base, session_scope
 from app.infra.db.tenant import DEFAULT_TENANT_ID
 from app.main import app
+from app.modules.client.models import Client
 from app.modules.tenant.models import Tenant
 from app.modules.user.models import User
+from tests.encrypted_client import post_encrypted
 from tests.infra.redis.conftest import PREFIX, FakePrefixedRedis
+
+from .conftest import PC_CLIENT_ID
 
 
 @pytest.fixture
@@ -169,3 +173,75 @@ async def test_an_unknown_tenant_is_refused(
 
     assert response.status_code == 400
     assert users_in(db_path) == []
+
+
+# --- 登录 -------------------------------------------------------------------
+
+
+def seed(db_path: Path, *rows: object) -> None:
+    engine = create_engine(f"sqlite:///{db_path}")
+    with Session(engine) as session:
+        session.add_all(rows)
+        session.commit()
+    engine.dispose()
+
+
+def a_client(**overrides: object) -> Client:
+    fields: dict[str, object] = {"client_id": PC_CLIENT_ID, "grant_type": "password,social"}
+    return Client(**(fields | overrides))
+
+
+def an_account() -> User:
+    return User(
+        tenant_id=DEFAULT_TENANT_ID,
+        username="alice",
+        nickname="爱丽丝",
+        password=hash_password("s3cret"),
+    )
+
+
+async def post_login(
+    client: TestClient, v1_prefix: str, server: FakeServer, **body: object
+) -> Response:
+    captcha = await solved_captcha(client, v1_prefix, server)
+    credentials: dict[str, object] = {
+        "userName": "alice",
+        "password": "s3cret",
+        "clientId": PC_CLIENT_ID,
+        "grantType": "password",
+        **captcha,
+    }
+    return post_encrypted(client, f"{v1_prefix}/auth/login", {**credentials, **body})
+
+
+async def test_the_real_chain_issues_tokens_for_a_registered_client(
+    wired_client: TestClient, v1_prefix: str, db_path: Path, redis_server: FakeServer
+) -> None:
+    seed(db_path, a_client(), an_account())
+
+    response = await post_login(wired_client, v1_prefix, redis_server)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["data"]["token"]
+
+
+async def test_an_unregistered_client_gets_no_token(
+    wired_client: TestClient, v1_prefix: str, db_path: Path, redis_server: FakeServer
+) -> None:
+    """sys_client 里没有这一行，账号密码再对也登不进来。"""
+    seed(db_path, an_account())
+
+    response = await post_login(wired_client, v1_prefix, redis_server)
+
+    assert response.status_code == 400
+    assert response.json()["msg"] == "客户端认证类型异常"
+
+
+async def test_a_client_that_did_not_open_password_login_gets_no_token(
+    wired_client: TestClient, v1_prefix: str, db_path: Path, redis_server: FakeServer
+) -> None:
+    seed(db_path, a_client(grant_type="sms,social"), an_account())
+
+    response = await post_login(wired_client, v1_prefix, redis_server)
+
+    assert response.status_code == 400

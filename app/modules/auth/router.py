@@ -15,6 +15,7 @@ from http import HTTPStatus
 
 from fastapi import APIRouter, Request
 
+from app.core.crypto import CryptoRoute, api_encrypt
 from app.core.operlog import BusinessType, OperLogRoute, oper_log
 from app.core.operlog.route import client_ip
 from app.core.response import R
@@ -28,11 +29,19 @@ from app.modules.auth.schemas import (
     UserInfoResponse,
 )
 
+
+class SecureRoute(CryptoRoute, OperLogRoute):
+    """先解密再采集操作日志。两个 Route 都是包一层再调 super()，反过来继承的话日志里记的是密文。"""
+
+
 # route_class 不从父路由继承，每个 router 都要自己声明
-router = APIRouter(prefix="/auth", tags=["auth"], route_class=OperLogRoute)
+router = APIRouter(prefix="/auth", tags=["auth"], route_class=SecureRoute)
 
 
 @router.post("/login", response_model=R[LoginTokenResponse], summary="账号密码登录")
+# 密码不该出现在浏览器 devtools、网关日志和抓包里。开着它就必须配 API_CRYPTO_PRIVATE_KEY，
+# 前端对应 fetchLogin 的 encrypt: true，两边同时开或同时关。
+@api_encrypt()
 # password 和 token 都按子串命中全局敏感字段名单，请求体和响应体进操作日志时都已经是掩码
 @oper_log("用户认证", business_type=BusinessType.OTHER)
 async def login(

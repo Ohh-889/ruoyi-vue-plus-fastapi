@@ -118,8 +118,9 @@ app/modules/order/              # 一个限界上下文
 新增一个模块时，模块外只动两处：`app/api/v1/router.py` 挂路由，`app/main.py` 登记异常映射。
 带 ORM 模型的模块还要去 `migrations/env.py` 的 import 清单补一行。
 
-`app/modules/user/`、`app/modules/tenant/` 有模型和用例那两层，对外只暴露 `service.py`，
-还没有自己的接口；`app/modules/dept/` 只有模型。缺口列在各自的 `README.md` 里。
+`app/modules/user/`、`app/modules/tenant/`、`app/modules/client/` 有模型和用例那两层，对外只
+暴露 `service.py`，还没有自己的接口；`app/modules/dept/` 只有模型。缺口列在各自的
+`README.md` 里。
 `app/modules/auth/` 做了注册和登录（见下文），它额外暴露一个 `CurrentUserDep`：别的模块要
 "当前登录的是谁"就声明它，不要自己去解 `Authorization` 头。
 
@@ -548,8 +549,13 @@ CPU 活（约 1ms/张），接上限流设施后要补。细节见 `app/modules/
 `POST /api/v1/auth/login`（对标 RuoYi 的 `AuthController.login()`）：
 
 ```json
-{ "userName": "alice", "password": "s3cret", "uuid": "9f2c…", "code": "AB12", "tenantId": "000000" }
+{ "userName": "alice", "password": "s3cret", "clientId": "e5cd7e48…", "grantType": "password",
+  "uuid": "9f2c…", "code": "AB12", "tenantId": "000000" }
 ```
+
+`clientId` 和 `grantType` **必填**，和 RuoYi `LoginBody` 一致。前者对应 `sys_client.client_id`，
+一行是一个端（PC 后台、App、小程序），登录前会校验这个端存在、开通了这种授权类型、没被停用；
+后者本接口只认 `password`，客户端开通了 `sms` 也走不了这条路——短信登录是另一套流程。
 
 ```json
 { "code": "0000", "msg": "登录成功",
@@ -557,9 +563,9 @@ CPU 活（约 1ms/张），接上限流设施后要补。细节见 `app/modules/
 ```
 
 两个 `expiresIn` 是秒，客户端据此提前续签，不用等一次 401 才知道令牌过期了。RuoYi 的
-`LoginVo` 另有 `client_id` / `openid` / `scope` 三个字段，这里没有：前两个分别要
-`sys_client` 表和第三方登录，本项目都没有；`scope` 在 RuoYi 里也从没被赋过值。
-理由逐条列在 `app/modules/auth/README.md`。
+`LoginVo` 另有 `client_id` / `openid` / `scope` 三个字段，这里没有：`client_id` 是请求里带上来
+的，原样回给调用方它自己没有新信息；`openid` 要第三方登录，本项目没有；`scope` 在 RuoYi 里
+也从没被赋过值。理由逐条列在 `app/modules/auth/README.md`。
 
 之后每个请求带 `Authorization: Bearer <token>`。配套的三个接口：
 
@@ -618,6 +624,10 @@ async def login(payload: LoginRequest) -> R[LoginResponse]: ...
 ```python
 class SecureRoute(CryptoRoute, OperLogRoute): ...
 ```
+
+**现在标了注解的接口只有 `POST /auth/login`**（`app/modules/auth/router.py` 就是上面那个
+`SecureRoute` 的现成用法），所以 `API_CRYPTO_PRIVATE_KEY` 是必填的，缺了应用起不来。
+前端对应的是 `fetchLogin` 里的 `encrypt: true`，两边必须同时开或同时关。
 
 **先想清楚它挡的是什么。** 公钥在前端 JS 里，AES 密钥也是前端生成的，攻击者照样能构造出
 合法密文。它挡的是明文落到日志和抓包里，不是主动攻击——**别把它当成认证或授权的替代**。

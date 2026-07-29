@@ -14,20 +14,36 @@ from app.modules.auth.exceptions import (
     AccessTokenExpired,
     InvalidRefreshToken,
     NotAuthenticated,
+    UnsupportedGrantType,
 )
 from app.modules.auth.repository import TokenRepository
 from app.modules.auth.schemas import LoginRequest
 from app.modules.auth.service import AuthService
 from app.modules.captcha.exceptions import CaptchaMismatch
+from app.modules.client.exceptions import ClientDisabled, ClientNotFound, GrantTypeNotAllowed
 from app.modules.tenant.exceptions import TenantDisabled
 from app.modules.user.exceptions import BadCredentials, UserDisabled
 from tests.infra.redis.conftest import FakePrefixedRedis
 
-from .conftest import ALICE, FakeCaptchaService, FakeTenantService, FakeUserService, make_service
+from .conftest import (
+    ALICE,
+    PC_CLIENT_ID,
+    FakeCaptchaService,
+    FakeClientService,
+    FakeTenantService,
+    FakeUserService,
+    make_service,
+)
 
 
 def a_login(**overrides: str) -> LoginRequest:
-    return LoginRequest(username="alice", password="s3cret", **overrides)
+    body: dict[str, str] = {
+        "username": "alice",
+        "password": "s3cret",
+        "client_id": PC_CLIENT_ID,
+        "grant_type": "password",
+    }
+    return LoginRequest(**(body | overrides))
 
 
 # --- 登录 -------------------------------------------------------------------
@@ -124,6 +140,103 @@ async def test_a_disabled_tenant_is_refused_before_the_password_is_checked(
     assert users.authenticated == []
 
 
+# --- 客户端和授权类型 ---------------------------------------------------------
+
+
+async def test_the_client_and_grant_type_reach_the_client_module(
+    service: AuthService, clients: FakeClientService
+) -> None:
+    await service.login(a_login())
+
+    assert clients.calls == [(PC_CLIENT_ID, "password")]
+
+
+async def test_an_unknown_client_is_refused_before_the_password_is_checked(
+    users: FakeUserService, tenants: FakeTenantService, tokens: TokenRepository
+) -> None:
+    clients = FakeClientService(error=ClientNotFound(PC_CLIENT_ID))
+    service = make_service(
+        users, tenants, FakeCaptchaService(enabled=False), tokens, clients=clients
+    )
+
+    with pytest.raises(ClientNotFound):
+        await service.login(a_login())
+
+    assert users.authenticated == []
+
+
+async def test_a_client_without_this_grant_type_is_refused(
+    users: FakeUserService, tenants: FakeTenantService, tokens: TokenRepository
+) -> None:
+    clients = FakeClientService(error=GrantTypeNotAllowed(PC_CLIENT_ID, "password"))
+    service = make_service(
+        users, tenants, FakeCaptchaService(enabled=False), tokens, clients=clients
+    )
+
+    with pytest.raises(GrantTypeNotAllowed):
+        await service.login(a_login())
+
+    assert users.authenticated == []
+
+
+async def test_a_disabled_client_is_refused(
+    users: FakeUserService, tenants: FakeTenantService, tokens: TokenRepository
+) -> None:
+    clients = FakeClientService(error=ClientDisabled(PC_CLIENT_ID))
+    service = make_service(
+        users, tenants, FakeCaptchaService(enabled=False), tokens, clients=clients
+    )
+
+    with pytest.raises(ClientDisabled):
+        await service.login(a_login())
+
+    assert users.authenticated == []
+
+
+async def test_the_client_is_checked_before_the_tenant(
+    users: FakeUserService, tenants: FakeTenantService, tokens: TokenRepository
+) -> None:
+    """没登记的端不该拿登录接口去试哪些租户存在。"""
+    clients = FakeClientService(error=ClientNotFound(PC_CLIENT_ID))
+    service = make_service(
+        users, tenants, FakeCaptchaService(enabled=False), tokens, clients=clients
+    )
+
+    with pytest.raises(ClientNotFound):
+        await service.login(a_login())
+
+    assert tenants.checked == []
+
+
+async def test_a_grant_type_this_endpoint_does_not_implement_is_refused(
+    users: FakeUserService, tenants: FakeTenantService, tokens: TokenRepository
+) -> None:
+    """客户端开通了 sms 也不行：这个接口拿到的是密码，验的只能是密码。"""
+    clients = FakeClientService()
+    service = make_service(
+        users, tenants, FakeCaptchaService(enabled=False), tokens, clients=clients
+    )
+
+    with pytest.raises(UnsupportedGrantType):
+        await service.login(a_login(grant_type="sms"))
+
+    assert clients.calls == []
+    assert users.authenticated == []
+
+
+async def test_an_unsupported_grant_type_does_not_burn_the_captcha(
+    users: FakeUserService, tenants: FakeTenantService, tokens: TokenRepository
+) -> None:
+    """验证码验过就作废了。为一个必然失败的请求消耗掉它，用户还得换张新图重来。"""
+    captcha = FakeCaptchaService(enabled=True)
+    service = make_service(users, tenants, captcha, tokens)
+
+    with pytest.raises(UnsupportedGrantType):
+        await service.login(a_login(grant_type="sms", code="AB12", uuid="u-1"))
+
+    assert captcha.calls == []
+
+
 # --- 登录时的验证码 -----------------------------------------------------------
 
 
@@ -131,11 +244,13 @@ async def test_the_captcha_is_checked_before_anything_is_queried(
     users: FakeUserService, tenants: FakeTenantService, tokens: TokenRepository
 ) -> None:
     captcha = FakeCaptchaService(enabled=True, error=CaptchaMismatch("u-1"))
-    service = make_service(users, tenants, captcha, tokens)
+    clients = FakeClientService()
+    service = make_service(users, tenants, captcha, tokens, clients=clients)
 
     with pytest.raises(CaptchaMismatch):
         await service.login(a_login(code="nope", uuid="u-1"))
 
+    assert clients.calls == []
     assert tenants.checked == []
     assert users.authenticated == []
 

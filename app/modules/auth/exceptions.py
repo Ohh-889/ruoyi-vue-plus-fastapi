@@ -22,6 +22,17 @@ class RegistrationDisabled(AuthError):
         super().__init__("自助注册未开启")
 
 
+class UnsupportedGrantType(AuthError):
+    """请求要的登录方式这个接口没有实现。
+
+    和 `GrantTypeNotAllowed` 不是一回事：那个是客户端没开通，这个是整个服务端还没这条路。
+    """
+
+    def __init__(self, grant_type: str) -> None:
+        super().__init__(f"未实现的授权类型：{grant_type}")
+        self.grant_type = grant_type
+
+
 class NotAuthenticated(AuthError):
     """请求没带令牌，或者令牌服务端不认：登出过、续签时被换掉、伪造的。"""
 
@@ -42,6 +53,8 @@ AUTH_ERROR_MAPPINGS: dict[type[Exception], ErrorMapping] = {
     # 403 而不是 404：接口是在的，是这个部署不允许这么用。回 404 会让前端和运维先去怀疑
     # 路由配错了。
     RegistrationDisabled: ErrorMapping(HTTPStatus.FORBIDDEN, "当前系统没有开启注册功能"),
+    # 400：字段格式没问题，是这个值服务端接不了。文案里不列支持哪些类型，那属于接口文档。
+    UnsupportedGrantType: ErrorMapping(HTTPStatus.BAD_REQUEST, "不支持的授权类型"),
     # 8888：前端直接跳登录页，不打扰用户。
     NotAuthenticated: ErrorMapping(
         HTTPStatus.UNAUTHORIZED, "登录状态已失效，请重新登录", code=Code.LOGOUT

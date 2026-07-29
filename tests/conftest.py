@@ -5,13 +5,13 @@ from fastapi.testclient import TestClient
 
 from app.config import get_settings
 from app.main import app
-from tests.crypto_keys import KeyPair, generate_key_pair
+from tests.crypto_keys import KeyPair, app_key_pair
 
 
 @pytest.fixture(scope="session")
 def key_pair() -> KeyPair:
-    """生成一次复用，2048 位密钥每个用例现生成会明显拖慢测试。"""
-    return generate_key_pair()
+    """应用配的那对密钥，根 conftest 已经把私钥灌进环境变量了。"""
+    return app_key_pair()
 
 
 @pytest.fixture(scope="session")

@@ -8,11 +8,13 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+from app.modules.auth.constants import PASSWORD_GRANT_TYPE
 from app.modules.auth.exceptions import (
     AccessTokenExpired,
     InvalidRefreshToken,
     NotAuthenticated,
     RegistrationDisabled,
+    UnsupportedGrantType,
 )
 from app.modules.auth.repository import TokenRepository
 from app.modules.auth.schemas import (
@@ -23,6 +25,7 @@ from app.modules.auth.schemas import (
 )
 from app.modules.auth.session import AuthSession, RefreshRecord, digest, new_token
 from app.modules.captcha.service import CaptchaService
+from app.modules.client.service import ClientService
 from app.modules.tenant.service import TenantService
 from app.modules.user.service import AuthenticatedUser, UserService
 
@@ -33,6 +36,7 @@ class AuthService:
         users: UserService,
         tenants: TenantService,
         captcha: CaptchaService,
+        clients: ClientService,
         tokens: TokenRepository,
         *,
         register_enabled: bool,
@@ -41,6 +45,7 @@ class AuthService:
         self._users = users
         self._tenants = tenants
         self._captcha = captcha
+        self._clients = clients
         self._tokens = tokens
         self._register_enabled = register_enabled
         self._access_ttl = access_ttl
@@ -50,13 +55,19 @@ class AuthService:
     ) -> LoginTokenResponse:
         """账号密码登录，成功后签发一对令牌。
 
-        校验顺序：验证码 → 租户 → 账号密码。验证码最便宜，又正是用来挡批量重试的，放在
+        校验顺序：授权类型 → 验证码 → 客户端 → 租户 → 账号密码。授权类型不碰任何 IO，
+        放在最前面还能省下用户手里那张验证码；验证码最便宜，又正是用来挡批量重试的，放在
         查库之前；账号密码放最后，前面任何一步失败都不该泄漏"这个账号存不存在"。
         """
+        if request.grant_type != PASSWORD_GRANT_TYPE:
+            raise UnsupportedGrantType(request.grant_type)
+
         if self._captcha.enabled:
             # 开着验证码却没传，落到 verify 里就是查不到答案，报"验证码已失效"
             await self._captcha.verify(request.uuid or "", request.code or "")
 
+        # 客户端在租户之前：一个没登记或者被停掉的端，不该拿登录接口去试租户和账号存不存在
+        await self._clients.ensure_grant_allowed(request.client_id, request.grant_type)
         await self._tenants.ensure_usable(request.tenant_id)
         user = await self._users.authenticate(
             tenant_id=request.tenant_id,

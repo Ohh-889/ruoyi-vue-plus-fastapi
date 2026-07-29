@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -17,6 +18,15 @@ class KeyPair:
     public: rsa.RSAPublicKey
     private_pem: str
     public_pem: str
+
+
+@lru_cache(maxsize=1)
+def app_key_pair() -> KeyPair:
+    """应用自己那对密钥，根 conftest 在导入 app 之前把私钥灌进环境变量。
+
+    2048 位密钥现生成要几百毫秒，整个会话共用一对。
+    """
+    return generate_key_pair()
 
 
 def generate_key_pair() -> KeyPair:

@@ -15,9 +15,19 @@ from app.core.codes import Code
 from app.main import app
 from app.modules.auth.dependencies import get_auth_service
 from app.modules.auth.repository import TokenRepository
+from app.modules.client.exceptions import ClientDisabled, ClientNotFound
 from app.modules.user.exceptions import BadCredentials
+from tests.encrypted_client import post_encrypted
 
-from .conftest import ALICE, FakeCaptchaService, FakeTenantService, FakeUserService, make_service
+from .conftest import (
+    ALICE,
+    PC_CLIENT_ID,
+    FakeCaptchaService,
+    FakeClientService,
+    FakeTenantService,
+    FakeUserService,
+    make_service,
+)
 
 VALID = {"username": "alice", "password": "s3cret"}
 
@@ -96,11 +106,17 @@ def test_the_tenant_is_optional(auth_client: TestClient, v1_prefix: str) -> None
 # 这一段验的全是和前端 skyroc-admin 的字段级约定。改红了先去看前端的 Api.Auth 还认不认，
 # 别直接改断言。
 
-CREDENTIALS = {"userName": "alice", "password": "s3cret"}
+CREDENTIALS = {
+    "userName": "alice",
+    "password": "s3cret",
+    "clientId": PC_CLIENT_ID,
+    "grantType": "password",
+}
 
 
+# 登录接口标了 @api_encrypt，发明文过去只会拿到 400
 def login(client: TestClient, v1_prefix: str, **body: Any) -> Any:
-    return client.post(f"{v1_prefix}/auth/login", json={**CREDENTIALS, **body})
+    return post_encrypted(client, f"{v1_prefix}/auth/login", {**CREDENTIALS, **body})
 
 
 def test_logging_in_returns_the_two_tokens_the_frontend_reads(
@@ -124,11 +140,80 @@ def test_the_response_says_when_the_tokens_expire(auth_client: TestClient, v1_pr
 
 def test_the_username_field_is_camel_case(auth_client: TestClient, v1_prefix: str) -> None:
     """前端把表单对象原样发过来，蛇形的 username 它不会发。"""
-    response = auth_client.post(
-        f"{v1_prefix}/auth/login", json={"user_name": "alice", "password": "s3cret"}
-    )
+    body = {**CREDENTIALS, "user_name": CREDENTIALS["userName"]}
+    del body["userName"]
+
+    response = post_encrypted(auth_client, f"{v1_prefix}/auth/login", body)
 
     assert response.status_code == 422
+
+
+@pytest.mark.parametrize("field", ["clientId", "grantType"])
+def test_the_client_fields_are_required(
+    auth_client: TestClient, v1_prefix: str, users: FakeUserService, field: str
+) -> None:
+    """两个都是必填，和 RuoYi LoginBody 一致。不传就不知道这次登录是从哪个端来的。"""
+    body = {key: value for key, value in CREDENTIALS.items() if key != field}
+
+    response = post_encrypted(auth_client, f"{v1_prefix}/auth/login", body)
+
+    assert response.status_code == 422
+    assert users.authenticated == []
+
+
+def test_an_unsupported_grant_type_is_a_400(auth_client: TestClient, v1_prefix: str) -> None:
+    """这个接口只实现了账号密码登录，客户端开通了 sms 也走不了这条路。"""
+    response = login(auth_client, v1_prefix, grantType="sms")
+
+    assert response.status_code == 400
+    assert response.json()["msg"] == "不支持的授权类型"
+
+
+def test_an_unknown_client_says_nothing_about_which_clients_exist(
+    client: TestClient, v1_prefix: str, tokens: TokenRepository
+) -> None:
+    """挨个试 client_id 就能把部署开了哪些端问出来，所以"没这个端"和"没开通"是同一句话。"""
+    refusing = make_service(
+        FakeUserService(),
+        FakeTenantService(),
+        FakeCaptchaService(enabled=False),
+        tokens,
+        clients=FakeClientService(error=ClientNotFound(PC_CLIENT_ID)),
+    )
+    app.dependency_overrides[get_auth_service] = lambda: refusing
+
+    response = login(client, v1_prefix)
+
+    app.dependency_overrides.clear()
+    assert response.status_code == 400
+    assert response.json()["msg"] == "客户端认证类型异常"
+
+
+def test_a_disabled_client_is_a_403(
+    client: TestClient, v1_prefix: str, tokens: TokenRepository
+) -> None:
+    """403 而不是 400：请求没毛病，是这个端被管理员停了，换参数重发也没用。"""
+    refusing = make_service(
+        FakeUserService(),
+        FakeTenantService(),
+        FakeCaptchaService(enabled=False),
+        tokens,
+        clients=FakeClientService(error=ClientDisabled(PC_CLIENT_ID)),
+    )
+    app.dependency_overrides[get_auth_service] = lambda: refusing
+
+    response = login(client, v1_prefix)
+
+    app.dependency_overrides.clear()
+    assert response.status_code == 403
+
+
+def test_a_plaintext_login_is_refused(auth_client: TestClient, v1_prefix: str) -> None:
+    """明文也收的话加密就是可选的，抓包的人挑不加密那条发就行了。"""
+    response = auth_client.post(f"{v1_prefix}/auth/login", json=CREDENTIALS)
+
+    assert response.status_code == 400
+    assert response.json()["msg"] == "该接口要求加密传输"
 
 
 def test_the_password_never_comes_back_from_login(auth_client: TestClient, v1_prefix: str) -> None:

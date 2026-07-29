@@ -15,6 +15,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.core.security import MAX_PASSWORD_BYTES
 from app.infra.db.tenant import DEFAULT_TENANT_ID
 from app.modules.auth.constants import (
+    CLIENT_ID_MAX_LENGTH,
+    GRANT_TYPE_MAX_LENGTH,
     LOGIN_PASSWORD_MAX_LENGTH,
     LOGIN_USERNAME_MAX_LENGTH,
     PASSWORD_MAX_LENGTH,
@@ -38,6 +40,20 @@ class LoginRequest(BaseModel):
         description="账号",
     )
     password: str = Field(max_length=LOGIN_PASSWORD_MAX_LENGTH, description="密码明文")
+    # 必填，和 RuoYi LoginBody 一致。给默认值的话，新接进来的端不传就会被当成 PC 端，
+    # 而"这次登录是从哪个端来的"正是这两个字段唯一的用处。
+    client_id: str = Field(
+        alias="clientId",
+        min_length=1,
+        max_length=CLIENT_ID_MAX_LENGTH,
+        description="客户端 id，对应 sys_client.client_id",
+    )
+    grant_type: str = Field(
+        alias="grantType",
+        min_length=1,
+        max_length=GRANT_TYPE_MAX_LENGTH,
+        description="授权类型，本接口只认 password",
+    )
     code: str | None = Field(None, description="图形验证码的答案，验证码关闭时不用传")
     uuid: str | None = Field(None, description="GET /auth/code 返回的 uuid，验证码关闭时不用传")
     tenant_id: str = Field(

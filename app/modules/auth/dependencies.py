@@ -24,6 +24,7 @@ from app.modules.auth.repository import TokenRepository
 from app.modules.auth.service import AuthService
 from app.modules.auth.session import AuthSession
 from app.modules.captcha.dependencies import CaptchaServiceDep
+from app.modules.client.dependencies import ClientServiceDep
 from app.modules.tenant.dependencies import TenantServiceDep
 from app.modules.user.dependencies import UserServiceDep
 
@@ -41,6 +42,7 @@ def get_auth_service(
     users: UserServiceDep,
     tenants: TenantServiceDep,
     captcha: CaptchaServiceDep,
+    clients: ClientServiceDep,
     tokens: Annotated[TokenRepository, Depends(get_token_repository)],
 ) -> AuthService:
     settings = get_settings()
@@ -48,6 +50,7 @@ def get_auth_service(
         users,
         tenants,
         captcha,
+        clients,
         tokens,
         register_enabled=settings.register_enabled,
         access_ttl=timedelta(minutes=settings.auth_access_token_expire_minutes),

@@ -1,7 +1,7 @@
 """认证模块测试用的替身和 fixture。
 
-用户、租户、验证码三个 service 用替身，靠鸭子类型顶上。代价是静态检查看不出它们能不能替，
-好处是不用为了构造一个 UserService 先造出会话和仓储。
+用户、租户、验证码、客户端四个 service 用替身，靠鸭子类型顶上。代价是静态检查看不出它们
+能不能替，好处是不用为了构造一个 UserService 先造出会话和仓储。
 
 令牌仓储不用替身，直接跑在 fakeredis 上。它是本模块自己的东西，"一张刷新令牌只能用一次"
 这类规则正是靠 GETDEL 实现的，换成内存字典就等于没测。
@@ -25,6 +25,9 @@ from tests.infra.redis.conftest import PREFIX, FakePrefixedRedis
 
 # 用例默认拿到的那个账号
 ALICE = AuthenticatedUser(id=42, tenant_id="000000", username="alice", nickname="爱丽丝")
+
+# 登录请求默认带的客户端。替身不查库，值本身不重要，只要每处用的是同一个。
+PC_CLIENT_ID = "e5cd7e4891bf95d1d19206ce24a7b32e"
 
 
 class FakeUserService:
@@ -109,6 +112,17 @@ class FakeCaptchaService:
             raise self.error
 
 
+class FakeClientService:
+    def __init__(self, error: Exception | None = None) -> None:
+        self.error = error
+        self.calls: list[tuple[str, str]] = []
+
+    async def ensure_grant_allowed(self, client_id: str, grant_type: str) -> None:
+        self.calls.append((client_id, grant_type))
+        if self.error is not None:
+            raise self.error
+
+
 @pytest.fixture
 def users() -> FakeUserService:
     return FakeUserService()
@@ -122,6 +136,11 @@ def tenants() -> FakeTenantService:
 @pytest.fixture
 def captcha() -> FakeCaptchaService:
     return FakeCaptchaService(enabled=False)
+
+
+@pytest.fixture
+def clients() -> FakeClientService:
+    return FakeClientService()
 
 
 @pytest.fixture
@@ -147,6 +166,7 @@ def make_service(
     captcha: FakeCaptchaService,
     tokens: TokenRepository,
     *,
+    clients: FakeClientService | None = None,
     register_enabled: bool = True,
     access_ttl: timedelta = timedelta(minutes=30),
 ) -> AuthService:
@@ -155,6 +175,7 @@ def make_service(
         users,  # type: ignore[arg-type]
         tenants,  # type: ignore[arg-type]
         captcha,  # type: ignore[arg-type]
+        clients if clients is not None else FakeClientService(),  # type: ignore[arg-type]
         tokens,
         register_enabled=register_enabled,
         access_ttl=access_ttl,
@@ -166,10 +187,11 @@ def service(
     users: FakeUserService,
     tenants: FakeTenantService,
     captcha: FakeCaptchaService,
+    clients: FakeClientService,
     tokens: TokenRepository,
 ) -> AuthService:
-    """默认开着注册、关着验证码。"""
-    return make_service(users, tenants, captcha, tokens)
+    """默认开着注册、关着验证码、客户端一律放行。"""
+    return make_service(users, tenants, captcha, tokens, clients=clients)
 
 
 @pytest.fixture

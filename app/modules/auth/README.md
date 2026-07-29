@@ -51,12 +51,32 @@ RuoYi 的 `LoginVo` 声明了七个，这里只取两个（`expire_in` / `refres
 | `refresh_token` | `refreshToken` | 同上。**RuoYi 自己从来没给这个字段赋过值**，它靠 sa-token 自动续期 |
 | `expire_in` | `expiresIn` | 要。不给的话客户端只能等一次 401 才知道该续签 |
 | `refresh_expire_in` | `refreshExpiresIn` | 要。RuoYi 没赋过值，但这里真的实现了刷新令牌，它是有意义的 |
-| `client_id` | 无 | 要先有 `sys_client` 表（客户端密钥、授权类型、按客户端配的令牌时长）。这个骨架没有多客户端概念 |
+| `client_id` | 无 | 请求里带上来的，原样回给调用方它自己没有新信息。前端也不读这个字段 |
 | `openid` | 无 | 只有微信小程序登录会填。没接第三方登录 |
 | `scope` | 无 | **RuoYi 里也从没赋过值**，恒为 null |
 
 判据是"这个字段现在有真实的值可填吗"。填不出来就不要留着占位：一个恒为 `null` 的字段，
 调用方分不清是"这次没有"还是"永远没有"，只能两种都兼容。
+
+## 登录要带 clientId 和 grantType
+
+两个都是**必填**，和 RuoYi `LoginBody` 一致：
+
+```json
+{ "userName": "alice", "password": "...", "clientId": "e5cd7e48...", "grantType": "password" }
+```
+
+`clientId` 对应 `sys_client.client_id`，一行就是一个端（PC 后台、App、小程序）。校验交给
+`ClientService.ensure_grant_allowed()`：客户端要存在、开通了这种授权类型、没被停用。三条都
+是登录之前的事，账号密码对不对不影响结论。
+
+`grantType` 本接口**只认 `password`**。客户端开通了 `sms` 也走不了这条路——短信登录是另一套
+流程（发码、验码），这个接口拿到的是密码，验的只能是密码。传别的类型直接
+`UnsupportedGrantType`，不查库也不消耗验证码。
+
+**给默认值会让这两个字段失去意义**：新接进来的端不传就被当成 PC 端，而"这次登录是从哪个端
+来的"正是它们唯一的用处。代价是前端 skyroc-admin 的 `Api.Auth.LoginParams` 现在只有
+`{ userName, password }`，**要跟着加这两个字段才能登录**，否则拿到 422。
 
 ## 令牌怎么设计的
 
@@ -88,6 +108,9 @@ key 露出去，露出去的如果是原文，看到的人直接就登进来了�
 
 - **验证码** —— `CaptchaService.enabled` 为真时才校验。开关只有验证码模块一处读得到，
   各调用方自己去读配置的话，迟早有个入口悄悄不再校验。
+- **客户端** —— `ClientService.ensure_grant_allowed()`。规则本体在 `Client` 实体上。
+  "这个接口实现了哪种登录方式"归 auth 自己判（`PASSWORD_GRANT_TYPE`），客户端模块只知道
+  这个端开通了什么，不知道服务端做没做。
 - **租户可用性** —— `TenantService.ensure_usable()`；注册还要判人数上限，走
   `ensure_can_accept_new_user()`。规则本体在 `Tenant` 实体上。
 - **账号密码、账号状态** —— `UserService.authenticate()`。密码哈希不出 user 模块，
@@ -102,10 +125,12 @@ key 露出去，露出去的如果是原文，看到的人直接就登进来了�
 
 ## 校验顺序
 
-登录：验证码 → 租户 → 账号密码 → 记最后登录 → 发令牌。
+登录：授权类型 → 验证码 → 客户端 → 租户 → 账号密码 → 记最后登录 → 发令牌。
 
-验证码最便宜，又正是用来挡批量重试的，放在查库之前；账号密码放最后，前面任何一步失败都
-不该泄漏"这个账号存不存在"。代价是验证码验过就作废，后面任何一步失败用户都得换一张新图。
+授权类型不碰任何 IO，放在最前面还能省下用户手里那张验证码；验证码最便宜，又正是用来挡批量
+重试的，放在查库之前；客户端在租户之前，一个没登记或者被停掉的端不该拿登录接口去试哪些租户
+存在；账号密码放最后，前面任何一步失败都不该泄漏"这个账号存不存在"。代价是验证码验过就
+作废，它后面任何一步失败用户都得换一张新图。
 
 注册：开关 → 验证码 → 租户 → 账号名唯一 → 落库。
 
@@ -113,6 +138,12 @@ key 露出去，露出去的如果是原文，看到的人直接就登进来了�
 
 - **`getUserInfo` 的 `roles` / `buttons` 恒为空。** `sys_role`、`sys_menu` 还没建，接了角色
   模块之后从那边取。字段现在就在，因为前端无条件读它们。
+- **会话里不记是哪个端登的。** `AuthSession` 没有 `client_id`，所以续签不重查客户端（租户和
+  账号都重查了），停用一个端最长会多撑一个刷新令牌的有效期；在线会话列表的 `clientKey` /
+  `deviceType` 也填不出来。要补就得先把 client_id 存进会话。
+- **令牌有效期不按端配。** `sys_client` 上的 `active_timeout` / `timeout` 两列没人读，签发用
+  的是全局配置。
+- **`client_secret` 从来没被校验过。** 登录只认 `client_id`，任何人拿到它就能当那个端。
 - **停用账号不会立刻踢下线。** 会话躺在 redis 里不会自己失效，最多再撑一个访问令牌的
   有效期（默认 30 分钟），续签时重新查库才拦得住。要立刻生效得再存一份
   `user_id -> 令牌摘要` 的索引，按 user_id 反查会话并删掉。
@@ -127,7 +158,8 @@ key 露出去，露出去的如果是原文，看到的人直接就登进来了�
 - **注册开关是全局的**，RuoYi 放在 `sys_config` 里可以按租户配。配置模块落地后再细化。
 - **注册不发令牌**，也不给新账号分配角色和部门。
 - **人数上限在并发下会超一两个**：两个请求拿到同一个当前人数一起通过。要严格卡住得锁租户行。
-- **请求体没加密。** RuoYi 的 `/auth/login`、`/auth/register` 标了 `@ApiEncrypt`。这里不标，
-  是因为标了就必须配 `API_CRYPTO_PRIVATE_KEY`，否则应用启动失败，骨架不该逼所有部署先生成
-  一对 RSA 密钥。要开的话：给路由换成同时继承 `CryptoRoute` 和 `OperLogRoute` 的类（两者都
-  是包一层再调 `super()`，叠得起来），端点加 `@api_encrypt()`。
+- **只有登录加密了请求体，注册没有。** `/auth/login` 标了 `@api_encrypt()`，路由用同时继承
+  `CryptoRoute` 和 `OperLogRoute` 的 `SecureRoute`（先解密再采集日志）。注册也传密码，要开的
+  话在端点上加一行 `@api_encrypt()` 就够了，测试里用 `tests/encrypted_client.py` 的
+  `post_encrypted` 发请求。
+  代价是 `API_CRYPTO_PRIVATE_KEY` 成了每个环境的必填项，缺了应用直接起不来。

@@ -6,6 +6,16 @@
 
 ## 对外入口
 
+`service.py` 的 `DeptService`，外部模块只调它，不碰 `models.py` / `repository.py`：
+
+- `name_of(dept_id)` —— 部门名。没有部门、部门被删都返回空串，不抛异常：调它的是登录流程，
+  为一个只用来显示的名字让人登不进来不值当（`sys_user.dept_id` 本来就允许为空）。
+
+现在的调用方是 `app/modules/user/`：登录时把名字塞进 `AuthenticatedUser`，一路进会话，
+操作日志的 `dept_name` 从会话取，不再查库。代价是调岗后要等换发令牌才更新，和昵称一样。
+
+## 对外入口
+
 暂无。接口和用例随组织架构管理一起做。外部模块要用到部门数据时走那时的 `service.py`，不要
 import `models.py`。
 

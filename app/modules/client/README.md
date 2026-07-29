@@ -19,6 +19,10 @@
 一个端可以开通多种登录方式，种子数据里 PC 是 `password,social`，App 是 `password,sms,social`。
 形状跟着 RuoYi 走，改成关联表就和存量数据、前端提交的格式都对不上了。
 
+**这一列决定的是"这个端开通了什么"，不是"服务端实现了什么"。** 后者在
+`app/modules/auth/constants.py` 的 `GrantType`，两者都满足才登得进来。所以给 PC 端开邮箱
+登录要手动改这一行：种子数据里没有 `email`，`ClientService` 会把它挡在门外。
+
 判断"开通没开通"要**切开逐个比对**，不能像 RuoYi 那样用子串匹配：`sms` 会命中 `sms_code`，
 空串则命中一切，等于谁都能绕过这道检查。解析在 `Client.grant_types`。
 

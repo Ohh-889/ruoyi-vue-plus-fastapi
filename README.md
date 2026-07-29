@@ -119,8 +119,9 @@ app/modules/order/              # 一个限界上下文
 带 ORM 模型的模块还要去 `migrations/env.py` 的 import 清单补一行。
 
 `app/modules/user/`、`app/modules/tenant/`、`app/modules/client/` 有模型和用例那两层，对外只
-暴露 `service.py`，还没有自己的接口；`app/modules/dept/` 只有模型。缺口列在各自的
-`README.md` 里。
+暴露 `service.py`，还没有自己的接口；`app/modules/emailcode/`（邮箱验证码）没有模型，发码的
+接口挂在 auth 那边；`app/modules/logininfor/`（登录日志）有模型和用例，由 auth 写入；
+`app/modules/dept/` 只有模型。缺口列在各自的 `README.md` 里。
 `app/modules/auth/` 做了注册和登录（见下文），它额外暴露一个 `CurrentUserDep`：别的模块要
 "当前登录的是谁"就声明它，不要自己去解 `Authorization` 头。
 
@@ -541,7 +542,15 @@ CPU 活（约 1ms/张），接上限流设施后要补。细节见 `app/modules/
 它把账号名归档成 `原名#<id>`，放开就有人能抢占归档名。密码 5-30 位，同时受 bcrypt 的 72
 字节上限约束（25 个汉字就超了），两条都在 schema 层拦。
 
-还没有的：登录日志（RuoYi 的 `sys_logininfor`）、接口限流、按租户配置的注册开关。
+登录成功、失败、登出、注册都会记进 `sys_logininfor`（`app/modules/logininfor/`）：所有登录
+方式共用 `AuthService.login` 里的一个 try/except，策略只管认人，不用各自记一遍。
+
+连错 `AUTH_MAX_RETRY_COUNT` 次锁 `AUTH_LOCK_MINUTES` 分钟（对齐 RuoYi 的
+`SysLoginService.checkLogin`），计数在 redis 里按"租户 + 这次填的身份"走，锁前会告诉用户
+还剩几次、锁上会告诉他等几分钟。**图形验证码错不计数** —— 不知道密码的人也能触发它，
+算进去等于给了任何人一个锁死别人账号的开关。
+
+还没有的：接口限流、按租户配置的注册开关。
 细节和缺口见 `app/modules/auth/README.md`。
 
 ## 登录
@@ -554,8 +563,22 @@ CPU 活（约 1ms/张），接上限流设施后要补。细节见 `app/modules/
 ```
 
 `clientId` 和 `grantType` **必填**，和 RuoYi `LoginBody` 一致。前者对应 `sys_client.client_id`，
-一行是一个端（PC 后台、App、小程序），登录前会校验这个端存在、开通了这种授权类型、没被停用；
-后者本接口只认 `password`，客户端开通了 `sms` 也走不了这条路——短信登录是另一套流程。
+一行是一个端（PC 后台、App、小程序），登录前会校验这个端存在、开通了这种授权类型、没被停用。
+
+`grantType` 决定走哪条认证流程，目前实现了 `password` 和 `email`：
+
+```json
+{ "grantType": "email", "clientId": "e5cd7e48…", "email": "alice@example.com", "emailCode": "123456" }
+```
+
+邮箱登录先调 `POST /api/v1/auth/email/code` 拿码（只发给注册过的地址，没注册也回成功，
+免得它变成一个不要凭据的邮箱枚举接口）。**PC 端的种子数据是 `password,social`，要用邮箱登录
+得先把 `sys_client` 那一行的 `grant_type` 加上 `email`。**
+
+请求体是按 `grantType` 分派的可辨识联合，每种方式各自声明必填字段，不认识的类型直接 422 ——
+支持哪几种没有第二处清单，OpenAPI 里也是带 `discriminator` 的 `oneOf`。认人那一步在
+`app/modules/auth/strategies.py` 的策略注册表里，加一种登录方式不用改 `AuthService`，
+四步流程写在 `app/modules/auth/README.md`。
 
 ```json
 { "code": "0000", "msg": "登录成功",
@@ -567,13 +590,14 @@ CPU 活（约 1ms/张），接上限流设施后要补。细节见 `app/modules/
 的，原样回给调用方它自己没有新信息；`openid` 要第三方登录，本项目没有；`scope` 在 RuoYi 里
 也从没被赋过值。理由逐条列在 `app/modules/auth/README.md`。
 
-之后每个请求带 `Authorization: Bearer <token>`。配套的三个接口：
+之后每个请求带 `Authorization: Bearer <token>`。配套的四个接口：
 
 | 接口 | 说明 |
 | --- | --- |
 | `GET /api/v1/auth/getUserInfo` | 当前登录用户，返回 `userId` / `userName` / `nickname` / `roles` / `buttons` |
 | `POST /api/v1/auth/refreshToken` | 传 `{ "refreshToken": "…" }`，换一对新的 |
 | `POST /api/v1/auth/logout` | 两张令牌一起作废 |
+| `POST /api/v1/auth/email/code` | 传 `{ "email": "…" }`，发一个登录验证码，同一地址 60 秒内只发一封 |
 
 **这几个接口的字段名和路径是驼峰**，对齐前端 skyroc-admin 的 `Api.Auth` 和 `AUTH_URLS`：
 它把登录表单对象直接发过来，也直接按 `token` / `refreshToken` / `userId` 取值，中间没有大小写

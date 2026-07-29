@@ -22,7 +22,13 @@ from app.core.operlog.recorder import (
     set_recorder,
 )
 from app.core.operlog.route import OperLogRoute
-from app.core.operlog.types import BusinessType, LogMeta, OperLogEvent, OperStatus
+from app.core.operlog.types import (
+    BusinessType,
+    LogMeta,
+    OperatorType,
+    OperLogEvent,
+    OperStatus,
+)
 
 __all__ = [
     "BusinessType",
@@ -32,6 +38,7 @@ __all__ = [
     "OperLogRecorder",
     "OperLogRoute",
     "OperStatus",
+    "OperatorType",
     "StdoutSink",
     "close_recorder",
     "get_log_meta",

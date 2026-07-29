@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from typing import Any, TypeVar
 
-from app.core.operlog.types import BusinessType, LogMeta
+from app.core.operlog.types import BusinessType, LogMeta, OperatorType
 
 LOG_META_ATTR = "__oper_log__"
 
@@ -16,6 +16,7 @@ def oper_log(
     title: str,
     *,
     business_type: BusinessType = BusinessType.OTHER,
+    operator_type: OperatorType = OperatorType.MANAGE,
     save_request: bool = True,
     save_response: bool = True,
     exclude_params: Iterable[str] = (),
@@ -32,6 +33,7 @@ def oper_log(
     meta = LogMeta(
         title=title,
         business_type=business_type,
+        operator_type=operator_type,
         save_request=save_request,
         save_response=save_response,
         exclude_params=frozenset(name.lower() for name in exclude_params),

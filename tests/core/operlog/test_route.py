@@ -3,7 +3,7 @@ import json
 import pytest
 from httpx import AsyncClient
 
-from app.core.operlog import BusinessType, OperLogRecorder, OperStatus
+from app.core.operlog import BusinessType, OperatorType, OperLogRecorder, OperStatus
 from app.core.operlog.payload import MASK, MAX_BODY_BYTES, SKIPPED
 
 from .conftest import CollectingSink
@@ -172,3 +172,57 @@ async def test_form_body_is_parsed_and_masked(
 
     body = json.loads(sink.events[0].oper_param or "")["body"]
     assert body == {"username": "ohh", "password": MASK}
+
+
+# --- 操作人和租户 -------------------------------------------------------------
+
+
+async def test_an_anonymous_call_has_no_operator(
+    client: AsyncClient, recorder: OperLogRecorder, sink: CollectingSink
+) -> None:
+    """登录、发码这类接口没有身份可记，两列都是空的——是事实，不是漏采。"""
+    await client.post("/users", json={"username": "ohh"})
+    await drain(recorder)
+
+    assert sink.events[0].oper_name is None
+    assert sink.events[0].tenant_id is None
+
+
+async def test_a_signed_in_call_records_who_and_which_tenant(
+    client: AsyncClient, recorder: OperLogRecorder, sink: CollectingSink
+) -> None:
+    """ "谁干的"是操作日志唯一的价值。认证依赖把会话挂进 request.state，采集端从那里取。"""
+    await client.post("/signed-in")
+    await drain(recorder)
+
+    assert sink.events[0].oper_name == "alice"
+    assert sink.events[0].tenant_id == "000001"
+
+
+async def test_a_signed_in_call_records_the_department(
+    client: AsyncClient, recorder: OperLogRecorder, sink: CollectingSink
+) -> None:
+    """部门名在登录时就查好存进会话了，这里不查库。"""
+    await client.post("/signed-in")
+    await drain(recorder)
+
+    assert sink.events[0].dept_name == "研发部"
+
+
+async def test_the_operator_type_defaults_to_the_backend(
+    client: AsyncClient, recorder: OperLogRecorder, sink: CollectingSink
+) -> None:
+    """和 RuoYi 一样由接口自己声明，不去猜；绝大多数标了日志的接口都是后台管理接口。"""
+    await client.post("/users", json={"username": "ohh"})
+    await drain(recorder)
+
+    assert sink.events[0].operator_type is OperatorType.MANAGE
+
+
+async def test_an_endpoint_can_declare_another_operator_type(
+    client: AsyncClient, recorder: OperLogRecorder, sink: CollectingSink
+) -> None:
+    await client.post("/from-app")
+    await drain(recorder)
+
+    assert sink.events[0].operator_type is OperatorType.MOBILE

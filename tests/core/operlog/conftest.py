@@ -1,13 +1,16 @@
 from collections.abc import AsyncIterator, Iterator, Sequence
+from dataclasses import dataclass
+from typing import Annotated
 
 import pytest
-from fastapi import APIRouter, FastAPI, HTTPException
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from httpx import ASGITransport, AsyncClient
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from app.api.exception_handlers import register_exception_handlers
 from app.core.operlog import (
     BusinessType,
+    OperatorType,
     OperLogEvent,
     OperLogRecorder,
     OperLogRoute,
@@ -50,6 +53,22 @@ def recorder(sink: CollectingSink) -> Iterator[OperLogRecorder]:
     set_recorder(None)
 
 
+@dataclass(frozen=True, slots=True)
+class FakeSession:
+    """认证模块放进 request.state.user 的那个东西，采集端只按鸭子类型取两个属性。"""
+
+    username: str = "alice"
+    tenant_id: str = "000001"
+    dept_name: str = "研发部"
+
+
+async def sign_in(request: Request) -> FakeSession:
+    """替代 auth 的 CurrentUserDep：解析完令牌把会话挂到 request.state。"""
+    session = FakeSession()
+    request.state.user = session
+    return session
+
+
 def build_app() -> FastAPI:
     router = APIRouter(route_class=OperLogRoute)
 
@@ -86,6 +105,16 @@ def build_app() -> FastAPI:
     @router.post("/upload")
     @oper_log("用户管理", business_type=BusinessType.IMPORT)
     async def upload() -> dict:
+        return {"ok": True}
+
+    @router.post("/signed-in")
+    @oper_log("用户管理", business_type=BusinessType.UPDATE)
+    async def signed_in(who: Annotated[object, Depends(sign_in)]) -> dict:
+        return {"ok": True}
+
+    @router.post("/from-app")
+    @oper_log("用户管理", business_type=BusinessType.UPDATE, operator_type=OperatorType.MOBILE)
+    async def from_app() -> dict:
         return {"ok": True}
 
     @router.get("/plain")

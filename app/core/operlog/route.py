@@ -126,12 +126,15 @@ def _build_event(
     return OperLogEvent(
         title=meta.title,
         business_type=meta.business_type,
+        operator_type=meta.operator_type,
         status=OperStatus.SUCCESS if exc is None else OperStatus.FAIL,
+        tenant_id=oper_tenant_id(request),
         handler=handler_name,
         request_method=request.method,
         oper_url=payload.truncate(request.url.path, 255),
         oper_ip=client_ip(request),
         oper_name=oper_name(request),
+        dept_name=oper_dept_name(request),
         oper_param=payload.build_request_param(request, body, meta) if meta.save_request else None,
         json_result=json_result,
         error_msg=error_msg,
@@ -169,8 +172,28 @@ def client_ip(request: Request) -> str | None:
 
 
 def oper_name(request: Request) -> str | None:
-    """操作人。项目还没接认证，先从 request.state.user 读，取不到就留空。"""
+    """操作人。从 request.state.user 读，取不到就留空。
+
+    这个属性由认证模块的 `CurrentUserDep` 在解析令牌时放进去。所以规律很简单：**声明了
+    "需要登录"的接口才有操作人**，匿名接口（登录、发码）记不出人，那是事实不是缺陷。
+    core 不认识 AuthSession，只按鸭子类型取 username。
+    """
     user = getattr(request.state, "user", None)
     if user is None:
         return None
     return getattr(user, "username", None) or str(user)
+
+
+def oper_dept_name(request: Request) -> str | None:
+    """操作人所在部门，来源同上。会话里存的是名字，这里不查库。"""
+    user = getattr(request.state, "user", None)
+    return getattr(user, "dept_name", None) if user is not None else None
+
+
+def oper_tenant_id(request: Request) -> str | None:
+    """这次操作属于哪个租户，来源同上。
+
+    不从 `infra/db/tenant.py` 那个 ContextVar 取：core 不能 import infra，方向是反的。
+    """
+    user = getattr(request.state, "user", None)
+    return getattr(user, "tenant_id", None) if user is not None else None

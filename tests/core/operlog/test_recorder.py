@@ -2,7 +2,13 @@ import asyncio
 import logging
 from datetime import UTC, datetime
 
-from app.core.operlog import BusinessType, OperLogEvent, OperLogRecorder, OperStatus
+from app.core.operlog import (
+    BusinessType,
+    OperatorType,
+    OperLogEvent,
+    OperLogRecorder,
+    OperStatus,
+)
 from app.core.operlog.recorder import event_to_dict
 
 from .conftest import CollectingSink, ExplodingSink
@@ -12,12 +18,15 @@ def make_event(url: str = "/users") -> OperLogEvent:
     return OperLogEvent(
         title="用户管理",
         business_type=BusinessType.INSERT,
+        operator_type=OperatorType.MANAGE,
         status=OperStatus.SUCCESS,
+        tenant_id="000000",
         handler="tests.create_user",
         request_method="POST",
         oper_url=url,
         oper_ip="127.0.0.1",
         oper_name=None,
+        dept_name=None,
         oper_param=None,
         json_result=None,
         error_msg=None,

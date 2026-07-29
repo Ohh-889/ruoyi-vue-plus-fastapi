@@ -1,6 +1,7 @@
 from app.infra.db import AuditedBase, Base, TenantBase
 
 # 只导入不使用：模型要先注册进 metadata，下面的断言才看得到它们。
+from app.modules.client import models as client_models  # noqa: F401
 from app.modules.dept.models import Dept
 from app.modules.tenant import models as tenant_models  # noqa: F401
 from app.modules.user.models import User
@@ -11,6 +12,7 @@ def test_abstract_bases_do_not_create_tables() -> None:
     assert AuditedBase.__abstract__
     assert TenantBase.__abstract__
     assert set(Base.metadata.tables) == {
+        "sys_client",
         "sys_user",
         "sys_user_post",
         "sys_user_role",

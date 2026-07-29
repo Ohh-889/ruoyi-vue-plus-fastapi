@@ -66,6 +66,21 @@ class Settings(BaseSettings):
     # 打码平台来不及批量转卖。
     captcha_expire_minutes: int = 2
 
+    # 邮箱验证码的有效期（分钟）。比图形验证码的 2 分钟长：这个码要先经过一次 SMTP 投递，
+    # 收件箱延迟几十秒是常态，2 分钟会让一部分人拿到时已经过期。
+    email_code_expire_minutes: int = 5
+    # 同一个邮箱两次发码的最小间隔（秒）。这是发码接口目前唯一的防滥用手段——它不带任何
+    # 身份凭据，谁都能调，调小等于把自己的 SMTP 账号交出去。
+    email_code_resend_seconds: int = 60
+
+    # 连续几次凭据错误就锁账号。对齐 RuoYi 的 user.password.maxRetryCount。
+    # 计数按"租户 + 这次登录填的那个身份"算，不按 IP：换 IP 是最容易的事，按 IP 数等于没数。
+    # 代价是知道别人账号名的人可以把它锁掉，所以不要配得太小。
+    auth_max_retry_count: int = Field(default=5, ge=1)
+    # 锁多久（分钟），同时也是错误次数的有效期：这段时间内没再错，计数自己过期归零。
+    # 对齐 RuoYi 的 user.password.lockTime。
+    auth_lock_minutes: int = Field(default=10, ge=1)
+
     # 访问令牌的有效期（分钟）。到期后前端拿 9999 自动续签，用户无感，调短的代价很小。
     # 它同时是"账号被停用后最长还能用多久"的上限：续签时才会重新查库校验用户和租户。
     auth_access_token_expire_minutes: int = 30

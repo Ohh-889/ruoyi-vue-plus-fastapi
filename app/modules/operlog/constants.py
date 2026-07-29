@@ -1,0 +1,48 @@
+"""模块内不需要配置化的常量。
+
+采集端的枚举是字符串（`BusinessType.INSERT`、`OperStatus.FAIL`），落库的两列是整数，
+取值跟着 RuoYi 的枚举序号走 —— 存量数据和现成的报表 SQL 都按数字筛。翻译表放在这里，
+采集端不需要知道数据库存的是几。
+"""
+
+from __future__ import annotations
+
+from app.core.operlog import BusinessType, OperatorType, OperStatus
+
+# 对齐 RuoYi BusinessType 的 ordinal。少一项就会落成 0（其它），所以加枚举成员时这里要跟着加，
+# tests/modules/operlog/test_sink.py 会盯着两边一样全。
+BUSINESS_TYPE_CODES: dict[BusinessType, int] = {
+    BusinessType.OTHER: 0,
+    BusinessType.INSERT: 1,
+    BusinessType.UPDATE: 2,
+    BusinessType.DELETE: 3,
+    BusinessType.GRANT: 4,
+    BusinessType.EXPORT: 5,
+    BusinessType.IMPORT: 6,
+    BusinessType.FORCE: 7,
+    BusinessType.CLEAN: 8,
+}
+
+# 对齐 RuoYi OperatorType 的 ordinal
+OPERATOR_TYPE_CODES: dict[OperatorType, int] = {
+    OperatorType.OTHER: 0,
+    OperatorType.MANAGE: 1,
+    OperatorType.MOBILE: 2,
+}
+
+# sys_oper_log.status：0 正常 1 异常
+STATUS_CODES: dict[OperStatus, int] = {
+    OperStatus.SUCCESS: 0,
+    OperStatus.FAIL: 1,
+}
+
+# 各列的宽度，落库前按它截断。日志是旁路，一个超长的值不该让写入整批失败。
+TITLE_MAX_LENGTH = 50
+METHOD_MAX_LENGTH = 100
+REQUEST_METHOD_MAX_LENGTH = 10
+OPER_NAME_MAX_LENGTH = 50
+DEPT_NAME_MAX_LENGTH = 50
+OPER_URL_MAX_LENGTH = 255
+OPER_IP_MAX_LENGTH = 128
+OPER_LOCATION_MAX_LENGTH = 255
+TEXT_MAX_LENGTH = 4000

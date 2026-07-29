@@ -7,8 +7,8 @@ from app.api.exception_handlers import register_exception_handlers
 from app.api.router import router
 from app.config import get_settings
 from app.core.exceptions import register_error_mappings
-from app.core.operlog import close_recorder
-from app.infra.db import close_engine, get_engine
+from app.core.operlog import OperLogRecorder, close_recorder, set_recorder
+from app.infra.db import close_engine, get_engine, get_session_factory
 from app.infra.mail import MAIL_ERROR_MAPPINGS, get_mailer
 from app.infra.redis import close_redis_client, get_redis_client
 from app.modules.auth.exceptions import AUTH_ERROR_MAPPINGS
@@ -16,6 +16,7 @@ from app.modules.captcha.exceptions import CAPTCHA_ERROR_MAPPINGS
 from app.modules.client.exceptions import CLIENT_ERROR_MAPPINGS
 from app.modules.dept.exceptions import DEPT_ERROR_MAPPINGS
 from app.modules.emailcode.exceptions import EMAIL_CODE_ERROR_MAPPINGS
+from app.modules.operlog.sink import DbSink
 from app.modules.order.api.errors import ORDER_ERROR_MAPPINGS
 from app.modules.tenant.exceptions import TENANT_ERROR_MAPPINGS
 from app.modules.user.exceptions import USER_ERROR_MAPPINGS
@@ -29,6 +30,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     get_mailer()  # 同理：TLS 开关冲突这类配置错，要在启动时炸而不是等第一封信
     # 只能暴露连接串本身的语法错误：建引擎不连接，连不上要等第一条 SQL
     get_engine()
+    # 操作日志落库。放在这里而不是 import 期：sink 要拿会话工厂，而工厂要先有引擎。
+    set_recorder(OperLogRecorder(DbSink(get_session_factory())))
     try:
         yield
     finally:

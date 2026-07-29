@@ -121,7 +121,7 @@ app/modules/order/              # 一个限界上下文
 `app/modules/user/`、`app/modules/tenant/`、`app/modules/client/` 有模型和用例那两层，对外只
 暴露 `service.py`，还没有自己的接口；`app/modules/emailcode/`（邮箱验证码）没有模型，发码的
 接口挂在 auth 那边；`app/modules/logininfor/`（登录日志）有模型和用例，由 auth 写入；
-`app/modules/dept/` 只有模型。缺口列在各自的 `README.md` 里。
+`app/modules/dept/` 也是这两层（登录时拿它把部门名填进会话）。缺口列在各自的 `README.md` 里。
 `app/modules/auth/` 做了注册和登录（见下文），它额外暴露一个 `CurrentUserDep`：别的模块要
 "当前登录的是谁"就声明它，不要自己去解 `Authorization` 头。
 
@@ -244,8 +244,19 @@ async def create_user(payload: UserCreate) -> UserOut: ...
   结构就没法按 key 脱敏，宁可不记也不能原样落库。
 - 单字段超过 3800 字符会截断；返回值太大的接口建议加 `save_response=False`。
 - 日志写入是后台协程批量做的，不阻塞请求；队列满了丢日志并告警，不会拖垮业务。
-- 默认输出结构化 JSON 到 `app.operlog` logger。接数据库后实现一个 `LogSink` 替换即可，
-  采集层不用改。
+- **落库到 `sys_oper_log`**，由 `app/modules/operlog/sink.py` 的 `DbSink` 实现 core 定义的
+  `LogSink` 端口，`main.py` 的 lifespan 里装上。采集层不知道有数据库这回事，换成 Kafka 或
+  文件只需要再写一个 `write()`。
+- **操作人类别由接口声明**：`operator_type=OperatorType.MOBILE`，默认 `MANAGE`。和 RuoYi 一样
+  不去猜——同一个接口被 App 和后台都调时，猜出来的值会把这一列变成噪声。
+- **IP 归属地**由 `app/infra/ipregion.py` 算：非法 IP → `XX XX`，内网 → `内网IP`，公网查地址库。
+  **地址库不在仓库里**（RuoYi 打包了 11MB 的 ip2region xdb），实现一个 `RegionLookup` 端口再
+  `set_ip_region()` 装上即可，不接就是"未知"。
+- **"操作人"、"部门"和"租户"只有需要登录的接口才有。** 它们来自 `request.state.user`，由认证模块的
+  `CurrentUserDep` 在解析令牌时挂上去；匿名接口（登录、发码）记不出人，租户落到 `000000`。
+- **认证接口（登录、登出、注册）不标 `@oper_log`**，它们进的是登录日志 `sys_logininfor`：
+  那张表有客户端、浏览器、操作系统、失败原因，而登录时还没有身份可填进"操作人"。
+  RuoYi 也是这么分的，它的 `AuthController` 上一个 `@Log` 都没有。
 
 `OPER_LOG_TRUST_PROXY` 控制是否从 `X-Forwarded-For` 取 IP。该头客户端可伪造，只有确认前面
 挂了会覆写它的可信代理时才开——审计日志里一个能被伪造的 IP 比没有 IP 更糟。

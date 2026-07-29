@@ -8,6 +8,8 @@ from sqlalchemy.pool import StaticPool
 
 from app.infra.db import Base
 from app.infra.db.tenant import DEFAULT_TENANT_ID
+from app.modules.dept.repository import DeptRepository
+from app.modules.dept.service import DeptService
 from app.modules.user.models import User
 from app.modules.user.repository import UserRepository
 from app.modules.user.service import UserService
@@ -59,7 +61,8 @@ def repository(async_session: AsyncSession) -> UserRepository:
 
 @pytest.fixture
 def service(async_session: AsyncSession, repository: UserRepository) -> UserService:
-    return UserService(async_session, repository)
+    # 部门用真的，不用替身：`dept_name` 要不要跟着身份出来，只有连着库才验得出来
+    return UserService(async_session, repository, DeptService(DeptRepository(async_session)))
 
 
 def make_user(

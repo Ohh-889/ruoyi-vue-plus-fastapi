@@ -12,6 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import dummy_verify, hash_password, verify_password
+from app.modules.dept.service import DeptService
 from app.modules.user.exceptions import (
     BadCredentials,
     EmailNotRegistered,
@@ -34,21 +35,28 @@ class AuthenticatedUser:
     tenant_id: str
     username: str
     nickname: str
+    # 部门名，没有部门就是空串。存的是名字不是 id：拿到它的地方（会话、操作日志）都只用来
+    # 显示，各自再去查一次部门表就是同一份数据查三遍。
+    dept_name: str = ""
 
 
-def _identity(user: User) -> AuthenticatedUser:
+def _identity(user: User, dept_name: str = "") -> AuthenticatedUser:
     return AuthenticatedUser(
         id=user.id,
         tenant_id=user.tenant_id,
         username=user.username,
         nickname=user.nickname,
+        dept_name=dept_name,
     )
 
 
 class UserService:
-    def __init__(self, session: AsyncSession, repository: UserRepository) -> None:
+    def __init__(
+        self, session: AsyncSession, repository: UserRepository, depts: DeptService
+    ) -> None:
         self._session = session
         self._repository = repository
+        self._depts = depts
 
     async def authenticate(
         self, *, tenant_id: str, username: str, password: str
@@ -71,7 +79,7 @@ class UserService:
             raise BadCredentials(username)
 
         user.ensure_can_login()
-        return _identity(user)
+        return await self._with_dept(user)
 
     async def get_active_by_email(self, tenant_id: str, email: str) -> AuthenticatedUser:
         """邮箱登录用：拿邮箱换一个当前可用的用户。
@@ -84,7 +92,7 @@ class UserService:
             raise EmailNotRegistered(email)
 
         user.ensure_can_login()
-        return _identity(user)
+        return await self._with_dept(user)
 
     async def email_exists(self, tenant_id: str, email: str) -> bool:
         """租户内有没有用这个邮箱的账号。发验证码之前问一次，别给陌生地址发信。
@@ -105,7 +113,11 @@ class UserService:
             raise UserNotFound(user_id)
 
         user.ensure_can_login()
-        return _identity(user)
+        return await self._with_dept(user)
+
+    async def _with_dept(self, user: User) -> AuthenticatedUser:
+        """补上部门名。多一次主键点查，只发生在登录和续签这两条路上。"""
+        return _identity(user, await self._depts.name_of(user.dept_id))
 
     async def record_login(self, user_id: int, ip: str | None) -> None:
         """登录成功后记一次最后登录信息，自成一个事务。"""

@@ -1,0 +1,91 @@
+"""登录日志的用例入口。外部模块只调这里，不碰 models.py 和 repository.py。
+
+对应 RuoYi 的 `SysLoginService.recordLogininfor()` + `SysLogininforServiceImpl` 那个监听器。
+RuoYi 把它做成异步事件（`@Async` + `@EventListener`），是因为它的监听器里要调一次 IP 归属地
+查询（一个外部 HTTP 请求）；这里没有那一步，一次登录就一条 INSERT，同步写完更简单，也不用
+担心进程退出时队列里还压着没落库的记录。量级也不同：操作日志每个写接口都记，所以那边有队列
+（`app/core/operlog`）。
+
+**这一层不吞异常。** 写失败要让调用方知道，由它决定能不能忽略 —— 登录成功了却记不下日志，
+是继续放行还是拒绝，是认证侧的决定，不是日志侧的。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from sqlalchemy import func
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.modules.logininfor.constants import (
+    BROWSER_MAX_LENGTH,
+    CLIENT_KEY_MAX_LENGTH,
+    DEVICE_TYPE_MAX_LENGTH,
+    IP_MAX_LENGTH,
+    MESSAGE_MAX_LENGTH,
+    OS_MAX_LENGTH,
+    USERNAME_MAX_LENGTH,
+    LoginStatus,
+)
+from app.modules.logininfor.models import LoginInfo
+from app.modules.logininfor.repository import LoginInfoRepository
+from app.modules.logininfor.useragent import parse
+
+
+@dataclass(frozen=True, slots=True)
+class LoginAttempt:
+    """一次登录 / 登出 / 注册事件，是本模块给外部模块的契约。
+
+    `username` 记的是"这次用的是谁"，不要求是库里存在的账号：登录失败时它就是用户填错的
+    那个串，甚至可能是攻击者随便试的一个名字。这正是这张表的价值所在。
+    """
+
+    tenant_id: str
+    username: str
+    status: LoginStatus
+    message: str
+    ip: str | None = None
+    user_agent: str | None = None
+    client_key: str | None = None
+    device_type: str | None = None
+
+
+class LoginInfoService:
+    def __init__(self, session: AsyncSession, repository: LoginInfoRepository) -> None:
+        self._session = session
+        self._repository = repository
+
+    async def record(self, attempt: LoginAttempt) -> None:
+        """记一条登录日志，自成一个事务。
+
+        单独提交，不搭别人的车：登录失败那条记录必须留下来，而那次请求接着就要抛异常，
+        跟着业务事务走的话会被一起回滚 —— 一张查不到失败记录的登录日志表没有意义。
+        """
+        browser, os_name = parse(attempt.user_agent)
+        entry = LoginInfo(
+            tenant_id=attempt.tenant_id,
+            user_name=_fit(attempt.username, USERNAME_MAX_LENGTH),
+            client_key=_fit(attempt.client_key, CLIENT_KEY_MAX_LENGTH),
+            device_type=_fit(attempt.device_type, DEVICE_TYPE_MAX_LENGTH),
+            status=attempt.status,
+            ipaddr=_fit(attempt.ip, IP_MAX_LENGTH),
+            browser=_fit(browser, BROWSER_MAX_LENGTH),
+            os=_fit(os_name, OS_MAX_LENGTH),
+            msg=_fit(attempt.message, MESSAGE_MAX_LENGTH),
+            # 时间取数据库的时钟，和审计字段、sys_user.login_date 用的是同一个。应用侧算好
+            # 再传的话，多个节点之间的时钟差会直接写进这一列，排查登录问题时对不上。
+            login_time=func.now(),
+        )
+        await self._repository.add(entry)
+        await self._session.commit()
+
+
+def _fit(value: str | None, limit: int) -> str:
+    """超长就截断，不抛错。
+
+    这些值都来自请求头或用户输入，长度不受我们控制。为一个超长的 UA 让登录失败，
+    是拿主流程给旁路的字段陪葬。
+    """
+    if not value:
+        return ""
+    return value[:limit]

@@ -1,0 +1,31 @@
+"""从 User-Agent 里认出浏览器和操作系统。
+
+包一层 `user-agents`（底层是 ua-parser 那份正则库），不自己写匹配：UA 字符串没有规范，主流
+浏览器还互相伪装——Edge 的 UA 里同时有 Chrome 和 Safari，手写匹配的顺序错一次就把 Edge 记成
+Chrome，而且每出一个新浏览器就要回来改一次。
+
+认不出来留空，绝不猜：库对未知 UA 返回 "Other"，那是它的占位符，不是浏览器名，写进日志会
+让人以为真有个叫 Other 的浏览器。
+"""
+
+from __future__ import annotations
+
+from user_agents import parse as parse_user_agent
+
+# 库对认不出来的 UA 返回这个字符串
+_UNKNOWN = "Other"
+
+
+def parse(user_agent: str | None) -> tuple[str, str]:
+    """返回 (浏览器, 操作系统)，认不出的那一项是空串。"""
+    if not user_agent:
+        return "", ""
+
+    parsed = parse_user_agent(user_agent)
+    return _clean(parsed.browser.family), _clean(parsed.os.family)
+
+
+def _clean(family: str | None) -> str:
+    if not family or family == _UNKNOWN:
+        return ""
+    return family

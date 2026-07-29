@@ -23,6 +23,7 @@ from app.infra.db import Base
 # 模块多起来之后这份清单挪进 app/bootstrap/。
 from app.modules.client import models as client_models  # noqa: F401
 from app.modules.dept import models as dept_models  # noqa: F401
+from app.modules.logininfor import models as logininfor_models  # noqa: F401
 from app.modules.menu import models as menu_models  # noqa: F401
 from app.modules.operlog import models as operlog_models  # noqa: F401
 from app.modules.oss import models as oss_models  # noqa: F401

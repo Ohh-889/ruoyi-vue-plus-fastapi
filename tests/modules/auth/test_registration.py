@@ -8,14 +8,18 @@ from __future__ import annotations
 import pytest
 
 from app.modules.auth.exceptions import RegistrationDisabled
-from app.modules.auth.repository import TokenRepository
+from app.modules.auth.registration import RegistrationService
 from app.modules.auth.schemas import RegisterRequest
-from app.modules.auth.service import AuthService
 from app.modules.captcha.exceptions import CaptchaMismatch
 from app.modules.tenant.exceptions import TenantAccountLimitReached
 from app.modules.user.exceptions import UsernameTaken
 
-from .conftest import FakeCaptchaService, FakeTenantService, FakeUserService, make_service
+from .conftest import (
+    FakeCaptchaService,
+    FakeTenantService,
+    FakeUserService,
+    make_registration_service,
+)
 
 
 def a_request(**overrides: str) -> RegisterRequest:
@@ -23,36 +27,36 @@ def a_request(**overrides: str) -> RegisterRequest:
 
 
 async def test_registering_returns_the_new_account(
-    service: AuthService, users: FakeUserService
+    registration: RegistrationService, users: FakeUserService
 ) -> None:
-    response = await service.register(a_request())
+    response = await registration.register(a_request())
 
     assert response.user_id == users.new_user_id
     assert response.username == "alice"
 
 
 async def test_the_plain_password_reaches_the_user_module(
-    service: AuthService, users: FakeUserService
+    registration: RegistrationService, users: FakeUserService
 ) -> None:
     """哈希是 user 模块的事，auth 原样传过去，不在这里先算一遍。"""
-    await service.register(a_request())
+    await registration.register(a_request())
 
     assert users.created == [{"tenant_id": "000000", "username": "alice", "password": "s3cret"}]
 
 
 async def test_the_tenant_defaults_to_the_default_one(
-    service: AuthService, users: FakeUserService, tenants: FakeTenantService
+    registration: RegistrationService, users: FakeUserService, tenants: FakeTenantService
 ) -> None:
-    await service.register(a_request())
+    await registration.register(a_request())
 
     assert tenants.calls == [("000000", 0)]
     assert users.created[0]["tenant_id"] == "000000"
 
 
 async def test_the_requested_tenant_is_used_everywhere(
-    service: AuthService, users: FakeUserService, tenants: FakeTenantService
+    registration: RegistrationService, users: FakeUserService, tenants: FakeTenantService
 ) -> None:
-    await service.register(a_request(tenant_id="000001"))
+    await registration.register(a_request(tenant_id="000001"))
 
     assert users.counted == ["000001"]
     assert tenants.calls == [("000001", 0)]
@@ -60,13 +64,13 @@ async def test_the_requested_tenant_is_used_everywhere(
 
 
 async def test_the_tenant_check_gets_the_current_head_count(
-    tenants: FakeTenantService, captcha: FakeCaptchaService, tokens: TokenRepository
+    tenants: FakeTenantService, captcha: FakeCaptchaService
 ) -> None:
     """人数上限归租户模块判，用户数归用户模块数，两边靠这个参数接上。"""
     users = FakeUserService(user_count=7)
-    service = make_service(users, tenants, captcha, tokens, register_enabled=True)
+    registration = make_registration_service(users, tenants, captcha, register_enabled=True)
 
-    await service.register(a_request())
+    await registration.register(a_request())
 
     assert tenants.calls == [("000000", 7)]
 
@@ -78,23 +82,22 @@ async def test_a_closed_registration_is_refused(
     users: FakeUserService,
     tenants: FakeTenantService,
     captcha: FakeCaptchaService,
-    tokens: TokenRepository,
 ) -> None:
-    service = make_service(users, tenants, captcha, tokens, register_enabled=False)
+    registration = make_registration_service(users, tenants, captcha, register_enabled=False)
 
     with pytest.raises(RegistrationDisabled):
-        await service.register(a_request())
+        await registration.register(a_request())
 
 
 async def test_a_closed_registration_touches_nothing(
-    users: FakeUserService, tenants: FakeTenantService, tokens: TokenRepository
+    users: FakeUserService, tenants: FakeTenantService
 ) -> None:
     """关着注册的部署不该为匿名请求跑 SQL，也不该消耗验证码。"""
     captcha = FakeCaptchaService(enabled=True)
-    service = make_service(users, tenants, captcha, tokens, register_enabled=False)
+    registration = make_registration_service(users, tenants, captcha, register_enabled=False)
 
     with pytest.raises(RegistrationDisabled):
-        await service.register(a_request(code="AB12", uuid="u-1"))
+        await registration.register(a_request(code="AB12", uuid="u-1"))
 
     assert captcha.calls == []
     assert users.counted == []
@@ -106,46 +109,46 @@ async def test_a_closed_registration_touches_nothing(
 
 
 async def test_the_captcha_is_checked_when_it_is_on(
-    users: FakeUserService, tenants: FakeTenantService, tokens: TokenRepository
+    users: FakeUserService, tenants: FakeTenantService
 ) -> None:
     captcha = FakeCaptchaService(enabled=True)
-    service = make_service(users, tenants, captcha, tokens, register_enabled=True)
+    registration = make_registration_service(users, tenants, captcha, register_enabled=True)
 
-    await service.register(a_request(code="AB12", uuid="u-1"))
+    await registration.register(a_request(code="AB12", uuid="u-1"))
 
     assert captcha.calls == [("u-1", "AB12")]
 
 
 async def test_a_disabled_captcha_is_not_checked(
-    service: AuthService, captcha: FakeCaptchaService, users: FakeUserService
+    registration: RegistrationService, captcha: FakeCaptchaService, users: FakeUserService
 ) -> None:
-    await service.register(a_request())
+    await registration.register(a_request())
 
     assert captcha.calls == []
     assert len(users.created) == 1
 
 
 async def test_a_wrong_captcha_stops_the_registration(
-    users: FakeUserService, tenants: FakeTenantService, tokens: TokenRepository
+    users: FakeUserService, tenants: FakeTenantService
 ) -> None:
     captcha = FakeCaptchaService(enabled=True, error=CaptchaMismatch("u-1"))
-    service = make_service(users, tenants, captcha, tokens, register_enabled=True)
+    registration = make_registration_service(users, tenants, captcha, register_enabled=True)
 
     with pytest.raises(CaptchaMismatch):
-        await service.register(a_request(code="nope", uuid="u-1"))
+        await registration.register(a_request(code="nope", uuid="u-1"))
 
     assert users.created == []
     assert tenants.calls == []
 
 
 async def test_a_missing_captcha_answer_does_not_slip_through(
-    users: FakeUserService, tenants: FakeTenantService, tokens: TokenRepository
+    users: FakeUserService, tenants: FakeTenantService
 ) -> None:
     """开着验证码却不传，也得走一遍校验（拿空串去查，结果是查不到答案）。"""
     captcha = FakeCaptchaService(enabled=True)
-    service = make_service(users, tenants, captcha, tokens, register_enabled=True)
+    registration = make_registration_service(users, tenants, captcha, register_enabled=True)
 
-    await service.register(a_request())
+    await registration.register(a_request())
 
     assert captcha.calls == [("", "")]
 
@@ -153,21 +156,19 @@ async def test_a_missing_captcha_answer_does_not_slip_through(
 # --- 上游模块拒绝时不落库 -----------------------------------------------------
 
 
-async def test_a_full_tenant_stops_the_registration(
-    users: FakeUserService, tokens: TokenRepository
-) -> None:
+async def test_a_full_tenant_stops_the_registration(users: FakeUserService) -> None:
     tenants = FakeTenantService(error=TenantAccountLimitReached("000000", 2))
     captcha = FakeCaptchaService(enabled=False)
-    service = make_service(users, tenants, captcha, tokens, register_enabled=True)
+    registration = make_registration_service(users, tenants, captcha, register_enabled=True)
 
     with pytest.raises(TenantAccountLimitReached):
-        await service.register(a_request())
+        await registration.register(a_request())
 
     assert users.created == []
 
 
 async def test_a_taken_account_name_comes_back_as_is(
-    tenants: FakeTenantService, captcha: FakeCaptchaService, tokens: TokenRepository
+    tenants: FakeTenantService, captcha: FakeCaptchaService
 ) -> None:
     """user 模块的异常原样上抛，auth 不翻译成自己的异常，那只会多一层映射要维护。"""
 
@@ -175,7 +176,9 @@ async def test_a_taken_account_name_comes_back_as_is(
         async def create(self, *, tenant_id: str, username: str, password: str) -> int:
             raise UsernameTaken(username)
 
-    service = make_service(RefusingUserService(), tenants, captcha, tokens, register_enabled=True)
+    registration = make_registration_service(
+        RefusingUserService(), tenants, captcha, register_enabled=True
+    )
 
     with pytest.raises(UsernameTaken):
-        await service.register(a_request())
+        await registration.register(a_request())

@@ -1,0 +1,130 @@
+"""登录方式的分派：请求体变体、GrantType、策略注册表三者必须配套。
+
+这三处是加一种登录方式要改的全部地方。RuoYi 靠"容器里有没有这个 bean"在运行时发现漏配，
+这里靠下面这几条在提交前发现。
+"""
+
+from __future__ import annotations
+
+from typing import Annotated, get_args
+
+import pytest
+from pydantic import BaseModel, TypeAdapter, ValidationError
+
+from app.modules.auth.constants import GrantType
+from app.modules.auth.dependencies import get_login_strategies
+from app.modules.auth.schemas import LoginRequest
+
+from .conftest import (
+    ALICE_EMAIL,
+    PC_CLIENT_ID,
+    FakeCaptchaService,
+    FakeEmailCodeService,
+    FakeUserService,
+    a_lockout,
+)
+
+
+def login_variants() -> list[type[BaseModel]]:
+    """`Annotated[A | B, Field(...)]` 里的 A、B。"""
+    union, *_ = get_args(LoginRequest)
+    return list(get_args(union))
+
+
+def tag_of(variant: type[BaseModel]) -> GrantType:
+    """变体上 `grant_type: Literal[GrantType.X]` 里的那个 X。"""
+    (tag,) = get_args(variant.model_fields["grant_type"].annotation)
+    return tag
+
+
+def strategy_registry() -> dict[GrantType, object]:
+    return dict(
+        get_login_strategies(
+            FakeUserService(),  # type: ignore[arg-type]
+            FakeCaptchaService(enabled=False),  # type: ignore[arg-type]
+            FakeEmailCodeService(),  # type: ignore[arg-type]
+            a_lockout(),
+        )
+    )
+
+
+def test_every_request_variant_has_a_strategy() -> None:
+    """漏配的话，登录会在 `self._strategies[...]` 上抛 KeyError，对外是 500。"""
+    assert {tag_of(variant) for variant in login_variants()} == set(strategy_registry())
+
+
+def test_every_grant_type_is_implemented() -> None:
+    """枚举是给 sys_client 那一列用的词汇表，写了却没实现等于承诺了做不到的事。"""
+    assert set(GrantType) == set(strategy_registry())
+
+
+def test_an_unknown_grant_type_is_refused_by_the_request_body() -> None:
+    """支持哪几种由联合的成员决定，代码里没有第二处清单。"""
+    with pytest.raises(ValidationError) as caught:
+        TypeAdapter(LoginRequest).validate_python(
+            {"grantType": "sms", "clientId": PC_CLIENT_ID, "userName": "alice", "password": "x"}
+        )
+
+    # 报错里直接列出认得的 tag，调用方不用去翻文档
+    assert "password" in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (
+            {"grantType": "password", "clientId": PC_CLIENT_ID, "userName": "a", "password": "b"},
+            GrantType.PASSWORD,
+        ),
+        (
+            {
+                "grantType": "email",
+                "clientId": PC_CLIENT_ID,
+                "email": ALICE_EMAIL,
+                "emailCode": "123456",
+            },
+            GrantType.EMAIL,
+        ),
+    ],
+)
+def test_the_body_is_parsed_into_the_variant_its_tag_names(
+    body: dict[str, str], expected: GrantType
+) -> None:
+    parsed = TypeAdapter(LoginRequest).validate_python(body)
+
+    assert parsed.grant_type == expected
+
+
+def test_a_body_missing_its_own_required_fields_is_refused() -> None:
+    """每种方式各要哪些字段是分开声明的，邮箱登录不传验证码不该被当成"可选"。"""
+    with pytest.raises(ValidationError):
+        TypeAdapter(LoginRequest).validate_python(
+            {"grantType": "email", "clientId": PC_CLIENT_ID, "email": ALICE_EMAIL}
+        )
+
+
+def test_password_fields_do_not_leak_into_the_email_body() -> None:
+    """两种方式各自的凭据字段不该互相污染：邮箱登录带 password 不代表它会去验密码。"""
+    parsed = TypeAdapter(LoginRequest).validate_python(
+        {
+            "grantType": "email",
+            "clientId": PC_CLIENT_ID,
+            "email": ALICE_EMAIL,
+            "emailCode": "123456",
+        }
+    )
+
+    assert not hasattr(parsed, "password")
+
+
+def test_the_union_is_annotated_with_a_discriminator() -> None:
+    """没有 discriminator 时 pydantic 会挨个试变体，报错变成一堆并列的分支，而且
+    "缺字段"会被说成"不匹配任何变体"，调用方看不出到底该补什么。"""
+    _, *metadata = get_args(LoginRequest)
+
+    assert any(getattr(item, "discriminator", None) == "grant_type" for item in metadata)
+
+
+def test_login_request_is_still_an_annotated_union() -> None:
+    """上面几条都建立在这个形状上，改形状时它们要一起改。"""
+    assert LoginRequest.__class__ is Annotated[int, "x"].__class__

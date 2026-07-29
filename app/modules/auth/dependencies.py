@@ -11,20 +11,29 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import timedelta
-from typing import Annotated
+from typing import Annotated, Any
 
-from fastapi import Depends
+from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.api.deps import RedisDep
 from app.config import get_settings
+from app.core.operlog.route import client_ip
+from app.modules.auth.constants import GrantType
 from app.modules.auth.exceptions import NotAuthenticated
+from app.modules.auth.journal import Caller, LoginJournal
+from app.modules.auth.lockout import LoginLockout
+from app.modules.auth.registration import RegistrationService
 from app.modules.auth.repository import TokenRepository
 from app.modules.auth.service import AuthService
 from app.modules.auth.session import AuthSession
+from app.modules.auth.strategies import EmailLogin, LoginStrategy, PasswordLogin
 from app.modules.captcha.dependencies import CaptchaServiceDep
 from app.modules.client.dependencies import ClientServiceDep
+from app.modules.emailcode.dependencies import EmailCodeServiceDep
+from app.modules.logininfor.dependencies import LoginInfoServiceDep
 from app.modules.tenant.dependencies import TenantServiceDep
 from app.modules.user.dependencies import UserServiceDep
 
@@ -33,31 +42,109 @@ from app.modules.user.dependencies import UserServiceDep
 _bearer = HTTPBearer(auto_error=False, description="登录接口返回的 token")
 
 
+def get_caller(request: Request) -> Caller:
+    """这次请求是从哪儿来的，给登录日志用。
+
+    IP 走 operlog 那个取法，X-Forwarded-For 只有开了 OPER_LOG_TRUST_PROXY 才认：一个能被
+    伪造的 IP 比没有 IP 更糟。
+    """
+    return Caller(ip=client_ip(request), user_agent=request.headers.get("user-agent"))
+
+
+CallerDep = Annotated[Caller, Depends(get_caller)]
+
+
 def get_token_repository(redis: RedisDep) -> TokenRepository:
     refresh_ttl = timedelta(days=get_settings().auth_refresh_token_expire_days)
     return TokenRepository(redis, refresh_ttl=refresh_ttl)
 
 
+def get_login_lockout(redis: RedisDep) -> LoginLockout:
+    settings = get_settings()
+    return LoginLockout(
+        redis,
+        max_attempts=settings.auth_max_retry_count,
+        lock_ttl=timedelta(minutes=settings.auth_lock_minutes),
+    )
+
+
+def get_journal(login_logs: LoginInfoServiceDep) -> LoginJournal:
+    return LoginJournal(login_logs)
+
+
+JournalDep = Annotated[LoginJournal, Depends(get_journal)]
+
+
+def get_email_login(
+    users: UserServiceDep,
+    codes: EmailCodeServiceDep,
+    lockout: Annotated[LoginLockout, Depends(get_login_lockout)],
+) -> EmailLogin:
+    """邮箱登录这一路。发码接口直接要它，所以它有自己的入口，不只是注册表里的一项。"""
+    return EmailLogin(users, codes, lockout)
+
+
+EmailLoginDep = Annotated[EmailLogin, Depends(get_email_login)]
+
+
+def get_login_strategies(
+    users: UserServiceDep,
+    captcha: CaptchaServiceDep,
+    lockout: Annotated[LoginLockout, Depends(get_login_lockout)],
+    email: EmailLoginDep,
+) -> Mapping[GrantType, LoginStrategy[Any]]:
+    """哪种登录方式由谁来认人。加一种登录方式，这里加一行。
+
+    这张表就是 RuoYi 那句 `SpringUtils.getBean(grantType + "AuthStrategy")` 的全部内容，
+    只不过写出来了：谁在表里一目了然，不用去猜容器里注册了什么。
+
+    邮箱那一项走 `EmailLoginDep` 而不是在这里 new 一个，这样发码接口和登录接口拿到的是
+    同一个实例——它俩共用"哪些地址能收到码"这条规则，各建一个迟早会配出两套。
+    """
+    return {
+        GrantType.PASSWORD: PasswordLogin(users, captcha, lockout),
+        GrantType.EMAIL: email,
+    }
+
+
 def get_auth_service(
     users: UserServiceDep,
     tenants: TenantServiceDep,
-    captcha: CaptchaServiceDep,
     clients: ClientServiceDep,
+    journal: JournalDep,
     tokens: Annotated[TokenRepository, Depends(get_token_repository)],
+    strategies: Annotated[Mapping[GrantType, LoginStrategy[Any]], Depends(get_login_strategies)],
 ) -> AuthService:
-    settings = get_settings()
     return AuthService(
         users,
         tenants,
-        captcha,
         clients,
+        journal,
         tokens,
-        register_enabled=settings.register_enabled,
-        access_ttl=timedelta(minutes=settings.auth_access_token_expire_minutes),
+        strategies,
+        access_ttl=timedelta(minutes=get_settings().auth_access_token_expire_minutes),
     )
 
 
 AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
+
+
+def get_registration_service(
+    users: UserServiceDep,
+    tenants: TenantServiceDep,
+    captcha: CaptchaServiceDep,
+    journal: JournalDep,
+) -> RegistrationService:
+    return RegistrationService(
+        users,
+        tenants,
+        captcha,
+        journal,
+        register_enabled=get_settings().register_enabled,
+    )
+
+
+RegistrationServiceDep = Annotated[RegistrationService, Depends(get_registration_service)]
 
 
 def get_bearer_token(

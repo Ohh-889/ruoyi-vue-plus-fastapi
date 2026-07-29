@@ -13,14 +13,21 @@ from __future__ import annotations
 
 from http import HTTPStatus
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter
 
 from app.core.crypto import CryptoRoute, api_encrypt
 from app.core.operlog import BusinessType, OperLogRoute, oper_log
-from app.core.operlog.route import client_ip
 from app.core.response import R
-from app.modules.auth.dependencies import AuthServiceDep, BearerTokenDep, CurrentUserDep
+from app.modules.auth.dependencies import (
+    AuthServiceDep,
+    BearerTokenDep,
+    CallerDep,
+    CurrentUserDep,
+    EmailLoginDep,
+    RegistrationServiceDep,
+)
 from app.modules.auth.schemas import (
+    EmailCodeRequest,
     LoginRequest,
     LoginTokenResponse,
     RefreshTokenRequest,
@@ -38,22 +45,33 @@ class SecureRoute(CryptoRoute, OperLogRoute):
 router = APIRouter(prefix="/auth", tags=["auth"], route_class=SecureRoute)
 
 
-@router.post("/login", response_model=R[LoginTokenResponse], summary="账号密码登录")
+@router.post("/login", response_model=R[LoginTokenResponse], summary="登录")
 # 密码不该出现在浏览器 devtools、网关日志和抓包里。开着它就必须配 API_CRYPTO_PRIVATE_KEY，
 # 前端对应 fetchLogin 的 encrypt: true，两边同时开或同时关。
 @api_encrypt()
 # password 和 token 都按子串命中全局敏感字段名单，请求体和响应体进操作日志时都已经是掩码
-@oper_log("用户认证", business_type=BusinessType.OTHER)
+@oper_log("用户认证", business_type=BusinessType.OTHER, exclude_params=["emailCode"])
 async def login(
-    body: LoginRequest, request: Request, service: AuthServiceDep
+    body: LoginRequest, caller: CallerDep, service: AuthServiceDep
 ) -> R[LoginTokenResponse]:
-    return R.ok(await service.login(body, client_ip=client_ip(request)), msg="登录成功")
+    """账号密码或邮箱验证码登录，按 `grantType` 分派，两种方式的响应体一样。"""
+    return R.ok(await service.login(body, caller=caller), msg="登录成功")
+
+
+@router.post("/email/code", response_model=R[None], summary="发送邮箱登录验证码")
+# 标了增：这是个会往外发信、有成本也可能被滥用的动作，出问题要查得到是谁在什么时候发的。
+# 验证码本身不会进日志，它在响应体里根本不存在。
+@oper_log("用户认证", business_type=BusinessType.INSERT)
+async def send_email_code(body: EmailCodeRequest, email_login: EmailLoginDep) -> R[None]:
+    """给邮箱发登录验证码。地址没注册时也回成功，不告诉调用方存不存在。"""
+    await email_login.send_code(body)
+    return R.ok(msg="验证码已发送")
 
 
 @router.post("/logout", response_model=R[None], summary="退出登录")
 @oper_log("用户认证", business_type=BusinessType.OTHER)
-async def logout(token: BearerTokenDep, service: AuthServiceDep) -> R[None]:
-    await service.logout(token)
+async def logout(token: BearerTokenDep, caller: CallerDep, service: AuthServiceDep) -> R[None]:
+    await service.logout(token, caller=caller)
     return R.ok(msg="退出成功")
 
 
@@ -80,5 +98,7 @@ async def get_user_info(session: CurrentUserDep) -> R[UserInfoResponse]:
 )
 # password 按子串命中全局敏感字段名单，操作日志里记的是掩码，不用再列进 exclude_params
 @oper_log("用户注册", business_type=BusinessType.INSERT)
-async def register(body: RegisterRequest, service: AuthServiceDep) -> R[RegisterResponse]:
-    return R.ok(await service.register(body), msg="注册成功")
+async def register(
+    body: RegisterRequest, caller: CallerDep, service: RegistrationServiceDep
+) -> R[RegisterResponse]:
+    return R.ok(await service.register(body, caller=caller), msg="注册成功")

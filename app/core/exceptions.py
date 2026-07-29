@@ -102,6 +102,21 @@ def resolve_error_mapping(exc: Exception) -> ErrorMapping | None:
     return None
 
 
+# 异常想自己写一句对外文案时挂在这个属性上。
+PUBLIC_MESSAGE_ATTR = "public_message"
+
+
+def public_message_for(exc: Exception, mapping: ErrorMapping) -> str:
+    """这个异常对外说哪句话。默认是映射表里那句固定的。
+
+    留这个口子是因为有些话必须带一个数字才有用："还可以再试 3 次"、"请 10 分钟后再试"，
+    静态表里写不出来。写进 `public_message` 的必须是我们自己拼的句子，**不能是 str(exc)**：
+    原始异常带着内网地址、SQL 和账号名，这也正是这张表默认只给固定文案的原因。
+    """
+    override = getattr(exc, PUBLIC_MESSAGE_ATTR, None)
+    return override if isinstance(override, str) and override else mapping.message
+
+
 def status_code_for(exc: Exception) -> int:
     """异常最终对应的 HTTP 状态码，未登记的按 500 算。"""
     mapping = resolve_error_mapping(exc)

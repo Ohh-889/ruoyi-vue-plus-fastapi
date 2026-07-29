@@ -1,0 +1,76 @@
+"""自助注册的用例编排。
+
+和 service.py 分开，因为两边改动的理由不一样：注册关心开关、验证码和租户配额，登录关心
+凭据和令牌，两者唯一的交集只是都往登录日志里记一笔。合在一起时 `AuthService` 要同时握着
+验证码服务和令牌仓储，而其中任何一个都只有一半的方法用得上。
+"""
+
+from __future__ import annotations
+
+from app.modules.auth.exceptions import RegistrationDisabled
+from app.modules.auth.journal import (
+    REGISTER_MESSAGE,
+    UNKNOWN_CALLER,
+    Caller,
+    LoginJournal,
+)
+from app.modules.auth.schemas import RegisterRequest, RegisterResponse
+from app.modules.captcha.service import CaptchaService
+from app.modules.logininfor.constants import LoginStatus
+from app.modules.tenant.service import TenantService
+from app.modules.user.service import UserService
+
+
+class RegistrationService:
+    def __init__(
+        self,
+        users: UserService,
+        tenants: TenantService,
+        captcha: CaptchaService,
+        journal: LoginJournal,
+        *,
+        register_enabled: bool,
+    ) -> None:
+        self._users = users
+        self._tenants = tenants
+        self._captcha = captcha
+        self._journal = journal
+        self._register_enabled = register_enabled
+
+    async def register(
+        self, request: RegisterRequest, *, caller: Caller = UNKNOWN_CALLER
+    ) -> RegisterResponse:
+        """自助注册。
+
+        校验顺序是有意的：先看开关，再验验证码，最后才查库。反过来的话，一个关着注册的
+        部署仍然会为每个匿名请求跑几条 SQL。
+
+        验证码验过就作废了，后面任何一步失败，用户都得换一张新图重来。这是"一张验证码只能
+        用一次"的直接后果，不是缺陷。
+        """
+        if not self._register_enabled:
+            raise RegistrationDisabled()
+
+        if self._captcha.enabled:
+            # 开着验证码却没传，落到 verify 里就是查不到答案，报"验证码已失效"
+            await self._captcha.verify(request.uuid or "", request.code or "")
+
+        used = await self._users.count_in_tenant(request.tenant_id)
+        await self._tenants.ensure_can_accept_new_user(request.tenant_id, used)
+
+        user_id = await self._users.create(
+            tenant_id=request.tenant_id,
+            username=request.username,
+            password=request.password,
+        )
+        # 只记成功的注册。失败的注册（账号名被占、验证码错）不进这张表：它记的是"谁在什么
+        # 时候从哪儿进了系统"，一次没建成账号的尝试没有"谁"可记。RuoYi 那边记了，代价是
+        # 表里混进一批 user_name 指向不存在账号的失败行。
+        await self._journal.record(
+            tenant_id=request.tenant_id,
+            username=request.username,
+            status=LoginStatus.SUCCESS,
+            message=REGISTER_MESSAGE,
+            caller=caller,
+        )
+        return RegisterResponse(user_id=user_id, username=request.username)

@@ -42,6 +42,12 @@ class AuthSession(BaseModel):
     tenant_id: str
     username: str
     nickname: str
+    # 这次登录是从哪个端来的。存下来登出才记得出 client_key / device_type，在线会话列表
+    # 也要它们；只存 client_id 的话每次都得回头查一遍 sys_client。
+    # 三个都可选：老会话是在加这几个字段之前签发的，反序列化时不能因此炸掉。
+    client_id: str | None = None
+    client_key: str | None = None
+    device_type: str | None = None
     issued_at: datetime
     # 逻辑过期时间。key 自己的 TTL 比它长得多，理由见 repository.save。
     expires_at: datetime
@@ -55,11 +61,14 @@ class AuthSession(BaseModel):
 class RefreshRecord(BaseModel):
     """刷新令牌指向的记录。
 
-    只留续签必须的三样。账号名、昵称不存这里：续签本来就要重新查一遍库确认账号还能用，
-    顺手就拿到了最新的。
+    账号名、昵称不存这里：续签本来就要重新查一遍库确认账号还能用，顺手就拿到了最新的。
+    客户端信息反过来必须存：续签换发的新会话要接着带上它，而续签请求里没有 clientId。
     """
 
     user_id: int
     tenant_id: str
+    client_id: str | None = None
+    client_key: str | None = None
+    device_type: str | None = None
     # 配套访问令牌的摘要。续签时要把旧的那张当场作废，否则换发之后旧令牌还能继续用。
     access_digest: str

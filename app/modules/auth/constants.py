@@ -5,8 +5,28 @@
 
 from __future__ import annotations
 
+from enum import StrEnum
+
+
+class GrantType(StrEnum):
+    """本服务实现了哪几种登录方式。
+
+    取值要和 `sys_client.grant_type` 里存的字符串对上：客户端那一列决定"这个端开通了什么"，
+    这个枚举决定"服务端做了什么"，两者都满足才登得进来。
+
+    加一种登录方式要改三处，缺一处就跑不起来：这里加一个成员、`schemas.py` 加一个请求体
+    变体、`dependencies.py` 的注册表加一行实现。tests/modules/auth/test_strategies.py
+    会盯着后两处配不配套。
+    """
+
+    PASSWORD = "password"
+    EMAIL = "email"
+
+
 # 令牌在 redis 里的命名空间，真实 key 还会带上客户端的全局前缀。
 KEY_NAMESPACE = "auth"
+# 登录失败计数的命名空间，和令牌分开：一个按摘要存、一个按身份存，混在一起扫不出来。
+LOCKOUT_KEY_NAMESPACE = "auth:login-fail"
 
 # 注册表单的账号名长度，和 RuoYi RegisterBody 一致。sys_user.username 列宽 64，比这里宽
 # 得多，软删除归档要往名字后面接 `#<id>`，得留出余量。
@@ -31,10 +51,10 @@ LOGIN_USERNAME_MAX_LENGTH = 64
 LOGIN_PASSWORD_MAX_LENGTH = 128
 # 64 是 sys_client.client_id 的列宽，比它长的客户端库里不可能存在。
 CLIENT_ID_MAX_LENGTH = 64
-# 授权类型是个短标识（password / sms / social），32 位只是防滥用，不是协议约定。
-GRANT_TYPE_MAX_LENGTH = 32
 
-# POST /auth/login 实现的是账号密码登录，只认这一种授权类型。客户端开通了 sms 也不行 ——
-# 短信登录是另一套流程（发码、验码），这个接口拿到的是密码，验的也只能是密码。
-# 别的登录方式接进来时，各自带上自己的类型，在这里加一个常量。
-PASSWORD_GRANT_TYPE = "password"
+# 50 是 sys_user.email 的列宽。这个模式只挡明显的手误（缺 @、带空格、没有域名后缀），
+# 真正判定地址存不存在的是那封信发不发得出去。要更严的话得引入 email-validator。
+EMAIL_MAX_LENGTH = 50
+EMAIL_PATTERN = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
+# 邮箱验证码的长度上限，只是防滥用，真实长度由 emailcode 模块决定。
+EMAIL_CODE_MAX_LENGTH = 16

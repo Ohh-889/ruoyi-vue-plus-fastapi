@@ -22,15 +22,20 @@ class RegistrationDisabled(AuthError):
         super().__init__("自助注册未开启")
 
 
-class UnsupportedGrantType(AuthError):
-    """请求要的登录方式这个接口没有实现。
+class AccountLocked(AuthError):
+    """这个身份连续输错太多次，锁定期内不再受理。
 
-    和 `GrantTypeNotAllowed` 不是一回事：那个是客户端没开通，这个是整个服务端还没这条路。
+    锁的是"租户 + 这次填的身份"，不是数据库里的账号状态：计数只在 redis 里，到期自动解锁，
+    管理员不用去解锁。被停用的账号走的是 `UserDisabled`，两回事。
     """
 
-    def __init__(self, grant_type: str) -> None:
-        super().__init__(f"未实现的授权类型：{grant_type}")
-        self.grant_type = grant_type
+    def __init__(self, identity: str, lock_minutes: int) -> None:
+        super().__init__(f"{identity} 连续输错过多，已锁定 {lock_minutes} 分钟")
+        self.identity = identity
+        self.lock_minutes = lock_minutes
+        # 一定要告诉用户等多久。只说"请稍后再试"的话，他不知道是等一分钟还是等到明天，
+        # 只能反复重试 —— 而每次重试都在续这个锁的命。identity 不进文案，那是他自己填的。
+        self.public_message = f"登录失败次数过多，请 {lock_minutes} 分钟后再试"
 
 
 class NotAuthenticated(AuthError):
@@ -53,8 +58,9 @@ AUTH_ERROR_MAPPINGS: dict[type[Exception], ErrorMapping] = {
     # 403 而不是 404：接口是在的，是这个部署不允许这么用。回 404 会让前端和运维先去怀疑
     # 路由配错了。
     RegistrationDisabled: ErrorMapping(HTTPStatus.FORBIDDEN, "当前系统没有开启注册功能"),
-    # 400：字段格式没问题，是这个值服务端接不了。文案里不列支持哪些类型，那属于接口文档。
-    UnsupportedGrantType: ErrorMapping(HTTPStatus.BAD_REQUEST, "不支持的授权类型"),
+    # 429 而不是 401：凭据对不对已经不重要了，是这个身份最近错得太多，等一会儿再来就行。
+    # 真正发出去的文案带着还要等几分钟，见 AccountLocked.public_message，这句只是兜底。
+    AccountLocked: ErrorMapping(HTTPStatus.TOO_MANY_REQUESTS, "登录失败次数过多，请稍后再试"),
     # 8888：前端直接跳登录页，不打扰用户。
     NotAuthenticated: ErrorMapping(
         HTTPStatus.UNAUTHORIZED, "登录状态已失效，请重新登录", code=Code.LOGOUT

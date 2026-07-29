@@ -14,36 +14,51 @@ from app.modules.auth.exceptions import (
     AccessTokenExpired,
     InvalidRefreshToken,
     NotAuthenticated,
-    UnsupportedGrantType,
 )
+from app.modules.auth.journal import Caller
 from app.modules.auth.repository import TokenRepository
-from app.modules.auth.schemas import LoginRequest
+from app.modules.auth.schemas import EmailCodeRequest, EmailLoginRequest, PasswordLoginRequest
 from app.modules.auth.service import AuthService
+from app.modules.auth.strategies import EmailLogin
 from app.modules.captcha.exceptions import CaptchaMismatch
 from app.modules.client.exceptions import ClientDisabled, ClientNotFound, GrantTypeNotAllowed
+from app.modules.emailcode.exceptions import EmailCodeExpired, EmailCodeMismatch
 from app.modules.tenant.exceptions import TenantDisabled
-from app.modules.user.exceptions import BadCredentials, UserDisabled
+from app.modules.user.exceptions import BadCredentials, EmailNotRegistered, UserDisabled
 from tests.infra.redis.conftest import FakePrefixedRedis
 
 from .conftest import (
     ALICE,
+    ALICE_EMAIL,
     PC_CLIENT_ID,
     FakeCaptchaService,
     FakeClientService,
+    FakeEmailCodeService,
     FakeTenantService,
     FakeUserService,
+    make_email_login,
     make_service,
 )
 
 
-def a_login(**overrides: str) -> LoginRequest:
+def a_login(**overrides: str) -> PasswordLoginRequest:
     body: dict[str, str] = {
         "username": "alice",
         "password": "s3cret",
         "client_id": PC_CLIENT_ID,
         "grant_type": "password",
     }
-    return LoginRequest(**(body | overrides))
+    return PasswordLoginRequest(**(body | overrides))
+
+
+def an_email_login(**overrides: str) -> EmailLoginRequest:
+    body: dict[str, str] = {
+        "email": ALICE_EMAIL,
+        "email_code": "123456",
+        "client_id": PC_CLIENT_ID,
+        "grant_type": "email",
+    }
+    return EmailLoginRequest(**(body | overrides))
 
 
 # --- 登录 -------------------------------------------------------------------
@@ -110,7 +125,7 @@ async def test_the_requested_tenant_is_used_everywhere(
 
 
 async def test_the_client_ip_is_recorded(service: AuthService, users: FakeUserService) -> None:
-    await service.login(a_login(), client_ip="10.0.0.9")
+    await service.login(a_login(), caller=Caller(ip="10.0.0.9"))
 
     assert users.logins == [(ALICE.id, "10.0.0.9")]
 
@@ -208,50 +223,150 @@ async def test_the_client_is_checked_before_the_tenant(
     assert tenants.checked == []
 
 
-async def test_a_grant_type_this_endpoint_does_not_implement_is_refused(
+# --- 邮箱验证码登录 -----------------------------------------------------------
+
+
+async def test_logging_in_by_email_issues_the_same_pair(service: AuthService) -> None:
+    """两种方式发出来的东西必须完全一样，前端拿到的是同一个 LoginToken。"""
+    token = await service.login(an_email_login())
+
+    assert token.token
+    assert token.refresh_token
+    assert (await service.resolve(token.token)).user_id == ALICE.id
+
+
+async def test_the_email_code_is_verified(
+    service: AuthService, codes: FakeEmailCodeService
+) -> None:
+    await service.login(an_email_login(email_code="424242"))
+
+    assert codes.verified == [(ALICE_EMAIL, "424242")]
+
+
+async def test_the_account_is_looked_up_by_email(
+    service: AuthService, users: FakeUserService
+) -> None:
+    await service.login(an_email_login(tenant_id="000001"))
+
+    assert users.by_email == [("000001", ALICE_EMAIL)]
+    assert users.authenticated == []
+
+
+async def test_a_wrong_email_code_never_reaches_the_account_lookup(
     users: FakeUserService, tenants: FakeTenantService, tokens: TokenRepository
 ) -> None:
-    """客户端开通了 sms 也不行：这个接口拿到的是密码，验的只能是密码。"""
+    """先验码再查账号：反过来的话，随便填个码就能试出这个邮箱注册没注册。"""
+    codes = FakeEmailCodeService(verify_error=EmailCodeMismatch(ALICE_EMAIL))
+    service = make_service(users, tenants, FakeCaptchaService(enabled=False), tokens, codes=codes)
+
+    with pytest.raises(EmailCodeMismatch):
+        await service.login(an_email_login())
+
+    assert users.by_email == []
+
+
+async def test_an_expired_email_code_issues_nothing(
+    users: FakeUserService, tenants: FakeTenantService, tokens: TokenRepository
+) -> None:
+    codes = FakeEmailCodeService(verify_error=EmailCodeExpired(ALICE_EMAIL))
+    service = make_service(users, tenants, FakeCaptchaService(enabled=False), tokens, codes=codes)
+
+    with pytest.raises(EmailCodeExpired):
+        await service.login(an_email_login())
+
+    assert users.logins == []
+
+
+async def test_an_email_with_no_account_is_refused(
+    tenants: FakeTenantService, tokens: TokenRepository
+) -> None:
+    users = FakeUserService(by_email_error=EmailNotRegistered(ALICE_EMAIL))
+    service = make_service(users, tenants, FakeCaptchaService(enabled=False), tokens)
+
+    with pytest.raises(EmailNotRegistered):
+        await service.login(an_email_login())
+
+    assert users.logins == []
+
+
+async def test_email_login_does_not_touch_the_image_captcha(
+    users: FakeUserService, tenants: FakeTenantService, tokens: TokenRepository
+) -> None:
+    """图形验证码是密码登录那条路上的东西，邮件本身就是一次所有权验证。"""
+    captcha = FakeCaptchaService(enabled=True)
+    service = make_service(users, tenants, captcha, tokens)
+
+    await service.login(an_email_login())
+
+    assert captcha.calls == []
+
+
+async def test_email_login_still_checks_the_client_and_the_tenant(
+    users: FakeUserService, tokens: TokenRepository
+) -> None:
+    """这两道在所有登录方式之前，不归任何一种方式自己管。"""
+    tenants = FakeTenantService(error=TenantDisabled("000000"))
     clients = FakeClientService()
     service = make_service(
         users, tenants, FakeCaptchaService(enabled=False), tokens, clients=clients
     )
 
-    with pytest.raises(UnsupportedGrantType):
-        await service.login(a_login(grant_type="sms"))
+    with pytest.raises(TenantDisabled):
+        await service.login(an_email_login())
 
-    assert clients.calls == []
-    assert users.authenticated == []
+    assert clients.calls == [(PC_CLIENT_ID, "email")]
+    assert users.by_email == []
 
 
-async def test_an_unsupported_grant_type_does_not_burn_the_captcha(
-    users: FakeUserService, tenants: FakeTenantService, tokens: TokenRepository
+# --- 发邮箱验证码 -------------------------------------------------------------
+
+
+async def test_sending_a_code_goes_to_the_requested_address(
+    email_login: EmailLogin, codes: FakeEmailCodeService
 ) -> None:
-    """验证码验过就作废了。为一个必然失败的请求消耗掉它，用户还得换张新图重来。"""
-    captcha = FakeCaptchaService(enabled=True)
-    service = make_service(users, tenants, captcha, tokens)
+    await email_login.send_code(EmailCodeRequest(email=ALICE_EMAIL))
 
-    with pytest.raises(UnsupportedGrantType):
-        await service.login(a_login(grant_type="sms", code="AB12", uuid="u-1"))
+    assert codes.sent == [ALICE_EMAIL]
 
-    assert captcha.calls == []
+
+async def test_an_unregistered_address_gets_no_mail_and_no_error() -> None:
+    """不发，也不报错：报错等于开放一个不要凭据就能枚举用户邮箱的接口。
+
+    不发是为了保住自己的 SMTP —— 否则任何人都能拿这个接口往任意地址发信。
+    """
+    codes = FakeEmailCodeService()
+    email_login = make_email_login(FakeUserService(has_email=False), codes)
+
+    await email_login.send_code(EmailCodeRequest(email="stranger@example.com"))
+
+    assert codes.sent == []
+
+
+async def test_the_address_is_looked_up_in_the_requested_tenant(
+    email_login: EmailLogin, users: FakeUserService
+) -> None:
+    await email_login.send_code(EmailCodeRequest(email=ALICE_EMAIL, tenant_id="000001"))
+
+    assert users.existence_checks == [("000001", ALICE_EMAIL)]
 
 
 # --- 登录时的验证码 -----------------------------------------------------------
 
 
-async def test_the_captcha_is_checked_before_anything_is_queried(
+async def test_the_captcha_is_checked_before_the_account(
     users: FakeUserService, tenants: FakeTenantService, tokens: TokenRepository
 ) -> None:
+    """验证码在查账号之前：它便宜，又正是用来挡批量试密码的。
+
+    客户端和租户那两道现在排在它前面 —— 图形验证码归密码登录这一种方式管，那两道对所有
+    方式都一样。代价是一次填错验证码的请求多两次主键点查，真正的防撞库要靠限流。
+    """
     captcha = FakeCaptchaService(enabled=True, error=CaptchaMismatch("u-1"))
-    clients = FakeClientService()
-    service = make_service(users, tenants, captcha, tokens, clients=clients)
+    service = make_service(users, tenants, captcha, tokens)
 
     with pytest.raises(CaptchaMismatch):
         await service.login(a_login(code="nope", uuid="u-1"))
 
-    assert clients.calls == []
-    assert tenants.checked == []
     assert users.authenticated == []
 
 

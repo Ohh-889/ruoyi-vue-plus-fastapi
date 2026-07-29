@@ -11,14 +11,8 @@ from app.modules.tenant.repository import TenantRepository
 from app.modules.tenant.service import TenantService
 
 
-def get_tenant_repository(session: SessionDep) -> TenantRepository:
-    return TenantRepository(session)
-
-
-def get_tenant_service(
-    repository: Annotated[TenantRepository, Depends(get_tenant_repository)],
-) -> TenantService:
-    return TenantService(repository)
+def get_tenant_service(session: SessionDep) -> TenantService:
+    return TenantService(TenantRepository(session))
 
 
 TenantServiceDep = Annotated[TenantService, Depends(get_tenant_service)]

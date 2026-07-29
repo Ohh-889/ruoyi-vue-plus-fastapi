@@ -10,13 +10,17 @@
 
 from __future__ import annotations
 
+from typing import Annotated, Literal
+
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.core.security import MAX_PASSWORD_BYTES
 from app.infra.db.tenant import DEFAULT_TENANT_ID
 from app.modules.auth.constants import (
     CLIENT_ID_MAX_LENGTH,
-    GRANT_TYPE_MAX_LENGTH,
+    EMAIL_CODE_MAX_LENGTH,
+    EMAIL_MAX_LENGTH,
+    EMAIL_PATTERN,
     LOGIN_PASSWORD_MAX_LENGTH,
     LOGIN_USERNAME_MAX_LENGTH,
     PASSWORD_MAX_LENGTH,
@@ -24,43 +28,109 @@ from app.modules.auth.constants import (
     USERNAME_MAX_LENGTH,
     USERNAME_MIN_LENGTH,
     USERNAME_PATTERN,
+    GrantType,
 )
 from app.modules.auth.session import AuthSession
 
 
-class LoginRequest(BaseModel):
-    """POST /auth/login 的请求体。"""
+class LoginRequestBase(BaseModel):
+    """所有登录方式都要带的字段：从哪个端来、进哪个租户。
+
+    凭据部分各方式自己声明，见下面的变体。
+    """
 
     # 蛇形字段名也收，服务端自己拼请求体时不用记别名
     model_config = ConfigDict(populate_by_name=True)
 
-    username: str = Field(
-        alias="userName",
-        max_length=LOGIN_USERNAME_MAX_LENGTH,
-        description="账号",
-    )
-    password: str = Field(max_length=LOGIN_PASSWORD_MAX_LENGTH, description="密码明文")
     # 必填，和 RuoYi LoginBody 一致。给默认值的话，新接进来的端不传就会被当成 PC 端，
-    # 而"这次登录是从哪个端来的"正是这两个字段唯一的用处。
+    # 而"这次登录是从哪个端来的"正是这个字段唯一的用处。
     client_id: str = Field(
         alias="clientId",
         min_length=1,
         max_length=CLIENT_ID_MAX_LENGTH,
         description="客户端 id，对应 sys_client.client_id",
     )
-    grant_type: str = Field(
-        alias="grantType",
-        min_length=1,
-        max_length=GRANT_TYPE_MAX_LENGTH,
-        description="授权类型，本接口只认 password",
-    )
-    code: str | None = Field(None, description="图形验证码的答案，验证码关闭时不用传")
-    uuid: str | None = Field(None, description="GET /auth/code 返回的 uuid，验证码关闭时不用传")
     tenant_id: str = Field(
         DEFAULT_TENANT_ID,
         alias="tenantId",
         max_length=20,
         description="租户编号，不传落在默认租户 000000 下",
+    )
+
+    @property
+    def identity(self) -> str:
+        """这次登录说自己是谁，登录失败时记进登录日志。
+
+        各方式填的东西不一样（账号名 / 邮箱 / 手机号），失败时又没有账号可查，所以由请求体
+        自己回答。不是对外契约的一部分，只是个派生读法。
+        """
+        raise NotImplementedError
+
+
+class PasswordLoginRequest(LoginRequestBase):
+    """账号密码登录。"""
+
+    grant_type: Literal[GrantType.PASSWORD] = Field(alias="grantType", description="授权类型")
+    username: str = Field(
+        alias="userName",
+        max_length=LOGIN_USERNAME_MAX_LENGTH,
+        description="账号",
+    )
+    password: str = Field(max_length=LOGIN_PASSWORD_MAX_LENGTH, description="密码明文")
+    code: str | None = Field(None, description="图形验证码的答案，验证码关闭时不用传")
+    uuid: str | None = Field(None, description="GET /auth/code 返回的 uuid，验证码关闭时不用传")
+
+    @property
+    def identity(self) -> str:
+        return self.username
+
+
+class EmailLoginRequest(LoginRequestBase):
+    """邮箱验证码登录。没有图形验证码——邮件本身就是一次所有权验证。"""
+
+    grant_type: Literal[GrantType.EMAIL] = Field(alias="grantType", description="授权类型")
+    email: str = Field(
+        pattern=EMAIL_PATTERN,
+        max_length=EMAIL_MAX_LENGTH,
+        description="账号绑定的邮箱",
+    )
+    email_code: str = Field(
+        alias="emailCode",
+        min_length=1,
+        max_length=EMAIL_CODE_MAX_LENGTH,
+        description="POST /auth/email/code 发到邮箱里的验证码",
+    )
+
+    @property
+    def identity(self) -> str:
+        return self.email
+
+
+# 按 grantType 分派到对应的请求体。支持哪几种由这个联合的成员决定，没有第二处写着一份清单：
+# 传别的值 pydantic 直接回 422，还会把认得的 tag 列在报错里。这是 RuoYi
+# `SpringUtils.containsBean(grantType + "AuthStrategy")` 那句话的等价物，只不过发生在进
+# 用例之前，而且 OpenAPI 里能看到每种方式各要哪些字段。
+LoginRequest = Annotated[
+    PasswordLoginRequest | EmailLoginRequest,
+    Field(discriminator="grant_type"),
+]
+
+
+class EmailCodeRequest(BaseModel):
+    """POST /auth/email/code 的请求体。"""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    email: str = Field(
+        pattern=EMAIL_PATTERN,
+        max_length=EMAIL_MAX_LENGTH,
+        description="收验证码的邮箱，必须是某个账号绑定的地址",
+    )
+    tenant_id: str = Field(
+        DEFAULT_TENANT_ID,
+        alias="tenantId",
+        max_length=20,
+        description="租户编号，不传按默认租户 000000 找账号",
     )
 
 

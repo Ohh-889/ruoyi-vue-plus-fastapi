@@ -1,6 +1,6 @@
 """接口层测试，只验 HTTP 契约：入参校验、状态码、信封。
 
-编排规则在 test_service.py 覆盖过了，这里不重复测。
+编排规则在 test_login.py / test_registration.py 覆盖过了，这里不重复测。
 """
 
 from __future__ import annotations
@@ -13,19 +13,28 @@ from fastapi.testclient import TestClient
 
 from app.core.codes import Code
 from app.main import app
-from app.modules.auth.dependencies import get_auth_service
+from app.modules.auth.dependencies import (
+    get_auth_service,
+    get_email_login,
+    get_registration_service,
+)
 from app.modules.auth.repository import TokenRepository
 from app.modules.client.exceptions import ClientDisabled, ClientNotFound
+from app.modules.emailcode.exceptions import EmailCodeTooFrequent
 from app.modules.user.exceptions import BadCredentials
 from tests.encrypted_client import post_encrypted
 
 from .conftest import (
     ALICE,
+    ALICE_EMAIL,
     PC_CLIENT_ID,
     FakeCaptchaService,
     FakeClientService,
+    FakeEmailCodeService,
     FakeTenantService,
     FakeUserService,
+    make_email_login,
+    make_registration_service,
     make_service,
 )
 
@@ -53,17 +62,14 @@ def test_the_password_never_comes_back(auth_client: TestClient, v1_prefix: str) 
     assert "s3cret" not in response.text
 
 
-def test_a_closed_registration_is_a_403(
-    client: TestClient, v1_prefix: str, tokens: TokenRepository
-) -> None:
-    closed = make_service(
+def test_a_closed_registration_is_a_403(client: TestClient, v1_prefix: str) -> None:
+    closed = make_registration_service(
         FakeUserService(),
         FakeTenantService(),
         FakeCaptchaService(enabled=False),
-        tokens,
         register_enabled=False,
     )
-    app.dependency_overrides[get_auth_service] = lambda: closed
+    app.dependency_overrides[get_registration_service] = lambda: closed
 
     response = post_register(client, v1_prefix)
 
@@ -161,12 +167,122 @@ def test_the_client_fields_are_required(
     assert users.authenticated == []
 
 
-def test_an_unsupported_grant_type_is_a_400(auth_client: TestClient, v1_prefix: str) -> None:
-    """这个接口只实现了账号密码登录，客户端开通了 sms 也走不了这条路。"""
+def test_a_grant_type_nobody_implements_is_rejected(
+    auth_client: TestClient, v1_prefix: str, users: FakeUserService
+) -> None:
+    """短信登录还没做，`grantType: sms` 没有对应的请求体变体。
+
+    422 而不是 400：支持哪几种是请求体那个联合的成员决定的，用例里没有这个判断。
+    """
     response = login(auth_client, v1_prefix, grantType="sms")
 
-    assert response.status_code == 400
-    assert response.json()["msg"] == "不支持的授权类型"
+    assert response.status_code == 422
+    assert users.authenticated == []
+
+
+# --- 邮箱验证码登录 -----------------------------------------------------------
+
+EMAIL_CREDENTIALS = {
+    "email": ALICE_EMAIL,
+    "emailCode": "123456",
+    "clientId": PC_CLIENT_ID,
+    "grantType": "email",
+}
+
+
+def login_by_email(client: TestClient, v1_prefix: str, **body: Any) -> Any:
+    return post_encrypted(client, f"{v1_prefix}/auth/login", {**EMAIL_CREDENTIALS, **body})
+
+
+def test_email_login_returns_the_same_token_shape(auth_client: TestClient, v1_prefix: str) -> None:
+    """两种登录方式的响应体必须一模一样，前端只认一个 LoginToken。"""
+    response = login_by_email(auth_client, v1_prefix)
+
+    assert response.status_code == 200
+    assert sorted(response.json()["data"]) == [
+        "expiresIn",
+        "refreshExpiresIn",
+        "refreshToken",
+        "token",
+    ]
+
+
+@pytest.mark.parametrize("email", ["not-an-email", "a@b", "带空格 @example.com", ""])
+def test_a_malformed_address_never_reaches_the_use_case(
+    auth_client: TestClient, v1_prefix: str, users: FakeUserService, email: str
+) -> None:
+    response = login_by_email(auth_client, v1_prefix, email=email)
+
+    assert response.status_code == 422
+    assert users.by_email == []
+
+
+def test_a_password_body_cannot_borrow_the_email_tag(
+    auth_client: TestClient, v1_prefix: str
+) -> None:
+    """挂着 email 的 tag 却送账号密码，不该被当成一次密码登录。
+
+    每种方式的必填字段是分开声明的，改错 tag 会当场 422，而不是走进另一条路。
+    """
+    body = {**CREDENTIALS, "grantType": "email"}
+
+    response = post_encrypted(auth_client, f"{v1_prefix}/auth/login", body)
+
+    assert response.status_code == 422
+
+
+# --- 发邮箱验证码 -------------------------------------------------------------
+
+
+def send_code(client: TestClient, v1_prefix: str, **body: Any) -> Any:
+    return client.post(f"{v1_prefix}/auth/email/code", json={"email": ALICE_EMAIL, **body})
+
+
+def test_sending_a_code_returns_an_empty_envelope(
+    auth_client: TestClient, v1_prefix: str, codes: FakeEmailCodeService
+) -> None:
+    response = send_code(auth_client, v1_prefix)
+
+    assert response.status_code == 200
+    assert response.json()["code"] == "0000"
+    assert codes.sent == [ALICE_EMAIL]
+
+
+def test_an_unregistered_address_looks_exactly_the_same(client: TestClient, v1_prefix: str) -> None:
+    """响应必须和注册过的地址完全一致，否则这就是个不要凭据的邮箱枚举接口。"""
+    codes = FakeEmailCodeService()
+    app.dependency_overrides[get_email_login] = lambda: make_email_login(
+        FakeUserService(has_email=False), codes
+    )
+
+    response = send_code(client, v1_prefix)
+
+    app.dependency_overrides.clear()
+    assert response.status_code == 200
+    assert response.json()["code"] == "0000"
+    assert codes.sent == []
+
+
+def test_sending_too_often_is_a_429(client: TestClient, v1_prefix: str) -> None:
+    """429 而不是 400：请求本身没毛病，等一会儿同样的请求就能成功。"""
+    codes = FakeEmailCodeService(send_error=EmailCodeTooFrequent(ALICE_EMAIL, 60))
+    app.dependency_overrides[get_email_login] = lambda: make_email_login(FakeUserService(), codes)
+
+    response = send_code(client, v1_prefix)
+
+    app.dependency_overrides.clear()
+    assert response.status_code == 429
+    assert response.json()["code"] == "429"
+
+
+@pytest.mark.parametrize("email", ["not-an-email", "a@b"])
+def test_a_malformed_address_is_not_worth_a_lookup(
+    auth_client: TestClient, v1_prefix: str, users: FakeUserService, email: str
+) -> None:
+    response = send_code(auth_client, v1_prefix, email=email)
+
+    assert response.status_code == 422
+    assert users.existence_checks == []
 
 
 def test_an_unknown_client_says_nothing_about_which_clients_exist(

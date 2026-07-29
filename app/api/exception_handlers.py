@@ -28,7 +28,12 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
 
-from app.core.exceptions import ERROR_MAPPINGS, ErrorMapping, resolve_error_mapping
+from app.core.exceptions import (
+    ERROR_MAPPINGS,
+    ErrorMapping,
+    public_message_for,
+    resolve_error_mapping,
+)
 from app.core.response import R
 
 logger = logging.getLogger(__name__)
@@ -48,7 +53,7 @@ async def handle_mapped_error(request: Request, exc: Exception) -> JSONResponse:
     return _envelope(
         mapping.status_code,
         mapping.business_code,
-        mapping.message,
+        public_message_for(exc, mapping),
         headers=_headers(mapping),
     )
 

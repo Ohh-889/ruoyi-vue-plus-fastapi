@@ -6,6 +6,7 @@ test_router.py 和 test_service.py 都把依赖换成了替身，验不到装配
 
 from __future__ import annotations
 
+import re
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 
@@ -18,19 +19,21 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
-from app.api.deps import get_redis
+from app.api.deps import get_mailer_dep, get_redis
 from app.config import get_settings
 from app.core.security import hash_password, verify_password
 from app.infra.db import Base, session_scope
 from app.infra.db.tenant import DEFAULT_TENANT_ID
+from app.infra.mail import MailConfig, Mailer
 from app.main import app
 from app.modules.client.models import Client
 from app.modules.tenant.models import Tenant
 from app.modules.user.models import User
 from tests.encrypted_client import post_encrypted
+from tests.infra.mail.conftest import RecordingTransport
 from tests.infra.redis.conftest import PREFIX, FakePrefixedRedis
 
-from .conftest import PC_CLIENT_ID
+from .conftest import ALICE_EMAIL, PC_CLIENT_ID
 
 
 @pytest.fixture
@@ -56,14 +59,24 @@ def redis_server() -> FakeServer:
 
 
 @pytest.fixture
+def transport() -> RecordingTransport:
+    return RecordingTransport()
+
+
+@pytest.fixture
 def wired_client(
     client: TestClient,
     db_path: Path,
     redis_server: FakeServer,
+    transport: RecordingTransport,
     monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[TestClient]:
     monkeypatch.setenv("REGISTER_ENABLED", "true")
     get_settings.cache_clear()
+
+    # 邮件走真正的 Mailer（拼信、异常翻译都在里面），只把 SMTP 那一段换掉
+    mail_config = MailConfig(host="smtp.example.com", port=465, from_addr="no-reply@example.com")
+    app.dependency_overrides[get_mailer_dep] = lambda: Mailer(mail_config, transport=transport)
 
     # NullPool：连接不进池，就不会有连接活到事件循环结束之后
     engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}", poolclass=NullPool)
@@ -191,13 +204,14 @@ def a_client(**overrides: object) -> Client:
     return Client(**(fields | overrides))
 
 
-def an_account() -> User:
-    return User(
-        tenant_id=DEFAULT_TENANT_ID,
-        username="alice",
-        nickname="爱丽丝",
-        password=hash_password("s3cret"),
-    )
+def an_account(**overrides: object) -> User:
+    fields: dict[str, object] = {
+        "tenant_id": DEFAULT_TENANT_ID,
+        "username": "alice",
+        "nickname": "爱丽丝",
+        "password": hash_password("s3cret"),
+    }
+    return User(**(fields | overrides))
 
 
 async def post_login(
@@ -245,3 +259,100 @@ async def test_a_client_that_did_not_open_password_login_gets_no_token(
     response = await post_login(wired_client, v1_prefix, redis_server)
 
     assert response.status_code == 400
+
+
+# --- 邮箱验证码登录 -----------------------------------------------------------
+
+
+def an_email_client() -> Client:
+    """种子数据里的 PC 端只开了 password,social。邮箱登录要在那一列上加 email。"""
+    return a_client(grant_type="password,email")
+
+
+def mailed_code(transport: RecordingTransport) -> str:
+    body = transport.last_message.get_body(preferencelist=("plain",))
+    assert body is not None
+    found = re.search(r"\d{6}", str(body.get_content()))
+
+    assert found is not None, "信里没有验证码"
+    return found.group()
+
+
+def request_email_code(client: TestClient, v1_prefix: str, **body: object) -> Response:
+    return client.post(f"{v1_prefix}/auth/email/code", json={"email": ALICE_EMAIL, **body})
+
+
+def post_email_login(client: TestClient, v1_prefix: str, code: str) -> Response:
+    return post_encrypted(
+        client,
+        f"{v1_prefix}/auth/login",
+        {
+            "email": ALICE_EMAIL,
+            "emailCode": code,
+            "clientId": PC_CLIENT_ID,
+            "grantType": "email",
+        },
+    )
+
+
+def test_the_real_chain_mails_a_code_and_takes_it_back(
+    wired_client: TestClient, v1_prefix: str, db_path: Path, transport: RecordingTransport
+) -> None:
+    """发码和验码分属两个请求，中间只靠 redis 传递，装错线这里就断。"""
+    seed(db_path, an_email_client(), an_account(email=ALICE_EMAIL))
+
+    assert request_email_code(wired_client, v1_prefix).status_code == 200
+
+    response = post_email_login(wired_client, v1_prefix, mailed_code(transport))
+
+    assert response.status_code == 200, response.text
+    assert response.json()["data"]["token"]
+
+
+def test_an_unregistered_address_gets_no_mail(
+    wired_client: TestClient, v1_prefix: str, db_path: Path, transport: RecordingTransport
+) -> None:
+    seed(db_path, a_client(), an_account())
+
+    response = request_email_code(wired_client, v1_prefix)
+
+    assert response.status_code == 200
+    assert transport.sent == []
+
+
+def test_a_second_request_within_the_cooldown_is_refused(
+    wired_client: TestClient, v1_prefix: str, db_path: Path, transport: RecordingTransport
+) -> None:
+    seed(db_path, an_email_client(), an_account(email=ALICE_EMAIL))
+    request_email_code(wired_client, v1_prefix)
+
+    response = request_email_code(wired_client, v1_prefix)
+
+    assert response.status_code == 429
+    assert len(transport.sent) == 1
+
+
+def test_a_code_cannot_be_used_twice(
+    wired_client: TestClient, v1_prefix: str, db_path: Path, transport: RecordingTransport
+) -> None:
+    seed(db_path, an_email_client(), an_account(email=ALICE_EMAIL))
+    request_email_code(wired_client, v1_prefix)
+    code = mailed_code(transport)
+    post_email_login(wired_client, v1_prefix, code)
+
+    response = post_email_login(wired_client, v1_prefix, code)
+
+    assert response.status_code == 400
+
+
+def test_a_client_that_did_not_open_email_login_gets_no_code_accepted(
+    wired_client: TestClient, v1_prefix: str, db_path: Path, transport: RecordingTransport
+) -> None:
+    """种子数据里的 PC 端只开了 password,social：码发得出去，但换不到令牌。"""
+    seed(db_path, a_client(), an_account(email=ALICE_EMAIL))
+    request_email_code(wired_client, v1_prefix)
+
+    response = post_email_login(wired_client, v1_prefix, mailed_code(transport))
+
+    assert response.status_code == 400
+    assert response.json()["msg"] == "客户端认证类型异常"

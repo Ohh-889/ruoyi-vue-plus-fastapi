@@ -11,14 +11,8 @@ from app.modules.client.repository import ClientRepository
 from app.modules.client.service import ClientService
 
 
-def get_client_repository(session: SessionDep) -> ClientRepository:
-    return ClientRepository(session)
-
-
-def get_client_service(
-    repository: Annotated[ClientRepository, Depends(get_client_repository)],
-) -> ClientService:
-    return ClientService(repository)
+def get_client_service(session: SessionDep) -> ClientService:
+    return ClientService(ClientRepository(session))
 
 
 ClientServiceDep = Annotated[ClientService, Depends(get_client_service)]

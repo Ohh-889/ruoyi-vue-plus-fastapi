@@ -240,7 +240,7 @@ async def redis(server: FakeServer) -> AsyncIterator[FakePrefixedRedis]:
 
 @pytest.fixture
 def tokens(redis: FakePrefixedRedis) -> TokenRepository:
-    return TokenRepository(redis, refresh_ttl=timedelta(days=7))
+    return TokenRepository(redis, refresh_ttl=timedelta(days=7), access_ttl=timedelta(minutes=30))
 
 
 @pytest.fixture

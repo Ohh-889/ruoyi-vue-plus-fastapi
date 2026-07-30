@@ -114,5 +114,25 @@ async def test_deleting_something_that_is_already_gone_is_fine(
     tokens: TokenRepository,
 ) -> None:
     """续签和登出都会删已经没了的那一张，这条路必须走得通。"""
-    await tokens.delete_access(ACCESS_DIGEST)
+    await tokens.rotate_access(ACCESS_DIGEST)
     await tokens.delete_refresh(REFRESH_DIGEST)
+
+
+async def test_rotating_an_access_token_invalidates_it_but_leaves_a_tombstone(
+    tokens: TokenRepository,
+) -> None:
+    """墓碑是"被换掉"和"被登出"唯一的区别，两者在会话记录上都表现为查不到。"""
+    await save(tokens)
+
+    await tokens.rotate_access(ACCESS_DIGEST)
+
+    assert await tokens.load(ACCESS_DIGEST) is None
+    assert await tokens.was_rotated(ACCESS_DIGEST) is True
+
+
+async def test_a_token_that_was_never_rotated_leaves_no_tombstone(
+    tokens: TokenRepository,
+) -> None:
+    await save(tokens)
+
+    assert await tokens.was_rotated(ACCESS_DIGEST) is False

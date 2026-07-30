@@ -14,9 +14,12 @@ from app.modules.auth.session import AuthSession, RefreshRecord
 
 
 class TokenRepository:
-    def __init__(self, redis: PrefixedRedis, *, refresh_ttl: timedelta) -> None:
+    def __init__(
+        self, redis: PrefixedRedis, *, refresh_ttl: timedelta, access_ttl: timedelta
+    ) -> None:
         self._redis = redis
         self._refresh_ttl = refresh_ttl
+        self._access_ttl = access_ttl
 
     @property
     def refresh_ttl(self) -> timedelta:
@@ -66,8 +69,19 @@ class TokenRepository:
         raw = await self._redis.getdel(self._refresh_key(refresh_digest))
         return RefreshRecord.model_validate_json(raw) if raw is not None else None
 
-    async def delete_access(self, access_digest: str) -> None:
+    async def rotate_access(self, access_digest: str) -> None:
+        """作废访问令牌，并留个墓碑说明它是被续签换掉的，不是登出作废的。
+
+        不留墓碑的话两者都只是"查不到"，而它们对客户端意义相反：被换掉了，拿新令牌重连就行；
+        被登出了，必须重新登录。墓碑只需要活到这张令牌本来的寿命为止——过了那个点，它就算
+        还在也已经是过期令牌了。
+        """
         await self._redis.delete(self._access_key(access_digest))
+        await self._redis.set(self._rotated_key(access_digest), "1", ex=self._access_ttl)
+
+    async def was_rotated(self, access_digest: str) -> bool:
+        """这张访问令牌是不是被续签换掉的。只在 load 已经落空之后问，正常请求不会走到。"""
+        return bool(await self._redis.exists(self._rotated_key(access_digest)))
 
     async def delete_refresh(self, refresh_digest: str) -> None:
         await self._redis.delete(self._refresh_key(refresh_digest))
@@ -77,3 +91,6 @@ class TokenRepository:
 
     def _refresh_key(self, token_digest: str) -> str:
         return f"{KEY_NAMESPACE}:refresh:{token_digest}"
+
+    def _rotated_key(self, token_digest: str) -> str:
+        return f"{KEY_NAMESPACE}:rotated:{token_digest}"

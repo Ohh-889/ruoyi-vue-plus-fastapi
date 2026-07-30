@@ -55,8 +55,12 @@ CallerDep = Annotated[Caller, Depends(get_caller)]
 
 
 def get_token_repository(redis: RedisDep) -> TokenRepository:
-    refresh_ttl = timedelta(days=get_settings().auth_refresh_token_expire_days)
-    return TokenRepository(redis, refresh_ttl=refresh_ttl)
+    settings = get_settings()
+    return TokenRepository(
+        redis,
+        refresh_ttl=timedelta(days=settings.auth_refresh_token_expire_days),
+        access_ttl=timedelta(minutes=settings.auth_access_token_expire_minutes),
+    )
 
 
 def get_login_lockout(redis: RedisDep) -> LoginLockout:

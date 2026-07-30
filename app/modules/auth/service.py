@@ -19,6 +19,8 @@ from typing import Any
 from app.modules.auth.constants import GrantType
 from app.modules.auth.exceptions import (
     AccessTokenExpired,
+    AccessTokenRotated,
+    ClientIdMismatch,
     InvalidRefreshToken,
     NotAuthenticated,
 )
@@ -136,7 +138,7 @@ class AuthService:
         if record is None:
             raise InvalidRefreshToken("刷新令牌不存在或已经用过")
 
-        await self._tokens.delete_access(record.access_digest)
+        await self._tokens.rotate_access(record.access_digest)
         await self._tenants.ensure_usable(record.tenant_id)
         user = await self._users.get_active(record.user_id)
 
@@ -173,12 +175,31 @@ class AuthService:
 
         "不认识"和"过期了"分成两个异常，因为前端要按这两种走完全不同的路：一个跳登录页，
         一个自动续签后重放。会话记录之所以能撑到过期之后还查得到，见 repository.save。
+
+        查不到时会多问一次"是不是被续签换掉的"。只有失败路径付这次开销，正常请求一次读到底。
         """
-        session = await self._tokens.load(digest(token))
+        access_digest = digest(token)
+        session = await self._tokens.load(access_digest)
         if session is None:
+            if await self._tokens.was_rotated(access_digest):
+                raise AccessTokenRotated("访问令牌已经被续签换掉")
             raise NotAuthenticated("访问令牌不存在或已失效")
         if session.is_expired(datetime.now(UTC)):
             raise AccessTokenExpired("访问令牌已过期")
+        return session
+
+    async def resolve_for_connection(
+        self, token: str, *, client_id: str | None, require_client_id: bool
+    ) -> AuthSession:
+        """长连接握手用：验令牌，再确认连过来的是当初签发它的那个端。
+
+        比 resolve 多这一道，是因为长连接只在握手时核一次凭据，之后几个小时都不再核。
+        握手的 token 还常常走查询参数，会留在代理访问日志里；绑上 client_id，捡到令牌的人
+        还得再猜对一个值才连得上。
+        """
+        session = await self.resolve(token)
+        if require_client_id and (client_id is None or session.client_id != client_id):
+            raise ClientIdMismatch("clientId 与签发令牌的端不一致")
         return session
 
     async def _issue(

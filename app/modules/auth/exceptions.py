@@ -46,13 +46,26 @@ class AccessTokenExpired(AuthError):
     """访问令牌过了有效期。这次登录本身还在，拿刷新令牌能换一张新的。"""
 
 
+class AccessTokenRotated(NotAuthenticated):
+    """这张访问令牌被续签换掉了。人还登着，只是手里这张不是最新的那张。
+
+    继承 NotAuthenticated，HTTP 上两者一样：换它的那张刷新令牌已经用掉了，拿旧令牌来的
+    请求只能重新登录。分出一个类型是给长连接用的——连接断在"被换掉"上时前端该拿新令牌
+    重连，断在"被登出"上时该停下，两者在 redis 里都表现为"查不到"。
+    """
+
+
 class InvalidRefreshToken(AuthError):
     """刷新令牌不存在、已过期，或者已经用过一次。"""
 
 
+class ClientIdMismatch(AuthError):
+    """连接方报的 clientId 不是当初签发这张令牌的那个端。"""
+
+
 # 由 app/main.py 在启动时登记进全局映射表。
 #
-# 下面三个都是 401，靠业务码分岔，前端 skyroc-admin 的 .env 按码配着两条完全不同的路。
+# 带业务码的三个都是 401，靠业务码分岔，前端 skyroc-admin 的 .env 按码配着两条完全不同的路。
 # 一个裸 401 分不出"续签一下就能过"和"必须重新登录"。
 AUTH_ERROR_MAPPINGS: dict[type[Exception], ErrorMapping] = {
     # 403 而不是 404：接口是在的，是这个部署不允许这么用。回 404 会让前端和运维先去怀疑
@@ -74,4 +87,7 @@ AUTH_ERROR_MAPPINGS: dict[type[Exception], ErrorMapping] = {
     InvalidRefreshToken: ErrorMapping(
         HTTPStatus.UNAUTHORIZED, "登录状态已失效，请重新登录", code=Code.LOGOUT
     ),
+    # 目前只有 WebSocket 握手会抛它，走的是关闭帧不是 HTTP 响应。这条是防止哪天有 HTTP
+    # 入口复用同一个用例时掉进 500，所以不给业务码：真到了那天，前端弹 msg 就够了。
+    ClientIdMismatch: ErrorMapping(HTTPStatus.UNAUTHORIZED, "登录状态已失效，请重新登录"),
 }

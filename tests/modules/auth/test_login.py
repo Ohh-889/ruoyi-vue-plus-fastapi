@@ -12,6 +12,8 @@ import pytest
 
 from app.modules.auth.exceptions import (
     AccessTokenExpired,
+    AccessTokenRotated,
+    ClientIdMismatch,
     InvalidRefreshToken,
     NotAuthenticated,
 )
@@ -409,6 +411,78 @@ async def test_an_expired_token_is_told_apart_from_an_unknown_one(
 
     with pytest.raises(AccessTokenExpired):
         await service.resolve(token.token)
+
+
+async def test_a_rotated_token_is_told_apart_from_a_logged_out_one(service: AuthService) -> None:
+    """两者在 redis 里都是"查不到"，但对长连接意义相反：被换掉了重连，被登出了停下。"""
+    token = await service.login(a_login())
+
+    await service.refresh(token.refresh_token)
+
+    with pytest.raises(AccessTokenRotated):
+        await service.resolve(token.token)
+
+
+async def test_logging_out_does_not_look_like_a_rotation(service: AuthService) -> None:
+    token = await service.login(a_login())
+
+    await service.logout(token.token)
+
+    with pytest.raises(NotAuthenticated) as raised:
+        await service.resolve(token.token)
+    assert not isinstance(raised.value, AccessTokenRotated)
+
+
+# --- 长连接握手 ---------------------------------------------------------------
+
+
+async def test_a_connection_from_the_client_that_got_the_token_is_accepted(
+    service: AuthService,
+) -> None:
+    token = await service.login(a_login())
+
+    session = await service.resolve_for_connection(
+        token.token, client_id=PC_CLIENT_ID, require_client_id=True
+    )
+
+    assert session.user_id == ALICE.id
+
+
+async def test_a_connection_from_another_client_is_refused(service: AuthService) -> None:
+    token = await service.login(a_login())
+
+    with pytest.raises(ClientIdMismatch):
+        await service.resolve_for_connection(
+            token.token, client_id="another-client", require_client_id=True
+        )
+
+
+async def test_a_connection_without_a_client_id_is_refused_when_it_is_required(
+    service: AuthService,
+) -> None:
+    """漏传和传错一样拒绝，否则不传就能绕过整条规则。"""
+    token = await service.login(a_login())
+
+    with pytest.raises(ClientIdMismatch):
+        await service.resolve_for_connection(token.token, client_id=None, require_client_id=True)
+
+
+async def test_the_client_id_is_not_checked_when_it_is_not_required(service: AuthService) -> None:
+    token = await service.login(a_login())
+
+    session = await service.resolve_for_connection(
+        token.token, client_id="another-client", require_client_id=False
+    )
+
+    assert session.user_id == ALICE.id
+
+
+async def test_a_connection_with_an_unknown_token_is_refused_before_the_client_id(
+    service: AuthService,
+) -> None:
+    """令牌先验：拿一张假令牌配上对的 clientId，不该换来"端不对"这种更具体的回答。"""
+    with pytest.raises(NotAuthenticated):
+        await service.resolve_for_connection("nope", client_id=PC_CLIENT_ID, require_client_id=True)
 
 
 # --- 登出 -------------------------------------------------------------------

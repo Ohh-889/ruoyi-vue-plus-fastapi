@@ -53,14 +53,21 @@ app/
 │   │   ├── config.py          # SMTP 配置、按次账号、发件身份回落
 │   │   ├── message.py         # 按 RFC 5322 拼 EmailMessage
 │   │   └── exceptions.py      # 三类邮件异常和它们的 HTTP 映射
-│   └── redis/                 # redis 设施：客户端 + 建在它上面的能力
-│       ├── client.py          # key 自动加前缀的 redis 客户端
-│       ├── keyspec.py         # 每个命令的 key 长在第几个参数上
-│       ├── codec.py           # 哪些类型可以进 JSON 缓存
-│       └── sequence.py        # 业务单号发号器
+│   ├── redis/                 # redis 设施：客户端 + 建在它上面的能力
+│   │   ├── client.py          # key 自动加前缀的 redis 客户端
+│   │   ├── keyspec.py         # 每个命令的 key 长在第几个参数上
+│   │   ├── codec.py           # 哪些类型可以进 JSON 缓存
+│   │   └── sequence.py        # 业务单号发号器
+│   └── websocket/             # 连接管理 + Redis 跨实例转发 + 业务推送入口
+│       ├── manager.py         # 一个用户允许多个本机连接
+│       ├── handler.py         # 消息循环、心跳、会话复核和传输异常处理
+│       ├── broker.py          # Redis Pub/Sub 订阅与投递
+│       ├── models.py          # 跨实例消息协议
+│       └── runtime.py         # lifespan 装配及 publish_message / publish_all
 └── api/
     ├── router.py              # 汇总各版本路由
-    ├── deps.py                # 共享依赖（RedisDep / MailerDep / SessionDep）
+    ├── websocket.py           # /resource/websocket 握手认证和消息处理
+    ├── deps.py                # 共享依赖（RedisDep / MailerDep / SessionDep / WebSocket 设施）
     ├── exception_handlers.py  # 按映射表构造统一信封的错误响应
     └── v1/
         ├── router.py          # 汇总 v1 各模块路由
@@ -461,6 +468,79 @@ await redis.delete_by_pattern("user:123:*")  # 返回删除数量
 
 pattern 自动带前缀，扫不到别的项目的 key。**pattern 要收窄到具体命名空间**，要清空整个前缀
 请直接换 redis db。
+
+## WebSocket
+
+默认关闭。设置 `WEBSOCKET_ENABLED=true` 后注册 `/resource/websocket`，功能对齐 RuoYi：
+
+- 握手校验登录 token 和 `clientid`，两者都是先看请求头再看查询参数（浏览器设不了请求头）；
+- 按用户定向发送、全部连接群发，一个用户允许多个设备或标签页同时连接；
+- 收到 `ping` 返回 `pong`，普通文本转发给该用户的全部在线连接；
+- 二进制消息对齐 Spring 默认空实现直接忽略，接收和发送异常统一记录；
+- 单次发送默认 10 秒超时，每连接使用有界出站队列和 64KB 累计缓冲；
+- Redis Pub/Sub 跨 worker、跨实例转发；channel 自动加 `REDIS_PREFIX`，避免项目间串消息；
+- 长连接期间定期复核 Redis 登录会话，过期、登出或续签换 token 后关闭旧连接；
+- 在 lifespan 中启动订阅，应用关闭时先停止订阅并关闭连接，再关闭 Redis。
+
+浏览器连接示例：
+
+```text
+ws://127.0.0.1:8000/resource/websocket?Authorization=<token>&clientid=<client-id>
+```
+
+握手被拒绝时，服务端**先完成握手再发关闭帧**，前端可以在 `onclose` 里按关闭码和 `reason`
+分流；如果在 `accept` 之前关闭，服务器会把握手降级成 HTTP 403，浏览器只能拿到 `1006`，
+认证失败和网络断线区分不出来。
+
+**`4001` 和 `1008` 的分工是这套码的核心**：`4001` 表示"手里这张令牌不能用了，但这次登录还
+活着"，前端拿新令牌重连即可；`1008` 表示"这次登录已经结束"，前端必须停止重连。混用一个码
+的话，前端要么在该重连时不连，要么在该跳登录页时死循环重连。（RFC 6455 把 4000-4999 留给
+应用自定义，1008 是通用的 policy violation。）
+
+| 关闭码 | `reason` | 出现时机 | 前端应对 |
+|---|---|---|---|
+| `4001` | `登录已过期` | 令牌到期，精确掐点 | 续签后重连 |
+| `4001` | `令牌已轮换` | 定期复核 | 用新令牌重连 |
+| `1008` | `Origin 不在允许列表` | 握手 | 配置问题，停止重连 |
+| `1008` | `WebSocket 认证失败` | 握手 | 令牌无效，跳登录页 |
+| `1008` | `clientId 与登录会话不匹配` | 握手 | 用当前会话的 clientid 重连一次 |
+| `1008` | `登录状态已失效` | 定期复核 | 已登出或被封，跳登录页 |
+| `1009` | `消息超过大小限制` | 收消息 | 客户端 bug，停止重连 |
+| `1011` | `WebSocket 服务异常` | 握手 / 连接期间 | 服务端故障，退避后重连 |
+| `1013` | `客户端接收速度过慢` | 推送 | 出站队列积压，退避后重连 |
+
+「令牌已轮换」靠续签时留下的墓碑识别：`refresh()` 作废旧访问令牌的同时写一条短期标记
+（`auth:rotated:<摘要>`），否则"被换掉"和"被登出"在 redis 里都只是"查不到"。墓碑只活到这张
+令牌本来的寿命为止。
+
+业务代码不直接拿连接对象：
+
+```python
+from app.infra.websocket import publish_all, publish_message
+
+await publish_message([1, 2], "任务处理完成")
+await publish_all("系统将在十分钟后维护")
+```
+
+| 配置项 | 默认 | 说明 |
+|---|---:|---|
+| `WEBSOCKET_ENABLED` | `false` | 是否注册路由并启动 WebSocket 设施 |
+| `WEBSOCKET_PATH` | `/resource/websocket` | 握手路径 |
+| `WEBSOCKET_ALLOWED_ORIGINS` | `*` | 逗号分隔的 Origin；生产环境必须收窄 |
+| `WEBSOCKET_TOKEN_PARAM` | `Authorization` | 握手携带 token 的名字，请求头和查询参数共用 |
+| `WEBSOCKET_CLIENT_ID_PARAM` | `clientid` | 客户端标识的名字，请求头和查询参数共用 |
+| `WEBSOCKET_CLIENT_ID_REQUIRED` | `true` | 是否要求 clientid 与登录会话一致 |
+| `WEBSOCKET_MAX_MESSAGE_SIZE` | `64000` | 单条文本消息最大字节数 |
+| `WEBSOCKET_SEND_TIMEOUT_SECONDS` | `10` | 单次向客户端发送消息的超时秒数 |
+| `WEBSOCKET_OUTBOUND_QUEUE_SIZE` | `100` | 每连接最多等待发送的消息条数 |
+| `WEBSOCKET_OUTBOUND_BUFFER_SIZE` | `64000` | 每连接等待发送消息的累计字节上限 |
+| `WEBSOCKET_AUTH_CHECK_INTERVAL_SECONDS` | `60` | 长连接复核登录会话的间隔秒数 |
+| `WEBSOCKET_REDIS_ENABLED` | `true` | 是否启用 Redis 跨实例转发 |
+| `WEBSOCKET_REDIS_CHANNEL` | `global:websocket` | Redis channel，运行时自动添加项目前缀 |
+
+Redis Pub/Sub 只保证在线实时投递，不保存离线消息，也不保证重放。必须送达的通知应先落库，
+WebSocket 只负责提醒前端刷新。URL 查询参数可能进入代理访问日志，生产环境后续可在保持
+`ConnectionManager` 和 broker 不变的情况下，将握手 token 换成短期、一次性的 WebSocket ticket。
 
 ## 业务单号
 

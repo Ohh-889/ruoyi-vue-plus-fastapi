@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -9,7 +10,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from app.api.websocket import router, settings
-from app.infra.websocket.constants import TOKEN_STALE
+from app.infra.websocket.constants import MESSAGE_TOO_BIG, TOKEN_STALE
 from app.modules.auth.dependencies import get_auth_service
 from app.modules.auth.exceptions import AccessTokenRotated, NotAuthenticated
 from app.modules.auth.service import AuthService
@@ -78,6 +79,42 @@ def test_non_json_business_message_returns_an_error_envelope(
             "msg": "WebSocket 消息必须是 JSON 对象",
             "data": None,
         }
+
+
+def test_valid_json_that_is_not_an_object_returns_the_same_error_envelope(
+    websocket_client: TestClient,
+) -> None:
+    with websocket_client.websocket_connect(
+        "/resource/websocket?Authorization=valid-token&clientid=client-1"
+    ) as websocket:
+        websocket.send_text("[1, 2, 3]")
+
+        assert json.loads(websocket.receive_text()) == {
+            "code": "400",
+            "msg": "WebSocket 消息必须是 JSON 对象",
+            "data": None,
+        }
+
+
+def test_an_oversized_message_is_rejected_without_logging_its_body(
+    websocket_client: TestClient,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "websocket_max_message_size", 16)
+    secret = "x" * 64
+
+    with caplog.at_level(logging.DEBUG, logger="app.infra.websocket.handler"):
+        with websocket_client.websocket_connect(
+            "/resource/websocket?Authorization=valid-token&clientid=client-1"
+        ) as websocket:
+            websocket.send_text(secret)
+            with pytest.raises(WebSocketDisconnect) as closed:
+                websocket.receive_text()
+
+    assert closed.value.code == MESSAGE_TOO_BIG
+    assert closed.value.reason == "消息超过大小限制"
+    assert secret not in caplog.text
 
 
 def test_bearer_authorization_header_is_supported(websocket_client: TestClient) -> None:

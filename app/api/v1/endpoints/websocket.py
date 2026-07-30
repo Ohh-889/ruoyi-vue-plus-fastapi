@@ -1,7 +1,7 @@
 """WebSocket 联调接口。
 
 这里只提供“当前登录用户给自己推送”的安全测试入口。正式业务应在自己的 use case 中直接
-调用 ``publish_message``，由业务规则决定接收用户，不能开放一个任意 user_id 的公共接口。
+调用 ``send_to_user``，由业务规则决定接收用户，不能开放一个任意 user_id 的公共接口。
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from app.config import get_settings
 from app.core.response import R
-from app.infra.websocket import publish_message
+from app.infra.websocket import send_to_user
 from app.modules.auth.dependencies import CurrentUserDep
 
 router = APIRouter(prefix="/websocket", tags=["websocket"])
@@ -49,8 +49,8 @@ async def push_to_current_user(
             detail="WebSocket 服务未开启",
         )
 
-    local_connections = await publish_message(
-        [session.user_id],
+    local_connections = await send_to_user(
+        session.user_id,
         body.model_dump(),
         msg="消息已发布",
     )

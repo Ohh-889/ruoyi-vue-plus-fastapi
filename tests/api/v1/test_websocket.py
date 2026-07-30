@@ -37,14 +37,14 @@ def test_push_publishes_to_the_current_user(
     v1_prefix: str,
     monkeypatch,
 ) -> None:
-    published: list[tuple[list[int], object, str]] = []
+    published: list[tuple[int, object, str]] = []
 
-    async def fake_publish(user_ids, data: object, *, msg: str = "ok") -> int:
-        published.append((list(user_ids), data, msg))
+    async def fake_send(user_id: int, data: object, *, msg: str = "ok") -> int:
+        published.append((user_id, data, msg))
         return 2
 
     app.dependency_overrides[get_current_session] = _session
-    monkeypatch.setattr(websocket_endpoint, "publish_message", fake_publish)
+    monkeypatch.setattr(websocket_endpoint, "send_to_user", fake_send)
     monkeypatch.setattr(websocket_endpoint.get_settings(), "websocket_enabled", True)
     try:
         response = client.post(
@@ -66,7 +66,7 @@ def test_push_publishes_to_the_current_user(
     }
     assert published == [
         (
-            [42],
+            42,
             {
                 "title": "订单通知",
                 "content": "订单已支付",

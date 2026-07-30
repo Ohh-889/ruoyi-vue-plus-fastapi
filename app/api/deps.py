@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.infra.db import session_scope
 from app.infra.mail import Mailer, get_mailer
 from app.infra.redis import PrefixedRedis, get_redis_client
-from app.infra.websocket import WebSocketConnectionManager, get_websocket_manager, publish_message
+from app.infra.websocket import WebSocketConnectionManager, get_websocket_manager, send_to_users
 from app.infra.websocket.handler import MessagePublisher
 
 
@@ -26,7 +26,7 @@ def get_manager() -> WebSocketConnectionManager:
 
 
 def get_publisher() -> MessagePublisher:
-    return publish_message
+    return send_to_users
 
 
 RedisDep = Annotated[PrefixedRedis, Depends(get_redis)]

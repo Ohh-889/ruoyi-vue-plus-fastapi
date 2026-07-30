@@ -48,6 +48,7 @@ _NO_KEY_COMMANDS = """
     PING ECHO INFO DBSIZE TIME LASTSAVE
     FLUSHDB FLUSHALL
     MULTI EXEC DISCARD UNWATCH
+    PUBLISH
 """
 
 # 多词命令，redis-py 会把 "SCRIPT LOAD" 这样整串作为 args[0] 传进来。

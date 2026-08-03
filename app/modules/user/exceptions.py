@@ -39,6 +39,18 @@ class EmailNotRegistered(UserError):
         self.email = email
 
 
+class PhoneNotRegistered(UserError):
+    """租户下没有用这个手机号的账号。
+
+    和 `BadCredentials` 分开、文案也直说，理由同 `EmailNotRegistered`：走到这一步的人
+    已经验过短信验证码。
+    """
+
+    def __init__(self, phone: str) -> None:
+        super().__init__(f"手机号没有对应的账号：{phone}")
+        self.phone = phone
+
+
 class UserNotFound(UserError):
     """按 id 找不到用户。账号在令牌发出去之后被删掉时会走到这里。"""
 
@@ -81,6 +93,7 @@ USER_ERROR_MAPPINGS: dict[type[Exception], ErrorMapping] = {
     BadCredentials: ErrorMapping(HTTPStatus.UNAUTHORIZED, "账号或密码错误"),
     # 同样是 401 不带业务码。文案直说是邮箱没注册，理由见异常本身。
     EmailNotRegistered: ErrorMapping(HTTPStatus.UNAUTHORIZED, "该邮箱没有对应的账号"),
+    PhoneNotRegistered: ErrorMapping(HTTPStatus.UNAUTHORIZED, "该手机号没有对应的账号"),
     # 令牌指向的账号已经没了，续签也救不回来，只能重新登录，所以给 LOGOUT 让前端直接跳。
     UserNotFound: ErrorMapping(
         HTTPStatus.UNAUTHORIZED, "登录状态已失效，请重新登录", code=Code.LOGOUT

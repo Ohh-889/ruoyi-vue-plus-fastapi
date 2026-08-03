@@ -17,6 +17,7 @@ from app.modules.user.exceptions import (
     BadCredentials,
     EmailNotRegistered,
     NotSuperAdmin,
+    PhoneNotRegistered,
     UsernameTaken,
     UserNotFound,
 )
@@ -101,6 +102,27 @@ class UserService:
         沉默地什么都不发要好排查。
         """
         return await self._repository.find_by_email(tenant_id, email) is not None
+
+    async def get_active_by_phone(self, tenant_id: str, phone: str) -> AuthenticatedUser:
+        """手机验证码登录用：拿手机号换一个当前可用的用户。
+
+        这一层不验短信验证码，调用方验过了才来。所以"没有这个号码"可以直说——能走到这里
+        的人已经证明了自己收得到那个号码的短信。
+        """
+        user = await self._repository.find_by_phone(tenant_id, phone)
+        if user is None:
+            raise PhoneNotRegistered(phone)
+
+        user.ensure_can_login()
+        return await self._with_dept(user)
+
+    async def phone_exists(self, tenant_id: str, phone: str) -> bool:
+        """租户内有没有用这个手机号的账号。发验证码之前问一次，别给陌生号码发短信。
+
+        停用的账号也算存在：让他收到码、走到登录再被告知"账号已停用"，比在发码这一步
+        沉默地什么都不发要好排查。
+        """
+        return await self._repository.find_by_phone(tenant_id, phone) is not None
 
     async def get_active(self, user_id: int) -> AuthenticatedUser:
         """按 id 取一个当前可用的用户。

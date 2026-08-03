@@ -50,6 +50,22 @@ class UserRepository:
         )
         return await self._session.scalar(stmt)
 
+    async def find_by_phone(self, tenant_id: str, phone: str) -> User | None:
+        """手机验证码登录用，按租户内的手机号取整行，找不到返回 None。
+
+        和邮箱一样没有唯一约束，同一个号码可能有多行，取第一行的理由见 find_by_email。
+        """
+        stmt = (
+            select(User)
+            .where(
+                User.tenant_id == tenant_id,
+                User.phonenumber == phone,
+                User.del_flag == DelFlag.EXISTS,
+            )
+            .limit(1)
+        )
+        return await self._session.scalar(stmt)
+
     async def find_by_id(self, user_id: int) -> User | None:
         """按用户 id 取整行，找不到返回 None。
 

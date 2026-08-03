@@ -253,11 +253,13 @@ app/modules/order/          # 现成范例，跑得通、有测试覆盖
 - `<设施>/__init__.py` —— **只导出设施本身**（`from app.infra.redis import PrefixedRedis`），
   能力走自己的路径（`from app.infra.redis.sequence import next_serial`）。都塞进包根会让
   `from app.infra.redis import next_serial` 读起来像 redis 自带命令，也让包根随能力增长无限膨胀。
-- 包**再往下拆文件按"改动理由"，不按"一个类一个文件"**。`keyspec.py`（命令的 key 位置）和
-  `codec.py`（哪些类型能进 JSON）是两张会独立生长的策略表，改它们的人不需要看懂客户端，
-  所以各自成文件；而 `_KeyPrefixMixin` / `PrefixedPipeline` / `PrefixedRedis` 是同一个机制的
-  三块（后者直接构造前者、共用 mixin），留在 `client.py` 一起读。**一个类一个文件是 Java
-  习惯**，Python 的模块边界单位是模块不是类，硬拆只会把一件事散在三处，还要为循环 import 绕路。
+- 包**再往下默认一个类一个文件**，文件名是类名的蛇形写法。目录列表因此直接说明这个包里有
+  什么，找一个类不用先全文搜。不是类的东西（策略表、常量表）按"改动理由"各自成文件：
+  `keyspec.py`（命令的 key 位置）和 `codec.py`（哪些类型能进 JSON）会独立生长，改它们的人
+  不需要看懂客户端。
+- **例外是同一个机制拆不开的几块。** `_KeyPrefixMixin` / `PrefixedPipeline` / `PrefixedRedis`
+  后者直接构造前者、共用 mixin，分开要为循环 import 绕路，单独看任何一个也不成立，所以留在
+  `client.py` 一起读。判据是"分开之后还看得懂吗"，不是数类的个数。
 
 能力按**实现技术**归包而不是按能力平铺，是因为它们本来就是适配器：发号器换成数据库序列时，
 新实现落在 `infra/db/sequence.py`，两个实现各自待在自己的技术包里，删掉旧的不牵连别人。
@@ -267,6 +269,10 @@ app/modules/order/          # 现成范例，跑得通、有测试覆盖
 
 **一个文件够用时不要建包**：某个设施只有一个 `client.py` 时就平铺成 `infra/<设施>.py`，
 长出第二个文件再升级。
+
+上面两条拆文件的规则对**业务模块内的包**同样适用。`app/modules/auth/strategies/` 是现成范例：
+一种登录方式一个模块（`password.py` / `email.py`），共同的 Protocol 在 `base.py`，`__init__.py`
+只做 re-export 好让包外的 import 不跟着文件名变。加一种方式就是加一个文件，改一种不碰另一种。
 
 **另外还会长出一个目录，到了再建，不要提前：** 出现**第二个进程入口**（worker / CLI）→ 建
 `app/bootstrap/`，把 lifespan 的启停顺序和"端口 ← 实现"的注入（`set_recorder(DbSink())`

@@ -27,23 +27,58 @@
 交集只有"都往登录日志里记一笔"；合在一起时 `AuthService` 要同时握着验证码服务和令牌仓储，
 而其中任何一个都只有一半方法用得上。
 
-发邮箱验证码不在这两个里，它是 `strategies.py` 的 `EmailLogin.send_code()` —— 挑战由谁发出、
+发邮箱验证码不在这两个里，它是 `strategies/email.py` 的 `EmailLogin.send_code()` —— 挑战由谁发出、
 由谁判对错是同一个决定，拆开写迟早配出两套规则。
 
 图形验证码在 `modules/captcha`，`GET /auth/code` 由那个模块提供；邮箱验证码的生成和投递在
 `modules/emailcode`。三者共用 `/auth` 前缀。
 
-**别的模块要"当前登录的是谁"，声明 `dependencies.py` 的 `CurrentUserDep`**，拿到的是
+**别的模块要"当前登录的是谁"，声明 `api/deps.py` 的 `CurrentUserDep`**，拿到的是
 `AuthSession`（`user_id` / `tenant_id` / `username` / `nickname`）。它和 `service.py` 一样是
 本模块的对外入口，其余文件不要 import。
 
 ```python
-from app.modules.auth.dependencies import CurrentUserDep
+from app.modules.auth.api.deps import CurrentUserDep
 
 
 @router.post("/orders")
 async def create_order(body: CreateOrderRequest, me: CurrentUserDep) -> R[OrderResponse]: ...
 ```
+
+## 目录：哪些文件会因为发 v2 而多出一份
+
+```
+api/
+├── deps.py            装配。不随版本变
+└── v1/
+    ├── routes.py      路由
+    └── schemas/       对外契约
+credentials/           登录凭据，用例的入参。一种方式一个模块
+registration.py        注册用例 + 它的入参和出参
+online.py              在线列表的筛选条件和结果
+service.py             登录、登出、续签、解析令牌
+repository.py          令牌在 redis 里怎么存
+strategies/            每种登录方式怎么认人
+session/               令牌、设备、会话记录
+```
+
+判据是"这个文件会不会因为发 v2 而出现第二份"。会的进 `v1/`，不会的留在外面。装配的是
+service 和 repository，和契约版本无关，所以 `deps.py` 在 `api/` 根上而不是 `api/v1/` 里。
+
+**`api/v1/schemas/` 里的类型不出这个包。** 用例收发的是 `credentials/` / `registration.py` /
+`online.py` 里的内部类型，两边靠请求体上的 `to_*()` 和响应体上的 `from_*()` 接起来：
+
+```python
+tokens = await service.login(body.to_credentials(), caller=caller)
+return R.ok(LoginTokenResponse.from_tokens(tokens), msg="登录成功")
+```
+
+让 `AuthService.login` 直接收 `LoginRequest`、直接返回 `LoginTokenResponse` 会短几行，代价是
+整条登录流程长在 v1 的契约上：v2 一来，要么两个版本各走一遍完整的登录，要么 v2 被迫沿用
+v1 的字段名。策略层同理，`identify` 收的是凭据不是请求体，改一次别名不该动到每一种登录方式。
+
+内部类型的字段名因此也不必跟着契约。图形验证码那两个对外叫 `uuid` / `code`（沿用 RuoYi，
+对已经在用的调用方是既成事实），进了 `PasswordCredentials` 就是 `captcha_id` / `captcha_answer`。
 
 ## 字段名为什么是两套
 
@@ -97,7 +132,7 @@ RuoYi 的 `LoginVo` 声明了七个，这里只取两个（`expire_in` / `refres
 找不到就报"授权类型不正确"。支持哪几种由注册进去的实现决定，`AuthController` 里没有清单。
 这里保留那个性质，换了两个更适合 Python 的零件：
 
-**分派用请求体的可辨识联合**（`schemas.py`）：
+**分派用请求体的可辨识联合**（`api/v1/schemas/login_request.py`）：
 
 ```python
 LoginRequest = Annotated[
@@ -110,26 +145,30 @@ LoginRequest = Annotated[
 比 RuoYi 那句 `containsBean` 早一步：不用进用例就挡下了，而且 OpenAPI 会渲染成带
 `discriminator` 的 `oneOf`，Swagger 上能按类型切换表单。
 
-**认人用策略注册表**（`strategies.py` + `dependencies.py` 的 `get_login_strategies`）。策略
-只负责**各方式真正不同的那一步**：验它自己的挑战、把凭据换成一个用户。
+**认人用策略注册表**（`strategies/` + `api/deps.py` 的 `get_login_strategies`）。策略
+只负责**各方式真正不同的那一步**：验它自己的挑战、把凭据换成一个用户。一种方式一个模块
+（`strategies/password.py`、`strategies/email.py`），共同的形状在 `strategies/base.py`。
 
 ```python
-class LoginStrategy[RequestT: LoginRequestBase](Protocol):
-    async def identify(self, request: RequestT) -> AuthenticatedUser: ...
+class LoginStrategy[CredentialsT: LoginCredentials](Protocol):
+    async def identify(self, credentials: CredentialsT) -> AuthenticatedUser: ...
 ```
 
 客户端校验、租户校验、记最后登录、签发令牌在所有方式里一模一样，留在 `AuthService.login`。
 RuoYi 的五个策略各自抄了一遍建 token 的六行，改令牌时长要改五处。
 
-**加一种登录方式改四处，`AuthService` 不动：**
+**加一种登录方式改五处，`AuthService` 不动：**
 
 1. `constants.py` 的 `GrantType` 加一个成员；
-2. `schemas.py` 加一个请求体变体，加进 `LoginRequest` 那个联合；
-3. `strategies.py` 加一个类，实现 `identify`；
-4. `dependencies.py` 的 `get_login_strategies` 加一行。
+2. `credentials/` 加一个模块，写一个凭据类，`grant_type` 指向那个成员，在 `__init__.py` 导出；
+3. `api/v1/schemas/` 加一个请求体变体文件，写它的 `to_credentials()`，加进 `login_request.py`
+   那个联合；
+4. `strategies/` 下加一个模块，写一个实现 `identify` 的类，在 `__init__.py` 导出；
+5. `api/deps.py` 的 `get_login_strategies` 加一行。
 
-漏掉第 3、4 步，`tests/modules/auth/test_strategies.py` 会红 —— 它拿联合的成员和注册表的
-键对比。RuoYi 靠"容器里有没有这个 bean"在运行时发现漏配，这里在提交前就发现。
+漏掉第 2、4、5 步，`tests/modules/auth/test_strategies.py` 会红 —— 它拿联合的成员、
+`to_credentials()` 产出的 `grant_type` 和注册表的键三方对比。RuoYi 靠"容器里有没有这个
+bean"在运行时发现漏配，这里在提交前就发现。
 
 还要记得**把新类型写进 `sys_client.grant_type`**：客户端那一列决定"这个端开通了什么"，
 `GrantType` 决定"服务端做了什么"，两者都满足才登得进来。种子数据里的 PC 端是
@@ -174,6 +213,10 @@ key 露出去，露出去的如果是原文，看到的人直接就登进来了�
 
 **刷新令牌一次性。** 用 `GETDEL` 取出即作废，续签时连旧的访问令牌一起删。被偷走的那张，
 只要真正的用户先用掉，攻击者手上那张就废了。
+
+**取出刷新令牌之后任何一步失败，整条会话作废**（`AuthService.refresh` 那段 except）。两张
+令牌已经没了，只把设备记录和两份在线索引留着的话，列表里会多出一台点不动的设备，挂到刷新
+令牌到期才消失——账号被停用时尤其明显，人已经登不上了，管理端还显示他在线。
 
 ## 多端登录和秒踢
 
@@ -231,6 +274,10 @@ auth:seen:<sid>                 最近活跃时间，只在开了 AUTH_TRACK_LAS
 两条规则各自一个开关，都在登录**签发之后**跑（刚登录的这台最新，它必须留下），共用一次
 在线列表查询，实现在 `AuthService._make_room`。
 
+**只挤比自己旧的那些。** 同一个账号两次登录几乎同时完成时，两边读到的列表里都有对方，光凭
+"不是我自己"来筛，同端互斥会让两台互相挤掉，两个人都是刚登录就掉线。按登录时间比（同一刻
+的两次靠 sid 分先后），最新的那次一定留得下来，不需要加锁。
+
 | 配置 | 默认 | 规则 |
 | --- | --- | --- |
 | `AUTH_MAX_DEVICES` | `0`（不限） | 超过几台就把最早登录的挤下线。配 `1` 就是"顶号" |
@@ -271,7 +318,9 @@ ZSET 下标分页：脏 sid 是读到设备为空时才发现的，只读一页�
 不上。规模上限因此是"一个租户同时在线的会话数"，几千条没问题，十万级要换成按状态落库。
 
 分页和筛选长在同一个 `OnlineQuery` 上，不能拆成几个参数——FastAPI（0.140）只要看到端点还有
-别的查询参数，就会把查询模型当成一个名叫 `query` 的普通参数，然后报"缺少 query"。
+别的查询参数，就会把查询模型当成一个名叫 `query` 的普通参数，然后报"缺少 query"。用例收的
+是它翻出来的 `DeviceFilter`（`online.py`），返回 `DevicePage`，接口层再拼成
+`R[Page[UserOnline]]`。
 
 对照 RuoYi 的同一张列表（`SysUserOnlineController.list`）：
 
@@ -317,13 +366,14 @@ async def kick_user(user_id: int, admin: SuperAdminDep, service: AuthServiceDep)
   注册表的事。
 - **租户可用性** —— `TenantService.ensure_usable()`；注册还要判人数上限，走
   `ensure_can_accept_new_user()`。规则本体在 `Tenant` 实体上。
-- **账号密码、账号状态** —— `UserService.authenticate()`。密码哈希不出 user 模块，
-  auth 拿到的是 `AuthenticatedUser`。
+- **账号密码** —— `UserService.verify_credentials()`，返回用户 id。密码哈希不出 user 模块。
+- **账号状态** —— `UserService.get_active()`，密码验过之后单独走一步。合成一步的话停用会落进
+  连错锁定的计数里，见下面"连错锁定"。auth 拿到的是 `AuthenticatedUser`。
 - **注册开关** —— `RegistrationService.register` 第一件事就是看 `REGISTER_ENABLED`，关着
   直接抛 `RegistrationDisabled`，不查库也不验验证码。
 - **账号名唯一、密码哈希** —— `UserService.create()`。
 
-账号名和密码的格式约束在 `constants.py` + `schemas.py`。注意**登录不套注册那套格式规则**，
+账号名和密码的格式约束在 `constants.py` + `api/v1/schemas/`。注意**登录不套注册那套格式规则**，
 只做一个防滥用的长度上限：存量账号（从 RuoYi 导过来的、管理员直接建的、规则改之前注册的）
 不一定符合现在的规则，套上去就是让这批人登不进来。
 
@@ -344,7 +394,7 @@ RuoYi 把 `recordLogininfor` 撒在五个策略、`SysLoginService` 和 `SysRegi
 try:
     client = await self._clients.ensure_grant_allowed(...)
     await self._tenants.ensure_usable(...)
-    user = await self._strategies[request.grant_type].identify(request)
+    user = await self._strategies[credentials.grant_type].identify(credentials)
 except Exception as exc:
     await self._journal.record(..., status=LoginStatus.FAIL, message=failure_message(exc))
     raise
@@ -360,7 +410,7 @@ except Exception as exc:
 看到的是同一句，对得上才好排查。没登记过的异常（也就是 bug）只记一句通用的"登录失败"：
 原始异常信息可能带着内网地址和 SQL，那些进应用日志，不进业务表。
 
-**失败时记的是用户填的那个串**（`request.identity`：密码登录是账号名，邮箱登录是邮箱），
+**失败时记的是用户填的那个串**（`credentials.identity`：密码登录是账号名，邮箱登录是邮箱），
 成功时记库里的账号名 —— 失败时根本没有账号可查，而那正是这张表要留下的东西。
 
 写日志失败只 `logger.exception`，不影响这次登录的结果。
@@ -373,13 +423,20 @@ except Exception as exc:
 **只有"校验凭据"那一步失败才计数**，由各个策略用 `guard()` 圈出来：
 
 ```python
-async with self._lockout.guard(request.tenant_id, request.username):
-    return await self._users.authenticate(...)
+async with self._lockout.guard(credentials.tenant_id, credentials.username):
+    user_id = await self._users.verify_credentials(...)
+
+return await self._users.get_active(user_id)
 ```
 
 圈的范围是关键。图形验证码错**不算**一次输错 —— 不知道密码的人也能触发它，算进去就等于给了
 任何人一个锁死别人账号的开关。邮箱登录圈的是验码那一步，不是查账号：查不到账号说明这个邮箱
 没注册，那不是"输错了"。
+
+**账号状态也在圈外**，所以 `verify_credentials` 只比密码、不判停用。判在里面的话，被停用的
+人每登录一次就往锁定上走一格，第 5 次拿到的是"登录失败次数过多"，中间几次还会被 `_warn_remaining`
+改写成"账号已停用，还可以再试 4 次"——这句会原样写进 `sys_logininfor`。代价是密码登录多一次
+主键点查。
 
 和 RuoYi 的三处不同：
 
@@ -439,6 +496,10 @@ async with self._lockout.guard(request.tenant_id, request.username):
 - **续签不重查客户端。** 会话里存了 `client_id` / `client_key` / `device_type`，续签时原样
   带过去，不回头看这个端是不是被停用了（租户和账号都重查了）。停用一个端最长会多撑一个
   刷新令牌的有效期。
+- **续签路上的瞬时故障会让用户重新登录。** 刷新令牌是 `GETDEL` 取出即作废的，之后查库超时
+  这类失败已经没法把它还回去，整条会话只能作废（见上面"刷新令牌一次性"）。同一个原因下，
+  访问令牌过期那一刻并发发出的多个续签请求，只有一个成功，其余拿到 8888。要修得给旧访问
+  令牌留一小段宽限期，让续签变成稀有动作。
 - **令牌有效期不按端配。** `sys_client` 上的 `active_timeout` / `timeout` 两列没人读，签发用
   的是全局配置。
 - **`client_secret` 从来没被校验过。** 登录只认 `client_id`，任何人拿到它就能当那个端。

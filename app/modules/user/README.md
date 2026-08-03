@@ -11,12 +11,14 @@
 - `create(tenant_id=, username=, password=)` —— 建一个用户，返回落库后的 id。密码在这里
   哈希，明文不往下走。一次调用一个事务。
 - `count_in_tenant(tenant_id)` —— 租户下还活着的用户数。租户模块判人数上限要用它。
-- `authenticate(tenant_id=, username=, password=)` —— 校验账号密码，通过了返回
-  `AuthenticatedUser`，否则抛 `BadCredentials`。
-- `get_active(user_id)` —— 按 id 取一个当前可用的用户。续签令牌时用，停用和删号靠它生效。
+- `verify_credentials(tenant_id=, username=, password=)` —— 只比对密码，对得上返回用户 id，
+  否则抛 `BadCredentials`。**不判账号状态**：调用方会把这一步圈进连错锁定的计数里，判在这里
+  的话"账号已停用"就成了一次输错密码。
+- `get_active(user_id)` —— 按 id 取一个当前可用的用户，返回 `AuthenticatedUser`。密码登录验完
+  密码接着走这里，续签也走这里；停用和删号靠它生效。
 - `record_login(user_id, ip)` —— 记最后登录的 IP 和时间，自成一个事务。
 
-**密码的两种形式都不出这个模块**：明文只到 `authenticate` 为止，哈希只到 `repository`
+**密码的两种形式都不出这个模块**：明文只到 `verify_credentials` 为止，哈希只到 `repository`
 为止，调用方拿到的是 `AuthenticatedUser`（id / tenant_id / username / nickname）。给出去
 实体的话，调用方迟早会自己读 `user.password` 或自己判 `status`，那两条规则就散出去了。
 

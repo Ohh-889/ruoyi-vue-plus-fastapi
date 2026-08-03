@@ -58,16 +58,26 @@ app/
 │   │   ├── keyspec.py         # 每个命令的 key 长在第几个参数上
 │   │   ├── codec.py           # 哪些类型可以进 JSON 缓存
 │   │   └── sequence.py        # 业务单号发号器
-│   └── websocket/             # 连接管理 + Redis 跨实例转发 + 业务推送入口
-│       ├── manager.py         # 一个用户允许多个本机连接
-│       ├── handler.py         # 消息循环、心跳、会话复核和传输异常处理
-│       ├── broker.py          # Redis Pub/Sub 订阅与投递
-│       ├── models.py          # 跨实例消息协议
-│       └── runtime.py         # lifespan 装配及 publish_message / publish_all
+│   ├── realtime/              # 实时推送内核：两种传输共用的一切
+│   │   ├── registry.py        # 连接注册表，一个用户允许多条连接、多种传输
+│   │   ├── connection.py      # 出站缓冲、背压判定、ConnectionSink 端口
+│   │   ├── broker.py          # Redis Pub/Sub 订阅与投递
+│   │   ├── models.py          # 跨实例消息协议
+│   │   ├── session.py         # 长连接复核登录状态的最小契约
+│   │   └── runtime.py         # lifespan 装配及 send_to_user / send_to_all
+│   ├── websocket/             # WebSocket 传输
+│   │   ├── sink.py            # 消息怎么交给 socket，关闭码写进关闭帧
+│   │   └── handler.py         # 消息循环、心跳、会话复核和传输异常处理
+│   └── sse/                   # SSE 传输
+│       ├── sink.py            # 把写协程的推转成响应体生成器的拉
+│       ├── stream.py          # text/event-stream 帧格式化和响应头
+│       └── handler.py         # 事件流生成器：心跳、会话复核、结束事件
 └── api/
     ├── router.py              # 汇总各版本路由
+    ├── realtime.py            # 两种传输共用的握手认证适配
     ├── websocket.py           # /resource/websocket 握手认证和消息处理
-    ├── deps.py                # 共享依赖（RedisDep / MailerDep / SessionDep / WebSocket 设施）
+    ├── sse.py                 # /resource/sse 握手认证和事件流
+    ├── deps.py                # 共享依赖（RedisDep / MailerDep / SessionDep / 连接注册表）
     ├── exception_handlers.py  # 按映射表构造统一信封的错误响应
     └── v1/
         ├── router.py          # 汇总 v1 各模块路由
@@ -492,6 +502,42 @@ ws://127.0.0.1:8000/resource/websocket?Authorization=<token>&clientid=<client-id
 分流；如果在 `accept` 之前关闭，服务器会把握手降级成 HTTP 403，浏览器只能拿到 `1006`，
 认证失败和网络断线区分不出来。
 
+### 连接就绪：不要用 onopen 判断连上没有
+
+上面这个设计有个直接后果：**认证失败时 `onopen` 照样会触发**，之后才是 `onclose(1008)`。
+所以连接成功由服务端主动发的第一条消息确认，业务码 `0001`：
+
+```json
+{
+  "code": "0001",
+  "msg": "连接成功",
+  "data": { "connection_id": "8d30f14b…", "user_id": 42, "transport": "websocket" }
+}
+```
+
+它在连接注册进注册表**之后**才发，所以前端收到它就意味着"现在推得到了"。前端应该把
+「置为已连接」「重置重连退避」「开始发心跳」全部挂在这条消息上，而不是 `onopen`：
+
+```js
+socket.addEventListener('open', () => {
+  // 这里什么都还不能确定，认证失败也会走到
+});
+socket.addEventListener('message', (e) => {
+  const { code, data } = JSON.parse(e.data);
+  if (code === '0001') {
+    this.reconnectAttempt = 0;   // ← 挂在这里，不是 open
+    this.startHeartbeat(socket);
+    this.options.onOpen?.(data);
+  }
+});
+```
+
+挂在 `onopen` 上的话，一次认证失败就会把重连退避清零，前端贴着服务端反复重连；心跳定时器
+也会往一条马上要关的 socket 上写。
+
+`connection_id` 是给排查用的：用户报"收不到消息"时让他把这个 id 报过来，日志里能直接捞出
+这条连接从建立到断开的全部记录。
+
 **`4001` 和 `1008` 的分工是这套码的核心**：`4001` 表示"手里这张令牌不能用了，但这次登录还
 活着"，前端拿新令牌重连即可；`1008` 表示"这次登录已经结束"，前端必须停止重连。混用一个码
 的话，前端要么在该重连时不连，要么在该跳登录页时死循环重连。（RFC 6455 把 4000-4999 留给
@@ -513,13 +559,14 @@ ws://127.0.0.1:8000/resource/websocket?Authorization=<token>&clientid=<client-id
 （`auth:rotated:<摘要>`），否则"被换掉"和"被登出"在 redis 里都只是"查不到"。墓碑只活到这张
 令牌本来的寿命为止。
 
-业务代码不直接拿连接对象：
+业务代码不直接拿连接对象，也不区分传输方式：
 
 ```python
-from app.infra.websocket import publish_all, publish_message
+from app.infra.realtime import send_to_all, send_to_user, send_to_users
 
-await publish_message([1, 2], "任务处理完成")
-await publish_all("系统将在十分钟后维护")
+await send_to_user(1, {"title": "任务处理完成"})
+await send_to_users([1, 2], {"title": "任务处理完成"})
+await send_to_all({"title": "系统将在十分钟后维护"})
 ```
 
 | 配置项 | 默认 | 说明 |
@@ -535,12 +582,117 @@ await publish_all("系统将在十分钟后维护")
 | `WEBSOCKET_OUTBOUND_QUEUE_SIZE` | `100` | 每连接最多等待发送的消息条数 |
 | `WEBSOCKET_OUTBOUND_BUFFER_SIZE` | `64000` | 每连接等待发送消息的累计字节上限 |
 | `WEBSOCKET_AUTH_CHECK_INTERVAL_SECONDS` | `60` | 长连接复核登录会话的间隔秒数 |
-| `WEBSOCKET_REDIS_ENABLED` | `true` | 是否启用 Redis 跨实例转发 |
-| `WEBSOCKET_REDIS_CHANNEL` | `global:websocket` | Redis channel，运行时自动添加项目前缀 |
+| `REALTIME_REDIS_ENABLED` | `true` | 是否启用 Redis 跨实例转发（与 SSE 共用） |
+| `REALTIME_REDIS_CHANNEL` | `global:websocket` | Redis channel，运行时自动添加项目前缀 |
 
 Redis Pub/Sub 只保证在线实时投递，不保存离线消息，也不保证重放。必须送达的通知应先落库，
 WebSocket 只负责提醒前端刷新。URL 查询参数可能进入代理访问日志，生产环境后续可在保持
-`ConnectionManager` 和 broker 不变的情况下，将握手 token 换成短期、一次性的 WebSocket ticket。
+连接注册表和 broker 不变的情况下，将握手 token 换成短期、一次性的 ticket。
+
+## SSE
+
+默认关闭。设置 `SSE_ENABLED=true` 后注册 `/resource/sse`，是 WebSocket 之外的第二种推送
+传输，两个可以同时开着。
+
+**它和 WebSocket 共用同一张连接注册表和同一条 Redis 通道**，业务侧仍然只调
+`send_to_user` / `send_to_all`：目标用户挂的是哪种传输由前端自己决定，业务代码一行都不用
+关心。同一个用户一边连 WebSocket 一边连 SSE 也没问题，两边都会收到。慢客户端的判定、出站
+缓冲上限、会话复核的规则都是同一份实现，不存在"换个传输就是另一套行为"。
+
+```text
+GET /resource/sse?Authorization=<token>&clientid=<client-id>
+```
+
+什么时候用 SSE 而不是 WebSocket：
+
+- `EventSource` 自带断线重连，前端不用自己写重连退避；
+- 只认普通 HTTP 的老网关、代理能穿透，WebSocket 的 Upgrade 常被挡掉；
+- 握手失败能直接回 401/403 和统一信封 —— WebSocket 只能先 accept 再发关闭帧，前端拿不到
+  状态码，这是 SSE 实打实便宜的地方。
+
+事件流的三种事件：
+
+| 事件名 | `data` | 说明 |
+|---|---|---|
+| `ready` | 带 `code: "0001"` 的信封 | 连接就绪，和 WebSocket 那条是同一个契约 |
+| `message` | 业务信封 `{code,msg,data}` | `send_to_user` 推的业务消息 |
+| `close` | `{"code": 1008, "reason": "…"}` | 服务端结束这条连接，见下 |
+
+`ready` 对 SSE 来说技术上是冗余的（认证失败回 401，流根本不会开，`onopen` 本来就可靠），
+发它是为了让前端两种传输共用一套连接状态机——「收到 ready 才算连上」对哪种传输都成立。
+给它独立的事件名而不是混进 `message`，前端的 `onmessage` 就只需要处理业务数据。
+
+代价是**单向**：前端要给服务端发东西只能另开一个普通请求，因此也没有 `ping`/`pong`
+那种双向心跳，只有服务端每 `SSE_PING_INTERVAL_SECONDS` 发一行注释。这行注释兼两个职责——
+顶开反代的空闲超时，以及探出已经消失的客户端——所以它**必须小于链路上最短的那个空闲超时**
+（Nginx 默认 60 秒）。
+
+SSE 没有关闭帧，服务端单方面断流只会让 `EventSource` 自动重连、停不下来。所以关闭码改从
+消息体送出去，用的是和 WebSocket 完全相同的那套码：
+
+```text
+event: close
+data: {"code": 1008, "reason": "登录状态已失效"}
+```
+
+前端按 `code` 分流，语义与上面那张关闭码表一一对应：`1008` 调 `es.close()` 停止重连并跳
+登录页，`4001` 换新令牌重连，`1012` / `1013` 退避后重连。
+
+有意不发 `id:` 字段：发了它浏览器重连会带上 `Last-Event-ID`，意思是"从这条之后接着给我"，
+而底层 Pub/Sub 至多一次、不留历史，服务端补不出断线期间漏掉的消息。给一个兑现不了的续传
+承诺比不给更糟。
+
+上生产必须确认反代没有缓冲事件流。服务端已经带上了 `X-Accel-Buffering: no` 和
+`Cache-Control: no-transform`，Nginx 之外的网关要各自确认一次——这是 SSE 最常见的
+"本地正常、生产收不到"。
+
+### 跨源：把 SSE 放在同一个源下
+
+**SSE 是普通 HTTP 请求，受同源策略管**；WebSocket 握手不受，两者在这一点上不一样。前端跨源
+直连时，SSE 会在第一个字节到达之前被浏览器拦掉，而**同一个页面上的 WebSocket 一切正常**，
+服务端日志里也只有一次正常的连接和断开——这是这套东西最难查的故障，只有前端控制台里有一行
+CORS 报错。
+
+后端**不为这个端点单独发 CORS 头**：真要跨源调这个后端，需要 CORS 的远不止 SSE，每一次 XHR
+都要，那时候该装 `CORSMiddleware`，只给建流补个头是半拉子。正确的做法是让它同源：
+
+- 开发环境走前端的 dev proxy。本仓库配套的 `ruoyi-plus-fast` 在 `vite.config.ts` 里把
+  `/resource` 代理到后端，`VITE_SSE_URL` 因此写成相对路径 `/resource/sse`。同源之后浏览器
+  连 `Origin` 都不发。
+- 生产环境前后端由同一层反代提供，同样是相对路径。
+
+`SSE_ALLOWED_ORIGINS` 仍然有用，但它管的是**服务端自己的 Origin 校验**（挡别的站点拿用户
+凭据把流建过来），不产生任何响应头——和 `WEBSOCKET_ALLOWED_ORIGINS` 是同一回事。
+
+| 配置项 | 默认 | 说明 |
+|---|---:|---|
+| `SSE_ENABLED` | `false` | 是否注册 SSE 路由 |
+| `SSE_PATH` | `/resource/sse` | 建流路径 |
+| `SSE_ALLOWED_ORIGINS` | `*` | 逗号分隔的 Origin；生产环境必须收窄 |
+| `SSE_TOKEN_PARAM` | `Authorization` | 携带 token 的名字，请求头和查询参数共用 |
+| `SSE_CLIENT_ID_PARAM` | `clientid` | 客户端标识的名字，请求头和查询参数共用 |
+| `SSE_CLIENT_ID_REQUIRED` | `true` | 是否要求 clientid 与登录会话一致 |
+| `SSE_SEND_TIMEOUT_SECONDS` | `10` | 单次向客户端交付消息的超时秒数 |
+| `SSE_OUTBOUND_QUEUE_SIZE` | `100` | 每连接最多等待发送的消息条数 |
+| `SSE_OUTBOUND_BUFFER_SIZE` | `64000` | 每连接等待发送消息的累计字节上限 |
+| `SSE_AUTH_CHECK_INTERVAL_SECONDS` | `60` | 复核登录会话的间隔秒数 |
+| `SSE_PING_INTERVAL_SECONDS` | `30` | 空闲时发注释行的间隔，须小于链路最短空闲超时 |
+| `SSE_RETRY_MILLISECONDS` | `5000` | 告诉 `EventSource` 断线后隔多久重连 |
+
+### 联调接口
+
+两个传输各有一个「给自己推一条」的测试入口，请求体和响应体一样：
+
+| 接口 | 开关 |
+|---|---|
+| `POST /api/v1/websocket/push` | `WEBSOCKET_ENABLED` 或 `SSE_ENABLED` 任一为真 |
+| `POST /api/v1/sse/push` | `SSE_ENABLED` |
+
+**投递本身不区分传输**——注册表是同一张，两个接口都会推给当前用户的全部在线连接。分成两个
+只是为了让两个联调页各自自洽：只开了 SSE 的部署上调 `/websocket/push` 该拿到明确的 503。
+
+正式业务不要调它们，在自己的 use case 里直接 `send_to_user`，由业务规则决定接收用户——
+这两个接口只能推给调用者自己，开放任意 `user_id` 的公共推送接口是个安全洞。
 
 ## 业务单号
 
@@ -668,7 +820,7 @@ CPU 活（约 1ms/张），接上限流设施后要补。细节见 `app/modules/
 
 请求体是按 `grantType` 分派的可辨识联合，每种方式各自声明必填字段，不认识的类型直接 422 ——
 支持哪几种没有第二处清单，OpenAPI 里也是带 `discriminator` 的 `oneOf`。认人那一步在
-`app/modules/auth/strategies.py` 的策略注册表里，加一种登录方式不用改 `AuthService`，
+`app/modules/auth/strategies/` 的策略注册表里，加一种登录方式不用改 `AuthService`，
 四步流程写在 `app/modules/auth/README.md`。
 
 ```json
@@ -765,7 +917,7 @@ async def login(payload: LoginRequest) -> R[LoginResponse]: ...
 class SecureRoute(CryptoRoute, OperLogRoute): ...
 ```
 
-**现在标了注解的接口只有 `POST /auth/login`**（`app/modules/auth/router.py` 就是上面那个
+**现在标了注解的接口只有 `POST /auth/login`**（`app/modules/auth/api/v1/routes.py` 就是上面那个
 `SecureRoute` 的现成用法），所以 `API_CRYPTO_PRIVATE_KEY` 是必填的，缺了应用起不来。
 前端对应的是 `fetchLogin` 里的 `encrypt: true`，两边必须同时开或同时关。
 

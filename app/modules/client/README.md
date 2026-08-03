@@ -44,7 +44,7 @@
 - **`active_timeout` / `timeout` 两列没人读。** 令牌有效期目前是全局配置
   （`AUTH_ACCESS_TOKEN_EXPIRE_MINUTES` / `AUTH_REFRESH_TOKEN_EXPIRE_DAYS`），不按端区分。
   要按端配，得让 auth 在签发时拿到这两个值。
-- **`device_type` 没人读。** 在线会话列表（`auth/online.py` 的 `UserOnline.deviceType`）要显示
+- **`device_type` 没人读。** 在线会话列表（`auth/api/v1/schemas/user_online.py` 的 `UserOnline.deviceType`）要显示
   它，现在填不出来：会话里没记是哪个端登的。
 - **停用一个端不会立刻踢下线。** 登录时查一次，之后会话躺在 redis 里不再校验，续签也不查
   （auth 的会话里没存 client_id）。最长会多撑一个刷新令牌的有效期。

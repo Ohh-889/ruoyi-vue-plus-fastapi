@@ -119,6 +119,16 @@ class Settings(BaseSettings):
     # 身份凭据，谁都能调，调小等于把自己的 SMTP 账号交出去。
     email_code_resend_seconds: int = 60
 
+    # 手机验证码的有效期（分钟）。和邮箱验证码一档：短信投递通常几秒，但运营商拥堵时
+    # 延迟到几十秒是常态。
+    sms_code_expire_minutes: int = 5
+    # 同一个手机号两次发码的最小间隔（秒）。发码接口不带任何身份凭据，谁都能调，而短信
+    # 是按条计费的，调小等于让别人花你的钱。
+    sms_code_resend_seconds: int = 60
+    # 登录验证码用哪个服务商模板，形如阿里云的 SMS_123456。SMS_PROVIDER=log 时用不上；
+    # 换成真实服务商而这里还空着，那个 transport 应该在启动时就报错。
+    sms_login_template_id: str = ""
+
     # 连续几次凭据错误就锁账号。对齐 RuoYi 的 user.password.maxRetryCount。
     # 计数按"租户 + 这次登录填的那个身份"算，不按 IP：换 IP 是最容易的事，按 IP 数等于没数。
     # 代价是知道别人账号名的人可以把它锁掉，所以不要配得太小。
@@ -162,6 +172,16 @@ class Settings(BaseSettings):
     mail_starttls: bool = False
     # 单次发信的整体超时（秒）。发信在请求线程里同步等待，超时过长会把连接池占死。
     mail_timeout: float = 10.0
+
+    # 短信发送。默认开着，因为默认通道不需要任何服务商账号。
+    sms_enabled: bool = True
+    # 用哪条通道发。log：不真发，把手机号、模板和变量写进 warning 日志，手机验证码登录
+    # 从发码到发令牌照样跑得通。
+    # **生产环境必须换成真实服务商**：验证码是明文进日志的，谁能读日志谁就能登录任何账号。
+    # 接服务商的做法见 app/infra/sms/__init__.py。
+    sms_provider: Literal["log"] = "log"
+    # 短信签名，国内每条短信必须带一个已报备的签名，如"某某科技"。log 通道用不上。
+    sms_sign_name: str = ""
 
     model_config = SettingsConfigDict(
         env_file=".env",

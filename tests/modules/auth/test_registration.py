@@ -7,9 +7,9 @@ from __future__ import annotations
 
 import pytest
 
+from app.infra.db.tenant import DEFAULT_TENANT_ID
 from app.modules.auth.exceptions import RegistrationDisabled
-from app.modules.auth.registration import RegistrationService
-from app.modules.auth.schemas import RegisterRequest
+from app.modules.auth.registration import Registration, RegistrationService
 from app.modules.captcha.exceptions import CaptchaMismatch
 from app.modules.tenant.exceptions import TenantAccountLimitReached
 from app.modules.user.exceptions import UsernameTaken
@@ -22,8 +22,14 @@ from .conftest import (
 )
 
 
-def a_request(**overrides: str) -> RegisterRequest:
-    return RegisterRequest(username="alice", password="s3cret", **overrides)
+def a_request(**overrides: str) -> Registration:
+    """用例收的是 Registration，不是请求体。请求体怎么翻过来见 register_request.py。"""
+    fields: dict[str, str] = {
+        "tenant_id": DEFAULT_TENANT_ID,
+        "username": "alice",
+        "password": "s3cret",
+    }
+    return Registration(**(fields | overrides))
 
 
 async def test_registering_returns_the_new_account(
@@ -97,7 +103,7 @@ async def test_a_closed_registration_touches_nothing(
     registration = make_registration_service(users, tenants, captcha, register_enabled=False)
 
     with pytest.raises(RegistrationDisabled):
-        await registration.register(a_request(code="AB12", uuid="u-1"))
+        await registration.register(a_request(captcha_answer="AB12", captcha_id="u-1"))
 
     assert captcha.calls == []
     assert users.counted == []
@@ -114,7 +120,7 @@ async def test_the_captcha_is_checked_when_it_is_on(
     captcha = FakeCaptchaService(enabled=True)
     registration = make_registration_service(users, tenants, captcha, register_enabled=True)
 
-    await registration.register(a_request(code="AB12", uuid="u-1"))
+    await registration.register(a_request(captcha_answer="AB12", captcha_id="u-1"))
 
     assert captcha.calls == [("u-1", "AB12")]
 
@@ -135,7 +141,7 @@ async def test_a_wrong_captcha_stops_the_registration(
     registration = make_registration_service(users, tenants, captcha, register_enabled=True)
 
     with pytest.raises(CaptchaMismatch):
-        await registration.register(a_request(code="nope", uuid="u-1"))
+        await registration.register(a_request(captcha_answer="nope", captcha_id="u-1"))
 
     assert users.created == []
     assert tenants.calls == []

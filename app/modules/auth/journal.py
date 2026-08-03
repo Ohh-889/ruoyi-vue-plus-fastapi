@@ -30,7 +30,7 @@ UNKNOWN_FAILURE_MESSAGE = "登录失败"
 class Caller:
     """这次请求是从哪儿来的。登录日志要记，其余流程用不到。
 
-    在 `dependencies.py` 里从 Request 取，用例只认这个结构 —— 服务层不 import fastapi。
+    在 `api/deps.py` 里从 Request 取，用例只认这个结构 —— 服务层不 import fastapi。
     """
 
     ip: str | None = None

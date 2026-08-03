@@ -59,15 +59,15 @@ class UserService:
         self._repository = repository
         self._depts = depts
 
-    async def authenticate(
-        self, *, tenant_id: str, username: str, password: str
-    ) -> AuthenticatedUser:
-        """校验账号密码，通过了返回身份，否则抛 `BadCredentials`。
+    async def verify_credentials(self, *, tenant_id: str, username: str, password: str) -> int:
+        """校验账号密码，对得上返回用户 id，否则抛 `BadCredentials`。
 
         账号不存在和密码不对抛的是同一个异常，异常消息里也不写是哪一种。分开的话，调用方
         只要比对文案就能把库里有哪些账号名枚举出来。
 
-        密码先验、状态后验。反过来的话，不知道密码的人也能试出哪些账号被停用了。
+        **账号能不能登不在这里判**，拿到 id 的调用方接着走 `get_active`。判在这里的话，
+        "账号已停用"会落进调用方圈住这一步的那些计数里（比如连错锁定），被当成一次输错密码。
+        顺序仍然是密码先验、状态后验：不知道密码的人试不出哪些账号被停用了。
         """
         user = await self._repository.find_by_username(tenant_id, username)
         if user is None:
@@ -79,8 +79,7 @@ class UserService:
         if not verify_password(password, user.password):
             raise BadCredentials(username)
 
-        user.ensure_can_login()
-        return await self._with_dept(user)
+        return user.id
 
     async def get_active_by_email(self, tenant_id: str, email: str) -> AuthenticatedUser:
         """邮箱登录用：拿邮箱换一个当前可用的用户。
@@ -106,8 +105,8 @@ class UserService:
     async def get_active(self, user_id: int) -> AuthenticatedUser:
         """按 id 取一个当前可用的用户。
 
-        续签令牌时用。停用和删号是靠这一步生效的：会话记录躺在 redis 里不会自己失效，
-        重新查一遍库，被停掉的账号最多再撑一个访问令牌的有效期。
+        密码登录验完密码接着走这里，续签令牌也走这里。停用和删号是靠这一步生效的：会话记录
+        躺在 redis 里不会自己失效，重新查一遍库，被停掉的账号最多再撑一个访问令牌的有效期。
         """
         user = await self._repository.find_by_id(user_id)
         if user is None:

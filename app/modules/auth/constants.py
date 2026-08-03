@@ -14,9 +14,8 @@ class GrantType(StrEnum):
     取值要和 `sys_client.grant_type` 里存的字符串对上：客户端那一列决定"这个端开通了什么"，
     这个枚举决定"服务端做了什么"，两者都满足才登得进来。
 
-    加一种登录方式要改三处，缺一处就跑不起来：这里加一个成员、`schemas.py` 加一个请求体
-    变体、`dependencies.py` 的注册表加一行实现。tests/modules/auth/test_strategies.py
-    会盯着后两处配不配套。
+    加一种登录方式要改的地方列在 README，缺一处就跑不起来。漏掉凭据、策略、注册表这三处
+    的任何一处，tests/modules/auth/test_strategies.py 会红。
     """
 
     PASSWORD = "password"
@@ -38,7 +37,8 @@ USERNAME_MAX_LENGTH = 30
 # 不能是纯数字，否则加手机号登录时分不出用户输的是账号还是号码。
 USERNAME_PATTERN = r"^[A-Za-z][A-Za-z0-9_-]*$"
 
-# 密码长度，同样对齐 RuoYi。上限还要再受 bcrypt 的 72 字节限制约束（见 schemas.py），
+# 密码长度，同样对齐 RuoYi。上限还要再受 bcrypt 的 72 字节限制约束（见
+# schemas/register_request.py 的 password_fits_bcrypt），
 # 30 个汉字换算成 utf-8 是 90 字节，光靠字符数拦不住。
 PASSWORD_MIN_LENGTH = 5
 PASSWORD_MAX_LENGTH = 30

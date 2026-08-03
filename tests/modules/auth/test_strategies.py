@@ -1,6 +1,6 @@
-"""登录方式的分派：请求体变体、GrantType、策略注册表三者必须配套。
+"""登录方式的分派：请求体变体、凭据、GrantType、策略注册表四者必须配套。
 
-这三处是加一种登录方式要改的全部地方。RuoYi 靠"容器里有没有这个 bean"在运行时发现漏配，
+这四处是加一种登录方式要改的全部地方。RuoYi 靠"容器里有没有这个 bean"在运行时发现漏配，
 这里靠下面这几条在提交前发现。
 """
 
@@ -11,9 +11,9 @@ from typing import Annotated, get_args
 import pytest
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
+from app.modules.auth.api.deps import get_login_strategies
+from app.modules.auth.api.v1.schemas import LoginRequest
 from app.modules.auth.constants import GrantType
-from app.modules.auth.dependencies import get_login_strategies
-from app.modules.auth.schemas import LoginRequest
 
 from .conftest import (
     ALICE_EMAIL,
@@ -22,6 +22,7 @@ from .conftest import (
     FakeEmailCodeService,
     FakeUserService,
     a_lockout,
+    make_email_login,
 )
 
 
@@ -42,8 +43,8 @@ def strategy_registry() -> dict[GrantType, object]:
         get_login_strategies(
             FakeUserService(),  # type: ignore[arg-type]
             FakeCaptchaService(enabled=False),  # type: ignore[arg-type]
-            FakeEmailCodeService(),  # type: ignore[arg-type]
             a_lockout(),
+            make_email_login(FakeUserService(), FakeEmailCodeService()),
         )
     )
 
@@ -58,6 +59,14 @@ def test_every_grant_type_is_implemented() -> None:
     assert set(GrantType) == set(strategy_registry())
 
 
+def test_every_entry_is_really_a_strategy() -> None:
+    """注册表是按位置装配的，实参顺序错了照样建得出一个键齐全的 dict —— 上面两条只看键，
+    值是什么它们发现不了，直到某次登录在 `identify` 上炸掉。"""
+    registry = strategy_registry()
+
+    assert all(callable(getattr(strategy, "identify", None)) for strategy in registry.values())
+
+
 def test_an_unknown_grant_type_is_refused_by_the_request_body() -> None:
     """支持哪几种由联合的成员决定，代码里没有第二处清单。"""
     with pytest.raises(ValidationError) as caught:
@@ -69,30 +78,43 @@ def test_an_unknown_grant_type_is_refused_by_the_request_body() -> None:
     assert "password" in str(caught.value)
 
 
-@pytest.mark.parametrize(
-    ("body", "expected"),
-    [
-        (
-            {"grantType": "password", "clientId": PC_CLIENT_ID, "userName": "a", "password": "b"},
-            GrantType.PASSWORD,
-        ),
-        (
-            {
-                "grantType": "email",
-                "clientId": PC_CLIENT_ID,
-                "email": ALICE_EMAIL,
-                "emailCode": "123456",
-            },
-            GrantType.EMAIL,
-        ),
-    ],
-)
+# 每种方式一个能通过校验的最小请求体
+LOGIN_BODIES = [
+    (
+        {"grantType": "password", "clientId": PC_CLIENT_ID, "userName": "a", "password": "b"},
+        GrantType.PASSWORD,
+    ),
+    (
+        {
+            "grantType": "email",
+            "clientId": PC_CLIENT_ID,
+            "email": ALICE_EMAIL,
+            "emailCode": "123456",
+        },
+        GrantType.EMAIL,
+    ),
+]
+
+
+@pytest.mark.parametrize(("body", "expected"), LOGIN_BODIES)
 def test_the_body_is_parsed_into_the_variant_its_tag_names(
     body: dict[str, str], expected: GrantType
 ) -> None:
     parsed = TypeAdapter(LoginRequest).validate_python(body)
 
     assert parsed.grant_type == expected
+
+
+@pytest.mark.parametrize(("body", "expected"), LOGIN_BODIES)
+def test_a_body_turns_into_credentials_for_its_own_grant_type(
+    body: dict[str, str], expected: GrantType
+) -> None:
+    """请求体和凭据是两套类型，`to_credentials` 翻错的话登录会拿另一种方式的策略去认人，
+    而上面那几条只看请求体，发现不了。"""
+    credentials = TypeAdapter(LoginRequest).validate_python(body).to_credentials()
+
+    assert credentials.grant_type == expected
+    assert expected in strategy_registry()
 
 
 def test_a_body_missing_its_own_required_fields_is_refused() -> None:

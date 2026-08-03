@@ -22,12 +22,12 @@ from fakeredis import FakeAsyncRedis, FakeServer
 from fastapi.testclient import TestClient
 
 from app.main import app
-from app.modules.auth.constants import GrantType
-from app.modules.auth.dependencies import (
+from app.modules.auth.api.deps import (
     get_auth_service,
     get_email_login,
     get_registration_service,
 )
+from app.modules.auth.constants import GrantType
 from app.modules.auth.journal import LoginJournal
 from app.modules.auth.lockout import LoginLockout
 from app.modules.auth.registration import RegistrationService
@@ -62,7 +62,8 @@ class FakeUserService:
         user_count: int = 0,
         new_user_id: int = 42,
         user: AuthenticatedUser = ALICE,
-        authenticate_error: Exception | None = None,
+        user_id: int = ALICE.id,
+        credentials_error: Exception | None = None,
         get_active_error: Exception | None = None,
         by_email_error: Exception | None = None,
         has_email: bool = True,
@@ -71,7 +72,8 @@ class FakeUserService:
         self.user_count = user_count
         self.new_user_id = new_user_id
         self.user = user
-        self.authenticate_error = authenticate_error
+        self.user_id = user_id
+        self.credentials_error = credentials_error
         self.get_active_error = get_active_error
         self.by_email_error = by_email_error
         self.has_email = has_email
@@ -79,7 +81,7 @@ class FakeUserService:
         self.admin_checks: list[int] = []
         self.counted: list[str] = []
         self.created: list[dict[str, str]] = []
-        self.authenticated: list[dict[str, str]] = []
+        self.verified: list[dict[str, str]] = []
         self.fetched: list[int] = []
         self.logins: list[tuple[int, str | None]] = []
         self.by_email: list[tuple[str, str]] = []
@@ -93,15 +95,11 @@ class FakeUserService:
         self.created.append({"tenant_id": tenant_id, "username": username, "password": password})
         return self.new_user_id
 
-    async def authenticate(
-        self, *, tenant_id: str, username: str, password: str
-    ) -> AuthenticatedUser:
-        self.authenticated.append(
-            {"tenant_id": tenant_id, "username": username, "password": password}
-        )
-        if self.authenticate_error is not None:
-            raise self.authenticate_error
-        return self.user
+    async def verify_credentials(self, *, tenant_id: str, username: str, password: str) -> int:
+        self.verified.append({"tenant_id": tenant_id, "username": username, "password": password})
+        if self.credentials_error is not None:
+            raise self.credentials_error
+        return self.user_id
 
     async def get_active(self, user_id: int) -> AuthenticatedUser:
         self.fetched.append(user_id)

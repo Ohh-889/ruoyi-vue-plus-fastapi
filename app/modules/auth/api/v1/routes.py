@@ -7,6 +7,10 @@
 
 接口层只做三件事：解析入参、调用例、转响应。注册开没开、验证码验不验、令牌认不认，都在
 service 里。
+
+用例收发的都是 `credentials/` / `registration.py` / `online.py` 里的内部类型，这里那几行
+`to_*()` / `from_*()` 就是契约和用例之间的全部接触面。出 v2 时新建一个 `api/v2/`，
+`service.py` 一行不用动。
 """
 
 from __future__ import annotations
@@ -20,7 +24,7 @@ from app.core.crypto import CryptoRoute, api_encrypt
 from app.core.operlog import BusinessType, OperLogRoute, oper_log
 from app.core.pagination import Page
 from app.core.response import R
-from app.modules.auth.dependencies import (
+from app.modules.auth.api.deps import (
     AuthServiceDep,
     BearerTokenDep,
     CallerDep,
@@ -29,8 +33,7 @@ from app.modules.auth.dependencies import (
     RegistrationServiceDep,
     SuperAdminDep,
 )
-from app.modules.auth.online import UserOnline
-from app.modules.auth.schemas import (
+from app.modules.auth.api.v1.schemas import (
     EmailCodeRequest,
     LoginRequest,
     LoginTokenResponse,
@@ -39,6 +42,7 @@ from app.modules.auth.schemas import (
     RegisterRequest,
     RegisterResponse,
     UserInfoResponse,
+    UserOnline,
 )
 
 
@@ -66,7 +70,8 @@ async def login(
     body: LoginRequest, caller: CallerDep, service: AuthServiceDep
 ) -> R[LoginTokenResponse]:
     """账号密码或邮箱验证码登录，按 `grantType` 分派，两种方式的响应体一样。"""
-    return R.ok(await service.login(body, caller=caller), msg="登录成功")
+    tokens = await service.login(body.to_credentials(), caller=caller)
+    return R.ok(LoginTokenResponse.from_tokens(tokens), msg="登录成功")
 
 
 @router.post("/email/code", response_model=R[None], summary="发送邮箱登录验证码")
@@ -75,7 +80,7 @@ async def login(
 @oper_log("用户认证", business_type=BusinessType.INSERT)
 async def send_email_code(body: EmailCodeRequest, email_login: EmailLoginDep) -> R[None]:
     """给邮箱发登录验证码。地址没注册时也回成功，不告诉调用方存不存在。"""
-    await email_login.send_code(body)
+    await email_login.send_code(body.email, tenant_id=body.tenant_id)
     return R.ok(msg="验证码已发送")
 
 
@@ -91,7 +96,7 @@ async def logout(token: BearerTokenDep, caller: CallerDep, service: AuthServiceD
 async def refresh_token(
     body: RefreshTokenRequest, service: AuthServiceDep
 ) -> R[LoginTokenResponse]:
-    return R.ok(await service.refresh(body.refresh_token))
+    return R.ok(LoginTokenResponse.from_tokens(await service.refresh(body.refresh_token)))
 
 
 # 查询接口不标 @oper_log
@@ -104,7 +109,8 @@ async def get_user_info(session: CurrentUserDep) -> R[UserInfoResponse]:
 @router.get("/online", response_model=R[list[UserOnline]], summary="我的在线设备")
 async def list_online(session: CurrentUserDep, service: AuthServiceDep) -> R[list[UserOnline]]:
     """当前账号还登着的设备，最近登录的排在前面，`isCurrent` 标出本机。"""
-    return R.ok(await service.list_devices(session))
+    devices = await service.list_devices(session)
+    return R.ok([UserOnline.from_device(online, session) for online in devices])
 
 
 # 带固定路径的几条都要声明在 /online/{token_id} 前面：FastAPI 按声明顺序匹配，反过来的话
@@ -125,7 +131,14 @@ async def list_tenant_online(
 
     分页和筛选条件都在 `OnlineQuery` 一个模型里，不能拆成几个参数，理由见那个类。
     """
-    return R.ok(await service.list_tenant_devices(admin.tenant_id, query))
+    page = await service.list_tenant_devices(admin.tenant_id, query.to_filter())
+    return R.ok(
+        Page.of(
+            [UserOnline.from_device(online) for online in page.records],
+            total=page.total,
+            query=query,
+        )
+    )
 
 
 # 查询接口不标 @oper_log
@@ -138,7 +151,8 @@ async def list_user_online(
     user_id: int, admin: SuperAdminDep, service: AuthServiceDep
 ) -> R[list[UserOnline]]:
     """管理端查别人的在线设备。只能查本租户的账号——`tenant_id` 取自调用者自己的会话。"""
-    return R.ok(await service.list_user_devices(admin.tenant_id, user_id))
+    devices = await service.list_user_devices(admin.tenant_id, user_id)
+    return R.ok([UserOnline.from_device(online) for online in devices])
 
 
 @router.delete("/online/user/{user_id}", response_model=R[int], summary="强退某个账号")
@@ -165,4 +179,5 @@ async def kick_device(token_id: str, session: CurrentUserDep, service: AuthServi
 async def register(
     body: RegisterRequest, caller: CallerDep, service: RegistrationServiceDep
 ) -> R[RegisterResponse]:
-    return R.ok(await service.register(body, caller=caller), msg="注册成功")
+    account = await service.register(body.to_registration(), caller=caller)
+    return R.ok(RegisterResponse.from_account(account), msg="注册成功")

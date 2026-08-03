@@ -146,52 +146,57 @@ async def test_counting_delegates_to_the_repository(
 
 
 async def registered(service: UserService, **overrides: str) -> int:
-    """走 create 建一个人，密码就是真哈希，authenticate 才算真的验过。"""
+    """走 create 建一个人，密码就是真哈希，verify_credentials 才算真的验过。"""
     params = {"tenant_id": "000000", "username": "alice", "password": "s3cret"}
     return await service.create(**{**params, **overrides})  # type: ignore[arg-type]
 
 
-async def test_the_right_password_returns_the_identity(service: UserService) -> None:
+async def test_the_right_password_returns_the_user_id(service: UserService) -> None:
     user_id = await registered(service)
 
-    identity = await service.authenticate(tenant_id="000000", username="alice", password="s3cret")
+    verified = await service.verify_credentials(
+        tenant_id="000000", username="alice", password="s3cret"
+    )
 
-    assert identity.id == user_id
-    assert identity.username == "alice"
-    assert identity.tenant_id == "000000"
+    assert verified == user_id
 
 
 async def test_a_wrong_password_is_refused(service: UserService) -> None:
     await registered(service)
 
     with pytest.raises(BadCredentials):
-        await service.authenticate(tenant_id="000000", username="alice", password="nope")
+        await service.verify_credentials(tenant_id="000000", username="alice", password="nope")
 
 
 async def test_an_unknown_account_is_refused_the_same_way(service: UserService) -> None:
     """和密码错抛同一个异常。分开的话，比对文案就能把库里的账号名枚举出来。"""
     with pytest.raises(BadCredentials):
-        await service.authenticate(tenant_id="000000", username="nobody", password="s3cret")
+        await service.verify_credentials(tenant_id="000000", username="nobody", password="s3cret")
 
 
 async def test_an_account_from_another_tenant_cannot_log_in_here(service: UserService) -> None:
     await registered(service, tenant_id="000001")
 
     with pytest.raises(BadCredentials):
-        await service.authenticate(tenant_id="000000", username="alice", password="s3cret")
+        await service.verify_credentials(tenant_id="000000", username="alice", password="s3cret")
 
 
-async def test_a_disabled_account_is_refused_after_the_password_checks_out(
+async def test_the_account_status_is_not_checked_along_with_the_password(
     service: UserService, async_session: AsyncSession
 ) -> None:
-    """先验密码再看状态：反过来的话，不知道密码的人也能试出哪些账号被停用了。"""
-    await registered(service)
+    """停用不在这一步拦。调用方把这一步圈进连错锁定里，判在这里就成了一次"输错密码"。"""
+    user_id = await registered(service)
     user = (await rows_in_session(async_session))[0]
     user.status = Status.DISABLED
     await async_session.commit()
 
+    verified = await service.verify_credentials(
+        tenant_id="000000", username="alice", password="s3cret"
+    )
+
+    assert verified == user_id
     with pytest.raises(UserDisabled):
-        await service.authenticate(tenant_id="000000", username="alice", password="s3cret")
+        await service.get_active(user_id)
 
 
 async def test_a_soft_deleted_account_cannot_log_in(
@@ -203,7 +208,7 @@ async def test_a_soft_deleted_account_cannot_log_in(
     await async_session.commit()
 
     with pytest.raises(BadCredentials):
-        await service.authenticate(tenant_id="000000", username="alice", password="s3cret")
+        await service.verify_credentials(tenant_id="000000", username="alice", password="s3cret")
 
 
 async def test_an_account_with_no_password_yet_cannot_log_in(
@@ -214,7 +219,7 @@ async def test_an_account_with_no_password_yet_cannot_log_in(
     await async_session.commit()
 
     with pytest.raises(BadCredentials):
-        await service.authenticate(tenant_id="000000", username="bob", password="")
+        await service.verify_credentials(tenant_id="000000", username="bob", password="")
 
 
 # --- 续签时重新取用户 ---------------------------------------------------------

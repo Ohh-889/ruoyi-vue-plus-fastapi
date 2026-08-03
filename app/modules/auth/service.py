@@ -16,10 +16,10 @@ from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from app.core.pagination import Page
 from app.core.useragent import parse as parse_user_agent
 from app.infra.ipregion import get_ip_region
 from app.modules.auth.constants import GrantType
+from app.modules.auth.credentials import LoginCredentials
 from app.modules.auth.exceptions import (
     AccessTokenExpired,
     AccessTokenRotated,
@@ -36,12 +36,13 @@ from app.modules.auth.journal import (
     LoginJournal,
     failure_message,
 )
-from app.modules.auth.online import UserOnline
+from app.modules.auth.online import DeviceFilter, DevicePage
 from app.modules.auth.repository import TokenRepository
-from app.modules.auth.schemas import LoginRequest, LoginTokenResponse, OnlineQuery
 from app.modules.auth.session import (
     AuthSession,
     DeviceSession,
+    IssuedTokens,
+    OnlineDevice,
     RefreshRecord,
     digest,
     new_sid,
@@ -52,6 +53,14 @@ from app.modules.client.service import AuthorizedClient, ClientService
 from app.modules.logininfor.constants import LoginStatus
 from app.modules.tenant.service import TenantService
 from app.modules.user.service import AuthenticatedUser, UserService
+
+
+def _logged_in_before(one: OnlineDevice, other: OnlineDevice) -> bool:
+    """one 那次登录是不是比 other 早。
+
+    同一刻的两次登录靠 sid 分出先后，否则它们会互相放过对方，设备数会比上限多出一台。
+    """
+    return (one.device.login_at, one.sid) < (other.device.login_at, other.sid)
 
 
 def _client_of(record: AuthSession | RefreshRecord) -> AuthorizedClient | None:
@@ -74,8 +83,8 @@ class AuthService:
         journal: LoginJournal,
         tokens: TokenRepository,
         # 值写成 LoginStrategy[Any]：注册表是按运行时的 tag 取实现的，每个实现只认自己那
-        # 一种请求体，"取出来的正好配得上这次的请求体"静态类型表达不了，保证它的是
-        # schemas 里的 discriminator。
+        # 一种凭据，"取出来的正好配得上这次的凭据"静态类型表达不了。保证它的是凭据类和
+        # 策略在注册表里成对出现，由 test_strategies.py 盯着。
         strategies: Mapping[GrantType, LoginStrategy[Any]],
         *,
         access_ttl: timedelta,
@@ -95,8 +104,8 @@ class AuthService:
         self._track_last_seen = track_last_seen
 
     async def login(
-        self, request: LoginRequest, *, caller: Caller = UNKNOWN_CALLER
-    ) -> LoginTokenResponse:
+        self, credentials: LoginCredentials, *, caller: Caller = UNKNOWN_CALLER
+    ) -> IssuedTokens:
         """登录，成功后签发一对令牌。
 
         校验顺序：客户端 → 租户 → 这种方式自己的凭据。客户端在最前面：一个没登记或者被停掉
@@ -110,18 +119,20 @@ class AuthService:
         """
         client: AuthorizedClient | None = None
         try:
-            client = await self._clients.ensure_grant_allowed(request.client_id, request.grant_type)
-            await self._tenants.ensure_usable(request.tenant_id)
+            client = await self._clients.ensure_grant_allowed(
+                credentials.client_id, credentials.grant_type
+            )
+            await self._tenants.ensure_usable(credentials.tenant_id)
 
-            # 取得出来是 schemas 里那个 discriminator 保证的：请求体能构造出来，就说明这个
-            # grant_type 有对应的变体，而变体和实现配不配套由 test_strategies.py 盯着。
-            user = await self._strategies[request.grant_type].identify(request)
+            # 取得出来是凭据类型保证的：一种凭据只对应一种 grant_type，而每种 grant_type
+            # 在注册表里都有实现，由 test_strategies.py 盯着。
+            user = await self._strategies[credentials.grant_type].identify(credentials)
         except Exception as exc:
             # 只记一笔就原样上抛，异常该怎么变成 HTTP 还是异常处理器的事。这里捕获 Exception
             # 而不是某个基类：任何一种失败都值得记，包括我们没预料到的那种。
             await self._journal.record(
-                tenant_id=request.tenant_id,
-                username=request.identity,
+                tenant_id=credentials.tenant_id,
+                username=credentials.identity,
                 status=LoginStatus.FAIL,
                 message=failure_message(exc),
                 caller=caller,
@@ -144,11 +155,11 @@ class AuthService:
 
         # 先签发再挤设备，顺序不能反：刚登录的这台是最新的一台，它必须留下，被挤掉的是别人。
         sid = new_sid()
-        token = await self._issue(user, client, sid=sid, caller=caller)
+        tokens = await self._issue(user, client, sid=sid, caller=caller)
         await self._make_room(user.tenant_id, user.id, keep_sid=sid, client=client)
-        return token
+        return tokens
 
-    async def refresh(self, refresh_token: str) -> LoginTokenResponse:
+    async def refresh(self, refresh_token: str) -> IssuedTokens:
         """拿刷新令牌换一对新的。
 
         旧的两张当场作废，所以一张刷新令牌只能用一次；被偷走的那张一旦被真正的用户先用掉，
@@ -159,28 +170,38 @@ class AuthService:
 
         换发的令牌仍然挂在原来那个 sid 下：同一台设备一路轮换，不新开一次登录。设备已经被
         下线时这里签不出来，见 `_issue`。
+
+        取出刷新令牌之后任何一步失败，这条会话整条作废，见下面那段 except。
         """
         record = await self._tokens.take_refresh(digest(refresh_token))
         if record is None:
             raise InvalidRefreshToken("刷新令牌不存在或已经用过")
 
-        await self._tokens.rotate_access(record.access_digest)
-        await self._tenants.ensure_usable(record.tenant_id)
-        user = await self._users.get_active(record.user_id)
+        try:
+            await self._tokens.rotate_access(record.access_digest)
+            await self._tenants.ensure_usable(record.tenant_id)
+            user = await self._users.get_active(record.user_id)
 
-        # 设备记录要原样带进换发的令牌里：登录时间、IP、浏览器说的是"这次登录"，不能被
-        # 每半小时一次的续签改写，否则在线列表里每台设备的登录时间都是刚刚。
-        previous = await self._tokens.load_device(record.sid) if record.sid else None
-        if record.sid and previous is None:
-            raise DeviceKicked("这台设备已经被下线")
+            # 设备记录要原样带进换发的令牌里：登录时间、IP、浏览器说的是"这次登录"，不能被
+            # 每半小时一次的续签改写，否则在线列表里每台设备的登录时间都是刚刚。
+            previous = await self._tokens.load_device(record.sid) if record.sid else None
+            if record.sid and previous is None:
+                raise DeviceKicked("这台设备已经被下线")
 
-        # 加设备索引之前签发的刷新令牌没有 sid，给它开一台新设备。当成"已被下线"的话，
-        # 升级上线的那一刻，所有还登着的人都会在下一次续签时被踢回登录页。
-        sid = record.sid or new_sid()
+            # 加设备索引之前签发的刷新令牌没有 sid，给它开一台新设备。当成"已被下线"的话，
+            # 升级上线的那一刻，所有还登着的人都会在下一次续签时被踢回登录页。
+            sid = record.sid or new_sid()
 
-        # 客户端不重查，原样带过去。这里没有 clientId 可校验，重查也只是拿同一行数据；
-        # "续签时客户端被停用了还能不能续"是另一件事，见 README 的缺口。
-        return await self._issue(user, _client_of(record), sid=sid, previous=previous)
+            # 客户端不重查，原样带过去。这里没有 clientId 可校验，重查也只是拿同一行数据；
+            # "续签时客户端被停用了还能不能续"是另一件事，见 README 的缺口。
+            return await self._issue(user, _client_of(record), sid=sid, previous=previous)
+        except Exception:
+            # 走到这里时两张令牌都已经作废了，设备记录和两份在线索引却还在，指着两个已经不
+            # 存在的摘要挂到刷新令牌到期为止——列表里就多出一台点不动的设备。把这条会话收
+            # 干净，账号被停用那种情况下也不会留下一条"还在线"的假记录。
+            if record.sid:
+                await self._tokens.revoke(record.tenant_id, record.user_id, record.sid)
+            raise
 
     async def logout(self, token: str, *, caller: Caller = UNKNOWN_CALLER) -> None:
         """登出，把这次登录的两张令牌一起删掉。
@@ -248,14 +269,13 @@ class AuthService:
 
     # --- 在线设备 -----------------------------------------------------------
 
-    async def list_devices(self, me: AuthSession) -> list[UserOnline]:
+    async def list_devices(self, me: AuthSession) -> list[OnlineDevice]:
         """当前用户还登着的设备，最近登录的排在前面。
 
         只列自己的。管理员强退别人是另一件事，那要先解决 user 模块和本模块的依赖方向，
         见 README 的缺口。
         """
-        devices = await self._tokens.list_devices(me.tenant_id, me.user_id)
-        return [UserOnline.from_device(online, me) for online in devices]
+        return await self._tokens.list_devices(me.tenant_id, me.user_id)
 
     async def kick_device(self, me: AuthSession, sid: str) -> None:
         """下线自己名下的某一台设备，也可以是当前这台。
@@ -269,28 +289,24 @@ class AuthService:
         """下线除当前这台之外的所有设备，返回下线了几台。"""
         return await self._tokens.revoke_others(me.tenant_id, me.user_id, keep_sid=me.sid)
 
-    async def list_user_devices(self, tenant_id: str, user_id: int) -> list[UserOnline]:
+    async def list_user_devices(self, tenant_id: str, user_id: int) -> list[OnlineDevice]:
         """某个账号的在线设备。管理端查别人用，没有"本机"这个概念。"""
-        devices = await self._tokens.list_devices(tenant_id, user_id)
-        return [UserOnline.from_device(online) for online in devices]
+        return await self._tokens.list_devices(tenant_id, user_id)
 
-    async def list_tenant_devices(self, tenant_id: str, query: OnlineQuery) -> Page[UserOnline]:
+    async def list_tenant_devices(self, tenant_id: str, criteria: DeviceFilter) -> DevicePage:
         """整个租户还在线的会话，最近登录的在前。管理端的在线用户列表。
 
         筛选和分页都在读完之后做。索引里可能有已经过期的 sid，只有把设备读出来才知道哪些
         还活着，所以按 ZSET 下标分页会每页都少几条、总数也对不上。
         """
-        devices = [
-            UserOnline.from_device(online)
-            for online in await self._tokens.list_tenant_devices(tenant_id)
-        ]
-        if query.ip:
-            devices = [device for device in devices if device.ip_address == query.ip]
-        if query.username:
-            devices = [device for device in devices if device.username == query.username]
+        devices = await self._tokens.list_tenant_devices(tenant_id)
+        if criteria.ip:
+            devices = [online for online in devices if online.device.ip == criteria.ip]
+        if criteria.username:
+            devices = [online for online in devices if online.device.username == criteria.username]
 
-        page = devices[query.offset : query.offset + query.size]
-        return Page.of(page, total=len(devices), query=query)
+        page = devices[criteria.offset : criteria.offset + criteria.size]
+        return DevicePage(records=page, total=len(devices))
 
     async def kick_user(self, tenant_id: str, user_id: int) -> int:
         """下线一个账号的全部设备，返回下线了几台。
@@ -307,29 +323,39 @@ class AuthService:
     ) -> None:
         """新登录之后，把该让位的设备挤下线。两条规则各自可以单独开关。
 
-        都在签发之后跑，所以刚登录的这台已经在列表里，`keep_sid` 保证它不会挤掉自己。
-        只查一次在线列表，两条规则共用。
+        都在签发之后跑，所以刚登录的这台已经在列表里。只查一次在线列表，两条规则共用。
+
+        **只挤比自己旧的那些。** 同一个账号两次登录几乎同时完成时，两边各自读到的列表里都
+        有对方，光凭"不是我自己"来筛，同端互斥会让两台互相挤掉，两个人都是刚登录就掉线。
+        按登录时间比，最新的那次登录一定留得下来。
         """
         if self._max_devices <= 0 and not self._exclusive_device_type:
             return
 
         devices = await self._tokens.list_devices(tenant_id, user_id)
-        victims: list[str] = []
+        mine = next((online for online in devices if online.sid == keep_sid), None)
+        if mine is None:
+            # 这台已经被更新的一次登录挤掉了，那就轮不到它挤别人
+            return
+
+        victims: dict[str, OnlineDevice] = {}
 
         # 同端互斥：同一种设备类型上只留最新的那次登录，手机和电脑仍然并存。
         # device_type 为空时不判——那说明这次登录没带客户端，无从知道它算哪一类端。
         if self._exclusive_device_type and client is not None and client.device_type:
-            victims += [
-                online.sid for online in devices if online.device.device_type == client.device_type
-            ]
+            victims |= {
+                online.sid: online
+                for online in devices
+                if online.device.device_type == client.device_type
+            }
 
         # 数量上限：list_devices 最近登录的在前，超编的就是尾巴上那几台。
         if self._max_devices > 0:
-            victims += [online.sid for online in devices[self._max_devices :]]
+            victims |= {online.sid: online for online in devices[self._max_devices :]}
 
-        for sid in dict.fromkeys(victims):
-            if sid != keep_sid:
-                await self._tokens.revoke(tenant_id, user_id, sid)
+        for online in victims.values():
+            if _logged_in_before(online, mine):
+                await self._tokens.revoke(tenant_id, user_id, online.sid)
 
     # --- 签发 ---------------------------------------------------------------
 
@@ -341,7 +367,7 @@ class AuthService:
         sid: str,
         caller: Caller = UNKNOWN_CALLER,
         previous: DeviceSession | None = None,
-    ) -> LoginTokenResponse:
+    ) -> IssuedTokens:
         """签发一对令牌，挂在 sid 这台设备下。登录和续签共用，两条路发出来的东西必须完全一样。
 
         客户端信息一路带进会话和刷新记录：登出要记进登录日志，在线设备列表也要显示它。
@@ -402,8 +428,8 @@ class AuthService:
             # 缝里。仓储那边靠一段脚本把"设备还在吗"和"写令牌"焊成一步，缝里的踢人不会白踢。
             raise DeviceKicked("这台设备已经被下线")
 
-        return LoginTokenResponse(
-            token=access,
+        return IssuedTokens(
+            access_token=access,
             refresh_token=refresh,
             expires_in=int(self._access_ttl.total_seconds()),
             refresh_expires_in=int(self._tokens.refresh_ttl.total_seconds()),

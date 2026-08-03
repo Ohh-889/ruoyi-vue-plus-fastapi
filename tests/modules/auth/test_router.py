@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from app.core.codes import Code
 from app.main import app
-from app.modules.auth.dependencies import (
+from app.modules.auth.api.deps import (
     get_auth_service,
     get_email_login,
     get_registration_service,
@@ -165,7 +165,7 @@ def test_the_client_fields_are_required(
     response = post_encrypted(auth_client, f"{v1_prefix}/auth/login", body)
 
     assert response.status_code == 422
-    assert users.authenticated == []
+    assert users.verified == []
 
 
 def test_a_grant_type_nobody_implements_is_rejected(
@@ -178,7 +178,7 @@ def test_a_grant_type_nobody_implements_is_rejected(
     response = login(auth_client, v1_prefix, grantType="sms")
 
     assert response.status_code == 422
-    assert users.authenticated == []
+    assert users.verified == []
 
 
 # --- 邮箱验证码登录 -----------------------------------------------------------
@@ -343,7 +343,7 @@ def test_bad_credentials_are_a_401_without_a_flow_code(
     client: TestClient, v1_prefix: str, tokens: TokenRepository
 ) -> None:
     """登录失败只该弹个 msg。给 8888 的话，登录页会拿它再触发一次"跳登录页"。"""
-    users = FakeUserService(authenticate_error=BadCredentials("alice"))
+    users = FakeUserService(credentials_error=BadCredentials("alice"))
     refusing = make_service(users, FakeTenantService(), FakeCaptchaService(enabled=False), tokens)
     app.dependency_overrides[get_auth_service] = lambda: refusing
 

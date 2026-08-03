@@ -1,0 +1,41 @@
+"""访问令牌指向的那条记录。"""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from pydantic import BaseModel
+
+
+class AuthSession(BaseModel):
+    """一次登录的服务端记录，访问令牌指向它。
+
+    身份信息在这里存了一份副本，getUserInfo 就不用每次查库。代价是改了昵称要等换发令牌
+    才生效，这是刻意的取舍。
+    """
+
+    user_id: int
+    tenant_id: str
+    username: str
+    nickname: str
+    # 这次登录是哪台设备。用户在别处点"下线这台"时，靠它找回这两张令牌删掉。
+    # 有默认值是为了老会话：加这个字段之前签发的令牌反序列化时不能因此炸掉，它们只是
+    # 在在线列表里看不见，用到过期为止。
+    sid: str = ""
+    # 部门名，操作日志的 dept_name 从这里取。登录时查一次存下来，之后每个请求都不用再查。
+    # 代价是调岗之后要等换发令牌才更新，和昵称一样。
+    dept_name: str = ""
+    # 这次登录是从哪个端来的。存下来登出才记得出 client_key / device_type，在线会话列表
+    # 也要它们；只存 client_id 的话每次都得回头查一遍 sys_client。
+    # 三个都可选：老会话是在加这几个字段之前签发的，反序列化时不能因此炸掉。
+    client_id: str | None = None
+    client_key: str | None = None
+    device_type: str | None = None
+    issued_at: datetime
+    # 逻辑过期时间。key 自己的 TTL 比它长得多，理由见 repository.save。
+    expires_at: datetime
+    # 配套刷新令牌的摘要。登出时要连它一起删，否则人已经登出了，手里的刷新令牌还能换回来。
+    refresh_digest: str
+
+    def is_expired(self, now: datetime) -> bool:
+        return self.expires_at <= now

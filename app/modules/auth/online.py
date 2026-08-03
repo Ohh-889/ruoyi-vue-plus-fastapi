@@ -1,61 +1,39 @@
-"""在线会话的对外视图。
+"""在线会话列表的查询条件和结果。
 
-RuoYi 的 SysUserOnline 不是数据库实体，而是从 Redis 会话复制出来的在线用户信息。token_id
-在本项目中只表示不透明的会话标识，不能存放或返回可直接用于认证的 Bearer 令牌明文。
+对外那张表长什么样在 `api/v1/schemas/user_online.py`，这里只有用例自己要的形状。
 """
 
 from __future__ import annotations
 
-from datetime import datetime
+from dataclasses import dataclass
 
-from pydantic import BaseModel, ConfigDict, Field
-
-from app.modules.auth.session import AuthSession, OnlineDevice
+from app.modules.auth.session import OnlineDevice
 
 
-class UserOnline(BaseModel):
-    """一条当前在线会话记录。"""
+@dataclass(frozen=True, slots=True)
+class DeviceFilter:
+    """在线会话列表筛什么、取第几页。
 
-    model_config = ConfigDict(populate_by_name=True)
+    分页那两个字段和 `core.pagination.PageQuery` 重复了一遍。那个模型是对外的查询参数，
+    字段名对齐前端表格组件，用例不该长在它上面。
+    """
 
-    token_id: str = Field(alias="tokenId", description="不透明的会话标识")
-    dept_name: str | None = Field(None, alias="deptName", description="部门名称")
-    username: str = Field(alias="userName", description="用户账号")
-    client_key: str | None = Field(None, alias="clientKey", description="客户端标识")
-    device_type: str | None = Field(None, alias="deviceType", description="设备类型")
-    ip_address: str | None = Field(None, alias="ipaddr", description="登录IP地址")
-    login_location: str | None = Field(None, alias="loginLocation", description="登录地址")
-    browser: str | None = Field(None, description="浏览器类型")
-    os: str | None = Field(None, description="操作系统")
-    login_time: int = Field(alias="loginTime", description="登录时间，Unix毫秒时间戳")
-    # RuoYi 的在线列表是管理员看别人，下面两个字段它没有。
-    last_seen_time: int | None = Field(
-        None,
-        alias="lastSeenTime",
-        description="最近活跃时间，Unix毫秒时间戳。关掉 AUTH_TRACK_LAST_SEEN 时恒为登录时间",
-    )
-    # 用户看自己时必须标出哪台是本机，不然"下线这台"点下去的第一个后果可能是把自己踢了。
-    is_current: bool = Field(False, alias="isCurrent", description="是否为当前这台设备")
+    ip: str | None = None
+    username: str | None = None
+    current: int = 1
+    size: int = 10
 
-    @classmethod
-    def from_device(cls, online: OnlineDevice, me: AuthSession | None = None) -> UserOnline:
-        """`me` 是发起这次查询的人，用来标出本机；管理员查别人的会话时不传。"""
-        device = online.device
-        return cls(
-            token_id=online.sid,
-            dept_name=(me.dept_name or None) if me else None,
-            username=device.username,
-            client_key=device.client_key,
-            device_type=device.device_type,
-            ip_address=device.ip,
-            login_location=device.location or None,
-            browser=device.browser or None,
-            os=device.os or None,
-            login_time=_millis(device.login_at),
-            last_seen_time=_millis(online.last_seen) if online.last_seen else None,
-            is_current=me is not None and online.sid == me.sid,
-        )
+    @property
+    def offset(self) -> int:
+        return (self.current - 1) * self.size
 
 
-def _millis(moment: datetime) -> int:
-    return int(moment.timestamp() * 1000)
+@dataclass(frozen=True, slots=True)
+class DevicePage:
+    """筛选分页之后的一页在线会话。
+
+    `total` 是筛完的总条数，不是这一页的条数。分页控件要靠它算出一共有几页。
+    """
+
+    records: list[OnlineDevice]
+    total: int

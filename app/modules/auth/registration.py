@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from app.modules.auth.exceptions import RegistrationDisabled
 from app.modules.auth.journal import (
     REGISTER_MESSAGE,
@@ -14,11 +16,34 @@ from app.modules.auth.journal import (
     Caller,
     LoginJournal,
 )
-from app.modules.auth.schemas import RegisterRequest, RegisterResponse
 from app.modules.captcha.service import CaptchaService
 from app.modules.logininfor.constants import LoginStatus
 from app.modules.tenant.service import TenantService
 from app.modules.user.service import UserService
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Registration:
+    """注册一个账号要的东西。
+
+    和 `api/v1/schemas/register_request.py` 分开的理由，同 `credentials/`：那边是对外
+    契约，这边跟着用例走。
+    """
+
+    tenant_id: str
+    username: str
+    password: str
+    # 验证码关掉时不传。开着却没传，落到 verify 里就是查不到答案。
+    captcha_id: str | None = None
+    captcha_answer: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RegisteredAccount:
+    """注册出来的账号。注册不发令牌，调用方拿到之后自己去登录。"""
+
+    user_id: int
+    username: str
 
 
 class RegistrationService:
@@ -38,8 +63,8 @@ class RegistrationService:
         self._register_enabled = register_enabled
 
     async def register(
-        self, request: RegisterRequest, *, caller: Caller = UNKNOWN_CALLER
-    ) -> RegisterResponse:
+        self, registration: Registration, *, caller: Caller = UNKNOWN_CALLER
+    ) -> RegisteredAccount:
         """自助注册。
 
         校验顺序是有意的：先看开关，再验验证码，最后才查库。反过来的话，一个关着注册的
@@ -53,24 +78,26 @@ class RegistrationService:
 
         if self._captcha.enabled:
             # 开着验证码却没传，落到 verify 里就是查不到答案，报"验证码已失效"
-            await self._captcha.verify(request.uuid or "", request.code or "")
+            await self._captcha.verify(
+                registration.captcha_id or "", registration.captcha_answer or ""
+            )
 
-        used = await self._users.count_in_tenant(request.tenant_id)
-        await self._tenants.ensure_can_accept_new_user(request.tenant_id, used)
+        used = await self._users.count_in_tenant(registration.tenant_id)
+        await self._tenants.ensure_can_accept_new_user(registration.tenant_id, used)
 
         user_id = await self._users.create(
-            tenant_id=request.tenant_id,
-            username=request.username,
-            password=request.password,
+            tenant_id=registration.tenant_id,
+            username=registration.username,
+            password=registration.password,
         )
         # 只记成功的注册。失败的注册（账号名被占、验证码错）不进这张表：它记的是"谁在什么
         # 时候从哪儿进了系统"，一次没建成账号的尝试没有"谁"可记。RuoYi 那边记了，代价是
         # 表里混进一批 user_name 指向不存在账号的失败行。
         await self._journal.record(
-            tenant_id=request.tenant_id,
-            username=request.username,
+            tenant_id=registration.tenant_id,
+            username=registration.username,
             status=LoginStatus.SUCCESS,
             message=REGISTER_MESSAGE,
             caller=caller,
         )
-        return RegisterResponse(user_id=user_id, username=request.username)
+        return RegisteredAccount(user_id=user_id, username=registration.username)

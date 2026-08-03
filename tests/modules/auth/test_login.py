@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import asyncio
 from datetime import timedelta
+from typing import Any
 
 import pytest
 from fakeredis import FakeAsyncRedis
 
 from app.infra.ipregion import LOCAL_ADDRESS
+from app.modules.auth.credentials import EmailCredentials, PasswordCredentials
 from app.modules.auth.exceptions import (
     AccessTokenExpired,
     AccessTokenRotated,
@@ -22,14 +24,10 @@ from app.modules.auth.exceptions import (
     NotAuthenticated,
 )
 from app.modules.auth.journal import Caller
+from app.modules.auth.online import DeviceFilter
 from app.modules.auth.repository import TokenRepository
-from app.modules.auth.schemas import (
-    EmailCodeRequest,
-    EmailLoginRequest,
-    OnlineQuery,
-    PasswordLoginRequest,
-)
 from app.modules.auth.service import AuthService
+from app.modules.auth.session import OnlineDevice
 from app.modules.auth.strategies import EmailLogin
 from app.modules.captcha.exceptions import CaptchaMismatch
 from app.modules.client.exceptions import ClientDisabled, ClientNotFound, GrantTypeNotAllowed
@@ -58,24 +56,25 @@ CHROME_ON_MAC = (
 )
 
 
-def a_login(**overrides: str) -> PasswordLoginRequest:
-    body: dict[str, str] = {
+def a_login(**overrides: str) -> PasswordCredentials:
+    """用例收的是凭据，不是请求体。请求体怎么翻成凭据由 test_strategies.py 盯着。"""
+    fields: dict[str, str] = {
         "username": "alice",
         "password": "s3cret",
         "client_id": PC_CLIENT_ID,
-        "grant_type": "password",
+        "tenant_id": ALICE.tenant_id,
     }
-    return PasswordLoginRequest(**(body | overrides))
+    return PasswordCredentials(**(fields | overrides))
 
 
-def an_email_login(**overrides: str) -> EmailLoginRequest:
-    body: dict[str, str] = {
+def an_email_login(**overrides: str) -> EmailCredentials:
+    fields: dict[str, str] = {
         "email": ALICE_EMAIL,
         "email_code": "123456",
         "client_id": PC_CLIENT_ID,
-        "grant_type": "email",
+        "tenant_id": ALICE.tenant_id,
     }
-    return EmailLoginRequest(**(body | overrides))
+    return EmailCredentials(**(fields | overrides))
 
 
 # --- 登录 -------------------------------------------------------------------
@@ -84,15 +83,15 @@ def an_email_login(**overrides: str) -> EmailLoginRequest:
 async def test_logging_in_returns_two_different_tokens(service: AuthService) -> None:
     token = await service.login(a_login())
 
-    assert token.token
+    assert token.access_token
     assert token.refresh_token
-    assert token.token != token.refresh_token
+    assert token.access_token != token.refresh_token
 
 
 async def test_the_issued_token_resolves_to_the_logged_in_user(service: AuthService) -> None:
     token = await service.login(a_login())
 
-    session = await service.resolve(token.token)
+    session = await service.resolve(token.access_token)
 
     assert session.user_id == ALICE.id
     assert session.username == ALICE.username
@@ -105,9 +104,9 @@ async def test_every_login_issues_a_fresh_token(service: AuthService) -> None:
     first = await service.login(a_login())
     second = await service.login(a_login())
 
-    assert first.token != second.token
-    assert (await service.resolve(first.token)).user_id == ALICE.id
-    assert (await service.resolve(second.token)).user_id == ALICE.id
+    assert first.access_token != second.access_token
+    assert (await service.resolve(first.access_token)).user_id == ALICE.id
+    assert (await service.resolve(second.access_token)).user_id == ALICE.id
 
 
 async def test_the_raw_token_is_not_what_lands_in_redis(
@@ -119,7 +118,7 @@ async def test_the_raw_token_is_not_what_lands_in_redis(
     keys = await redis.keys("*")
 
     assert keys
-    assert not any(token.token in key or token.refresh_token in key for key in keys)
+    assert not any(token.access_token in key or token.refresh_token in key for key in keys)
 
 
 async def test_the_credentials_reach_the_user_module_as_is(
@@ -127,9 +126,7 @@ async def test_the_credentials_reach_the_user_module_as_is(
 ) -> None:
     await service.login(a_login())
 
-    assert users.authenticated == [
-        {"tenant_id": "000000", "username": "alice", "password": "s3cret"}
-    ]
+    assert users.verified == [{"tenant_id": "000000", "username": "alice", "password": "s3cret"}]
 
 
 async def test_the_requested_tenant_is_used_everywhere(
@@ -138,7 +135,7 @@ async def test_the_requested_tenant_is_used_everywhere(
     await service.login(a_login(tenant_id="000001"))
 
     assert tenants.checked == ["000001"]
-    assert users.authenticated[0]["tenant_id"] == "000001"
+    assert users.verified[0]["tenant_id"] == "000001"
 
 
 async def test_the_client_ip_is_recorded(service: AuthService, users: FakeUserService) -> None:
@@ -150,7 +147,7 @@ async def test_the_client_ip_is_recorded(service: AuthService, users: FakeUserSe
 async def test_a_wrong_password_issues_nothing(
     users: FakeUserService, tenants: FakeTenantService, tokens: TokenRepository
 ) -> None:
-    users.authenticate_error = BadCredentials("alice")
+    users.credentials_error = BadCredentials("alice")
     service = make_service(users, tenants, FakeCaptchaService(enabled=False), tokens)
 
     with pytest.raises(BadCredentials):
@@ -169,7 +166,7 @@ async def test_a_disabled_tenant_is_refused_before_the_password_is_checked(
     with pytest.raises(TenantDisabled):
         await service.login(a_login())
 
-    assert users.authenticated == []
+    assert users.verified == []
 
 
 # --- 客户端和授权类型 ---------------------------------------------------------
@@ -194,7 +191,7 @@ async def test_an_unknown_client_is_refused_before_the_password_is_checked(
     with pytest.raises(ClientNotFound):
         await service.login(a_login())
 
-    assert users.authenticated == []
+    assert users.verified == []
 
 
 async def test_a_client_without_this_grant_type_is_refused(
@@ -208,7 +205,7 @@ async def test_a_client_without_this_grant_type_is_refused(
     with pytest.raises(GrantTypeNotAllowed):
         await service.login(a_login())
 
-    assert users.authenticated == []
+    assert users.verified == []
 
 
 async def test_a_disabled_client_is_refused(
@@ -222,7 +219,7 @@ async def test_a_disabled_client_is_refused(
     with pytest.raises(ClientDisabled):
         await service.login(a_login())
 
-    assert users.authenticated == []
+    assert users.verified == []
 
 
 async def test_the_client_is_checked_before_the_tenant(
@@ -247,9 +244,9 @@ async def test_logging_in_by_email_issues_the_same_pair(service: AuthService) ->
     """两种方式发出来的东西必须完全一样，前端拿到的是同一个 LoginToken。"""
     token = await service.login(an_email_login())
 
-    assert token.token
+    assert token.access_token
     assert token.refresh_token
-    assert (await service.resolve(token.token)).user_id == ALICE.id
+    assert (await service.resolve(token.access_token)).user_id == ALICE.id
 
 
 async def test_the_email_code_is_verified(
@@ -266,7 +263,7 @@ async def test_the_account_is_looked_up_by_email(
     await service.login(an_email_login(tenant_id="000001"))
 
     assert users.by_email == [("000001", ALICE_EMAIL)]
-    assert users.authenticated == []
+    assert users.verified == []
 
 
 async def test_a_wrong_email_code_never_reaches_the_account_lookup(
@@ -341,7 +338,7 @@ async def test_email_login_still_checks_the_client_and_the_tenant(
 async def test_sending_a_code_goes_to_the_requested_address(
     email_login: EmailLogin, codes: FakeEmailCodeService
 ) -> None:
-    await email_login.send_code(EmailCodeRequest(email=ALICE_EMAIL))
+    await email_login.send_code(ALICE_EMAIL, tenant_id=ALICE.tenant_id)
 
     assert codes.sent == [ALICE_EMAIL]
 
@@ -354,7 +351,7 @@ async def test_an_unregistered_address_gets_no_mail_and_no_error() -> None:
     codes = FakeEmailCodeService()
     email_login = make_email_login(FakeUserService(has_email=False), codes)
 
-    await email_login.send_code(EmailCodeRequest(email="stranger@example.com"))
+    await email_login.send_code("stranger@example.com", tenant_id=ALICE.tenant_id)
 
     assert codes.sent == []
 
@@ -362,7 +359,7 @@ async def test_an_unregistered_address_gets_no_mail_and_no_error() -> None:
 async def test_the_address_is_looked_up_in_the_requested_tenant(
     email_login: EmailLogin, users: FakeUserService
 ) -> None:
-    await email_login.send_code(EmailCodeRequest(email=ALICE_EMAIL, tenant_id="000001"))
+    await email_login.send_code(ALICE_EMAIL, tenant_id="000001")
 
     assert users.existence_checks == [("000001", ALICE_EMAIL)]
 
@@ -382,9 +379,9 @@ async def test_the_captcha_is_checked_before_the_account(
     service = make_service(users, tenants, captcha, tokens)
 
     with pytest.raises(CaptchaMismatch):
-        await service.login(a_login(code="nope", uuid="u-1"))
+        await service.login(a_login(captcha_answer="nope", captcha_id="u-1"))
 
-    assert users.authenticated == []
+    assert users.verified == []
 
 
 async def test_a_disabled_captcha_is_not_checked(
@@ -425,7 +422,7 @@ async def test_an_expired_token_is_told_apart_from_an_unknown_one(
     token = await service.login(a_login())
 
     with pytest.raises(AccessTokenExpired):
-        await service.resolve(token.token)
+        await service.resolve(token.access_token)
 
 
 async def test_a_rotated_token_is_told_apart_from_a_logged_out_one(service: AuthService) -> None:
@@ -435,16 +432,16 @@ async def test_a_rotated_token_is_told_apart_from_a_logged_out_one(service: Auth
     await service.refresh(token.refresh_token)
 
     with pytest.raises(AccessTokenRotated):
-        await service.resolve(token.token)
+        await service.resolve(token.access_token)
 
 
 async def test_logging_out_does_not_look_like_a_rotation(service: AuthService) -> None:
     token = await service.login(a_login())
 
-    await service.logout(token.token)
+    await service.logout(token.access_token)
 
     with pytest.raises(NotAuthenticated) as raised:
-        await service.resolve(token.token)
+        await service.resolve(token.access_token)
     assert not isinstance(raised.value, AccessTokenRotated)
 
 
@@ -457,7 +454,7 @@ async def test_a_connection_from_the_client_that_got_the_token_is_accepted(
     token = await service.login(a_login())
 
     session = await service.resolve_for_connection(
-        token.token, client_id=PC_CLIENT_ID, require_client_id=True
+        token.access_token, client_id=PC_CLIENT_ID, require_client_id=True
     )
 
     assert session.user_id == ALICE.id
@@ -468,7 +465,7 @@ async def test_a_connection_from_another_client_is_refused(service: AuthService)
 
     with pytest.raises(ClientIdMismatch):
         await service.resolve_for_connection(
-            token.token, client_id="another-client", require_client_id=True
+            token.access_token, client_id="another-client", require_client_id=True
         )
 
 
@@ -479,14 +476,16 @@ async def test_a_connection_without_a_client_id_is_refused_when_it_is_required(
     token = await service.login(a_login())
 
     with pytest.raises(ClientIdMismatch):
-        await service.resolve_for_connection(token.token, client_id=None, require_client_id=True)
+        await service.resolve_for_connection(
+            token.access_token, client_id=None, require_client_id=True
+        )
 
 
 async def test_the_client_id_is_not_checked_when_it_is_not_required(service: AuthService) -> None:
     token = await service.login(a_login())
 
     session = await service.resolve_for_connection(
-        token.token, client_id="another-client", require_client_id=False
+        token.access_token, client_id="another-client", require_client_id=False
     )
 
     assert session.user_id == ALICE.id
@@ -506,17 +505,17 @@ async def test_a_connection_with_an_unknown_token_is_refused_before_the_client_i
 async def test_logging_out_kills_the_token(service: AuthService) -> None:
     token = await service.login(a_login())
 
-    await service.logout(token.token)
+    await service.logout(token.access_token)
 
     with pytest.raises(NotAuthenticated):
-        await service.resolve(token.token)
+        await service.resolve(token.access_token)
 
 
 async def test_logging_out_kills_the_refresh_token_too(service: AuthService) -> None:
     """只删访问令牌的话，人已经登出了，手里的刷新令牌还能把自己换回来。"""
     token = await service.login(a_login())
 
-    await service.logout(token.token)
+    await service.logout(token.access_token)
 
     with pytest.raises(InvalidRefreshToken):
         await service.refresh(token.refresh_token)
@@ -526,17 +525,17 @@ async def test_logging_out_twice_is_not_an_error(service: AuthService) -> None:
     """点登出 → 超时 → 再点一次，第二次不该弹红框，那次登出其实是成功的。"""
     token = await service.login(a_login())
 
-    await service.logout(token.token)
-    await service.logout(token.token)
+    await service.logout(token.access_token)
+    await service.logout(token.access_token)
 
 
 async def test_logging_out_one_session_leaves_the_other_alone(service: AuthService) -> None:
     phone = await service.login(a_login())
     laptop = await service.login(a_login())
 
-    await service.logout(phone.token)
+    await service.logout(phone.access_token)
 
-    assert (await service.resolve(laptop.token)).user_id == ALICE.id
+    assert (await service.resolve(laptop.access_token)).user_id == ALICE.id
 
 
 # --- 续签 -------------------------------------------------------------------
@@ -547,8 +546,8 @@ async def test_refreshing_issues_a_working_pair(service: AuthService) -> None:
 
     renewed = await service.refresh(token.refresh_token)
 
-    assert renewed.token != token.token
-    assert (await service.resolve(renewed.token)).user_id == ALICE.id
+    assert renewed.access_token != token.access_token
+    assert (await service.resolve(renewed.access_token)).user_id == ALICE.id
 
 
 async def test_a_refresh_token_only_works_once(service: AuthService) -> None:
@@ -568,7 +567,7 @@ async def test_refreshing_kills_the_old_access_token(service: AuthService) -> No
     await service.refresh(token.refresh_token)
 
     with pytest.raises(NotAuthenticated):
-        await service.resolve(token.token)
+        await service.resolve(token.access_token)
 
 
 async def test_an_unknown_refresh_token_is_refused(service: AuthService) -> None:
@@ -598,7 +597,23 @@ async def test_a_failed_refresh_does_not_leave_the_old_token_usable(
         await service.refresh(token.refresh_token)
 
     with pytest.raises(NotAuthenticated):
-        await service.resolve(token.token)
+        await service.resolve(token.access_token)
+
+
+async def test_a_failed_refresh_takes_the_device_off_the_list(
+    service: AuthService, users: FakeUserService
+) -> None:
+    """两张令牌都作废了，设备记录留着的话，在线列表里就多出一台点不动的僵尸设备，
+    而且要挂到刷新令牌到期才消失。"""
+    token = await service.login(a_login())
+    me = await service.resolve(token.access_token)
+    users.get_active_error = UserDisabled("alice")
+
+    with pytest.raises(UserDisabled):
+        await service.refresh(token.refresh_token)
+
+    assert await service.list_devices(me) == []
+    assert (await service.list_tenant_devices(ALICE.tenant_id, DeviceFilter())).total == 0
 
 
 async def test_the_issued_pair_reports_its_own_lifetimes(
@@ -634,42 +649,43 @@ async def test_refreshing_reports_the_lifetimes_too(service: AuthService) -> Non
 
 async def test_a_login_shows_up_in_the_device_list(service: AuthService) -> None:
     token = await service.login(a_login(), caller=Caller(ip="10.0.0.1", user_agent=CHROME_ON_MAC))
-    me = await service.resolve(token.token)
+    me = await service.resolve(token.access_token)
 
     devices = await service.list_devices(me)
 
     assert len(devices) == 1
-    assert devices[0].is_current is True
-    assert devices[0].ip_address == "10.0.0.1"
-    assert devices[0].browser == "Chrome"
-    assert devices[0].os == "Mac OS X"
+    assert devices[0].sid == me.sid
+    assert devices[0].device.ip == "10.0.0.1"
+    assert devices[0].device.browser == "Chrome"
+    assert devices[0].device.os == "Mac OS X"
 
 
 async def test_two_logins_are_two_devices(service: AuthService) -> None:
     """多端登录：手机和电脑各算一台，互不覆盖。"""
     phone = await service.login(a_login())
     laptop = await service.login(a_login())
-    me = await service.resolve(laptop.token)
+    me = await service.resolve(laptop.access_token)
 
     devices = await service.list_devices(me)
 
     assert len(devices) == 2
-    assert [d.is_current for d in devices] == [True, False]
-    assert (await service.resolve(phone.token)).sid == devices[1].token_id
+    # 最近登录的排在前面
+    assert devices[0].sid == me.sid
+    assert (await service.resolve(phone.access_token)).sid == devices[1].sid
 
 
 async def test_kicking_a_device_kills_its_token_right_away(service: AuthService) -> None:
     """秒踢：不用等访问令牌过期，下一个请求就已经不认了。"""
     phone = await service.login(a_login())
     laptop = await service.login(a_login())
-    me = await service.resolve(laptop.token)
-    phone_sid = (await service.resolve(phone.token)).sid
+    me = await service.resolve(laptop.access_token)
+    phone_sid = (await service.resolve(phone.access_token)).sid
 
     await service.kick_device(me, phone_sid)
 
     with pytest.raises(NotAuthenticated):
-        await service.resolve(phone.token)
-    assert (await service.resolve(laptop.token)).user_id == ALICE.id
+        await service.resolve(phone.access_token)
+    assert (await service.resolve(laptop.access_token)).user_id == ALICE.id
 
 
 async def test_a_kicked_device_cannot_refresh_its_way_back(service: AuthService) -> None:
@@ -680,9 +696,9 @@ async def test_a_kicked_device_cannot_refresh_its_way_back(service: AuthService)
     """
     phone = await service.login(a_login())
     laptop = await service.login(a_login())
-    me = await service.resolve(laptop.token)
+    me = await service.resolve(laptop.access_token)
 
-    await service.kick_device(me, (await service.resolve(phone.token)).sid)
+    await service.kick_device(me, (await service.resolve(phone.access_token)).sid)
 
     with pytest.raises(InvalidRefreshToken):
         await service.refresh(phone.refresh_token)
@@ -693,7 +709,7 @@ async def test_refreshing_a_device_that_is_gone_is_refused(
 ) -> None:
     """刷新令牌还在、设备却没了，只可能是踢人正好落在续签中间。这时候不许把设备签回来。"""
     token = await service.login(a_login())
-    sid = (await service.resolve(token.token)).sid
+    sid = (await service.resolve(token.access_token)).sid
     await raw.delete(f"{PREFIX}:auth:device:{sid}")
 
     with pytest.raises(DeviceKicked):
@@ -703,28 +719,28 @@ async def test_refreshing_a_device_that_is_gone_is_refused(
 async def test_kicking_a_device_asks_the_frontend_to_log_in_again(service: AuthService) -> None:
     """走 8888 而不是 9999：被踢的人该跳登录页，不该跑去续签。"""
     token = await service.login(a_login())
-    me = await service.resolve(token.token)
+    me = await service.resolve(token.access_token)
 
     await service.kick_device(me, me.sid)
 
     with pytest.raises(NotAuthenticated):
-        await service.resolve(token.token)
+        await service.resolve(token.access_token)
 
 
 async def test_kicking_a_device_that_is_not_there_is_not_an_error(service: AuthService) -> None:
     token = await service.login(a_login())
-    me = await service.resolve(token.token)
+    me = await service.resolve(token.access_token)
 
     await service.kick_device(me, "never-existed")
 
-    assert (await service.resolve(token.token)).user_id == ALICE.id
+    assert (await service.resolve(token.access_token)).user_id == ALICE.id
 
 
 async def test_kicking_the_others_leaves_only_this_device(service: AuthService) -> None:
     phone = await service.login(a_login())
     pad = await service.login(a_login())
     laptop = await service.login(a_login())
-    me = await service.resolve(laptop.token)
+    me = await service.resolve(laptop.access_token)
 
     kicked = await service.kick_other_devices(me)
 
@@ -732,30 +748,30 @@ async def test_kicking_the_others_leaves_only_this_device(service: AuthService) 
     assert len(await service.list_devices(me)) == 1
     for stale in (phone, pad):
         with pytest.raises(NotAuthenticated):
-            await service.resolve(stale.token)
+            await service.resolve(stale.access_token)
 
 
 async def test_logging_out_takes_the_device_off_the_list(service: AuthService) -> None:
     """登出之后这台还挂在"我的在线设备"里的话，用户会以为没登出成功。"""
     phone = await service.login(a_login())
     laptop = await service.login(a_login())
-    me = await service.resolve(laptop.token)
+    me = await service.resolve(laptop.access_token)
 
-    await service.logout(phone.token)
+    await service.logout(phone.access_token)
 
-    assert [d.token_id for d in await service.list_devices(me)] == [me.sid]
+    assert [d.sid for d in await service.list_devices(me)] == [me.sid]
 
 
 async def test_refreshing_stays_on_the_same_device(service: AuthService) -> None:
     """续签换令牌不换设备，否则在线列表里每半小时多出一台。"""
     token = await service.login(a_login())
-    sid = (await service.resolve(token.token)).sid
+    sid = (await service.resolve(token.access_token)).sid
 
     renewed = await service.refresh(token.refresh_token)
-    me = await service.resolve(renewed.token)
+    me = await service.resolve(renewed.access_token)
 
     assert me.sid == sid
-    assert [d.token_id for d in await service.list_devices(me)] == [sid]
+    assert [d.sid for d in await service.list_devices(me)] == [sid]
 
 
 async def test_refreshing_does_not_rewrite_when_the_device_logged_in(
@@ -763,15 +779,15 @@ async def test_refreshing_does_not_rewrite_when_the_device_logged_in(
 ) -> None:
     """登录时间、IP、浏览器说的是"这次登录"。被每次续签改写的话，列表里每台都显示刚刚登录。"""
     token = await service.login(a_login(), caller=Caller(ip="10.0.0.1", user_agent=CHROME_ON_MAC))
-    me = await service.resolve(token.token)
+    me = await service.resolve(token.access_token)
     before = (await service.list_devices(me))[0]
 
     renewed = await service.refresh(token.refresh_token)
-    after = (await service.list_devices(await service.resolve(renewed.token)))[0]
+    after = (await service.list_devices(await service.resolve(renewed.access_token)))[0]
 
-    assert after.login_time == before.login_time
-    assert after.ip_address == "10.0.0.1"
-    assert after.browser == "Chrome"
+    assert after.device.login_at == before.device.login_at
+    assert after.device.ip == "10.0.0.1"
+    assert after.device.browser == "Chrome"
 
 
 async def test_the_device_limit_pushes_out_the_oldest_login(
@@ -784,8 +800,8 @@ async def test_the_device_limit_pushes_out_the_oldest_login(
     laptop = await service.login(a_login())
 
     with pytest.raises(NotAuthenticated):
-        await service.resolve(phone.token)
-    assert (await service.resolve(laptop.token)).user_id == ALICE.id
+        await service.resolve(phone.access_token)
+    assert (await service.resolve(laptop.access_token)).user_id == ALICE.id
 
 
 async def test_the_device_limit_keeps_the_newest_ones(
@@ -796,11 +812,11 @@ async def test_the_device_limit_keeps_the_newest_ones(
     await service.login(a_login())
 
     newest = await service.login(a_login())
-    me = await service.resolve(newest.token)
+    me = await service.resolve(newest.access_token)
 
     assert len(await service.list_devices(me)) == 2
     with pytest.raises(NotAuthenticated):
-        await service.resolve(oldest.token)
+        await service.resolve(oldest.access_token)
 
 
 async def test_no_limit_by_default(service: AuthService) -> None:
@@ -809,7 +825,7 @@ async def test_no_limit_by_default(service: AuthService) -> None:
     for _ in range(4):
         await service.login(a_login())
 
-    assert (await service.resolve(first.token)).user_id == ALICE.id
+    assert (await service.resolve(first.access_token)).user_id == ALICE.id
 
 
 # --- IP 归属地和活跃时间 -------------------------------------------------------
@@ -818,32 +834,32 @@ async def test_no_limit_by_default(service: AuthService) -> None:
 async def test_the_login_ip_is_resolved_to_a_location(service: AuthService) -> None:
     """归属地在登录时解析一次存进设备记录，展示时不再查地址库。"""
     token = await service.login(a_login(), caller=Caller(ip="10.0.0.1"))
-    me = await service.resolve(token.token)
+    me = await service.resolve(token.access_token)
 
     [device] = await service.list_devices(me)
 
     # 没装地址库时内网地址仍然认得出来，这一段不需要外部数据
-    assert device.login_location == LOCAL_ADDRESS
+    assert device.device.location == LOCAL_ADDRESS
 
 
 async def test_the_location_survives_a_refresh(service: AuthService) -> None:
     token = await service.login(a_login(), caller=Caller(ip="10.0.0.1"))
 
     renewed = await service.refresh(token.refresh_token)
-    [device] = await service.list_devices(await service.resolve(renewed.token))
+    [device] = await service.list_devices(await service.resolve(renewed.access_token))
 
-    assert device.login_location == LOCAL_ADDRESS
+    assert device.device.location == LOCAL_ADDRESS
 
 
 async def test_a_request_updates_the_last_seen_time(service: AuthService) -> None:
     token = await service.login(a_login())
-    me = await service.resolve(token.token)
-    before = (await service.list_devices(me))[0].last_seen_time
+    me = await service.resolve(token.access_token)
+    before = (await service.list_devices(me))[0].last_seen
 
     await asyncio.sleep(0.01)
-    await service.resolve(token.token)
+    await service.resolve(token.access_token)
 
-    assert (await service.list_devices(me))[0].last_seen_time > before
+    assert (await service.list_devices(me))[0].last_seen > before
 
 
 async def test_the_last_seen_time_can_be_turned_off(
@@ -858,13 +874,13 @@ async def test_the_last_seen_time_can_be_turned_off(
         track_last_seen=False,
     )
     token = await service.login(a_login())
-    me = await service.resolve(token.token)
-    before = (await service.list_devices(me))[0].last_seen_time
+    me = await service.resolve(token.access_token)
+    before = (await service.list_devices(me))[0].last_seen
 
     await asyncio.sleep(0.01)
-    await service.resolve(token.token)
+    await service.resolve(token.access_token)
 
-    assert (await service.list_devices(me))[0].last_seen_time == before
+    assert (await service.list_devices(me))[0].last_seen == before
 
 
 async def test_a_kicked_device_does_not_come_back_through_last_seen(
@@ -873,13 +889,13 @@ async def test_a_kicked_device_does_not_come_back_through_last_seen(
     """活跃时间是盲写。写成"不存在就建"的话，被踢的设备会靠它在列表里复活。"""
     phone = await service.login(a_login())
     laptop = await service.login(a_login())
-    me = await service.resolve(laptop.token)
-    phone_sid = (await service.resolve(phone.token)).sid
+    me = await service.resolve(laptop.access_token)
+    phone_sid = (await service.resolve(phone.access_token)).sid
 
     await service.kick_device(me, phone_sid)
 
     assert await raw.exists(f"{PREFIX}:auth:seen:{phone_sid}") == 0
-    assert [d.token_id for d in await service.list_devices(me)] == [me.sid]
+    assert [d.sid for d in await service.list_devices(me)] == [me.sid]
 
 
 # --- 同端互斥 -----------------------------------------------------------------
@@ -907,8 +923,8 @@ async def test_the_same_device_type_takes_over(
     second = await service.login(a_login())
 
     with pytest.raises(NotAuthenticated):
-        await service.resolve(first.token)
-    assert (await service.resolve(second.token)).user_id == ALICE.id
+        await service.resolve(first.access_token)
+    assert (await service.resolve(second.access_token)).user_id == ALICE.id
 
 
 async def test_another_device_type_is_left_alone(
@@ -921,8 +937,58 @@ async def test_another_device_type_is_left_alone(
 
     phone = await on_phone.login(a_login())
 
-    assert (await on_pc.resolve(pc.token)).user_id == ALICE.id
-    assert (await on_phone.resolve(phone.token)).user_id == ALICE.id
+    assert (await on_pc.resolve(pc.access_token)).user_id == ALICE.id
+    assert (await on_phone.resolve(phone.access_token)).user_id == ALICE.id
+
+
+class Interleaved:
+    """把两次登录的"读在线列表"卡在同一刻，重现同一账号并发登录时的交错。
+
+    fakeredis 上的命令不会让出控制权，`asyncio.gather` 两次登录会一个接一个跑完，碰不到
+    这道缝。超时是为了规则改成不查列表时用例失败而不是挂死。
+    """
+
+    def __init__(self, tokens: TokenRepository, arrivals: int) -> None:
+        self._tokens = tokens
+        self._barrier = asyncio.Barrier(arrivals)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._tokens, name)
+
+    async def list_devices(self, tenant_id: str, user_id: int) -> list[OnlineDevice]:
+        async with asyncio.timeout(1):
+            await self._barrier.wait()
+        return await self._tokens.list_devices(tenant_id, user_id)
+
+
+async def test_two_simultaneous_logins_do_not_kick_each_other(
+    users: FakeUserService, tenants: FakeTenantService, tokens: TokenRepository
+) -> None:
+    """两次登录几乎同时完成时，各自读到的列表里都有对方。
+
+    光凭"不是我自己"来筛的话两台会互相挤掉，两个人都是刚登录就掉线——只挤比自己旧的，
+    才留得下一台。
+    """
+    service = make_service(
+        users,
+        tenants,
+        FakeCaptchaService(enabled=False),
+        Interleaved(tokens, 2),  # type: ignore[arg-type]
+        clients=FakeClientService(device_type="pc"),
+        exclusive_device_type=True,
+    )
+
+    pair = await asyncio.gather(service.login(a_login()), service.login(a_login()))
+
+    assert len([token for token in pair if await still_logged_in(service, token.access_token)]) == 1
+
+
+async def still_logged_in(service: AuthService, token: str) -> bool:
+    try:
+        await service.resolve(token)
+    except NotAuthenticated:
+        return False
+    return True
 
 
 async def test_device_types_coexist_when_exclusivity_is_off(service: AuthService) -> None:
@@ -930,8 +996,8 @@ async def test_device_types_coexist_when_exclusivity_is_off(service: AuthService
     first = await service.login(a_login())
     second = await service.login(a_login())
 
-    assert (await service.resolve(first.token)).user_id == ALICE.id
-    assert (await service.resolve(second.token)).user_id == ALICE.id
+    assert (await service.resolve(first.access_token)).user_id == ALICE.id
+    assert (await service.resolve(second.access_token)).user_id == ALICE.id
 
 
 # --- 管理端强退 ---------------------------------------------------------------
@@ -947,7 +1013,7 @@ async def test_kicking_an_account_takes_down_all_of_its_devices(service: AuthSer
     assert kicked == 2
     for stale in (phone, laptop):
         with pytest.raises(NotAuthenticated):
-            await service.resolve(stale.token)
+            await service.resolve(stale.access_token)
 
 
 async def test_kicking_an_account_that_is_not_online_is_not_an_error(
@@ -956,17 +1022,14 @@ async def test_kicking_an_account_that_is_not_online_is_not_an_error(
     assert await service.kick_user(ALICE.tenant_id, ALICE.id) == 0
 
 
-async def test_an_admin_sees_someone_elses_devices_without_a_current_flag(
-    service: AuthService,
-) -> None:
-    """管理端看的是别人的列表，没有"本机"可标。"""
+async def test_an_admin_sees_someone_elses_devices(service: AuthService) -> None:
+    """管理端按账号查，拿到的和本人看到的是同一批设备。"""
     await service.login(a_login())
 
     devices = await service.list_user_devices(ALICE.tenant_id, ALICE.id)
 
     assert len(devices) == 1
-    assert devices[0].is_current is False
-    assert devices[0].username == ALICE.username
+    assert devices[0].device.username == ALICE.username
 
 
 # --- 全站在线列表 -------------------------------------------------------------
@@ -977,7 +1040,7 @@ async def test_the_tenant_list_covers_every_account(service: AuthService) -> Non
     await service.login(a_login())
     await service.login(a_login())
 
-    page = await service.list_tenant_devices(ALICE.tenant_id, OnlineQuery())
+    page = await service.list_tenant_devices(ALICE.tenant_id, DeviceFilter())
 
     assert page.total == 2
     assert len(page.records) == 2
@@ -987,28 +1050,27 @@ async def test_the_tenant_list_pages(service: AuthService) -> None:
     for _ in range(3):
         await service.login(a_login())
 
-    page = await service.list_tenant_devices(ALICE.tenant_id, OnlineQuery(current=2, size=2))
+    page = await service.list_tenant_devices(ALICE.tenant_id, DeviceFilter(current=2, size=2))
 
     assert page.total == 3
     assert len(page.records) == 1
-    assert page.current == 2
 
 
 async def test_the_tenant_list_filters_by_ip(service: AuthService) -> None:
     await service.login(a_login(), caller=Caller(ip="10.0.0.1"))
     await service.login(a_login(), caller=Caller(ip="10.0.0.2"))
 
-    page = await service.list_tenant_devices(ALICE.tenant_id, OnlineQuery(ip="10.0.0.2"))
+    page = await service.list_tenant_devices(ALICE.tenant_id, DeviceFilter(ip="10.0.0.2"))
 
     assert page.total == 1
-    assert page.records[0].ip_address == "10.0.0.2"
+    assert page.records[0].device.ip == "10.0.0.2"
 
 
 async def test_the_tenant_list_filters_by_username(service: AuthService) -> None:
     await service.login(a_login())
 
-    hit = await service.list_tenant_devices(ALICE.tenant_id, OnlineQuery(username=ALICE.username))
-    miss = await service.list_tenant_devices(ALICE.tenant_id, OnlineQuery(username="nobody"))
+    hit = await service.list_tenant_devices(ALICE.tenant_id, DeviceFilter(username=ALICE.username))
+    miss = await service.list_tenant_devices(ALICE.tenant_id, DeviceFilter(username="nobody"))
 
     assert hit.total == 1
     assert miss.total == 0
@@ -1018,17 +1080,17 @@ async def test_a_kicked_session_leaves_the_tenant_list(service: AuthService) -> 
     """两份索引都要维护。漏掉租户那份，被踢的会话会一直挂在管理端的列表上。"""
     await service.login(a_login())
     laptop = await service.login(a_login())
-    me = await service.resolve(laptop.token)
+    me = await service.resolve(laptop.access_token)
 
     await service.kick_other_devices(me)
 
-    page = await service.list_tenant_devices(ALICE.tenant_id, OnlineQuery())
-    assert [record.token_id for record in page.records] == [me.sid]
+    page = await service.list_tenant_devices(ALICE.tenant_id, DeviceFilter())
+    assert [record.sid for record in page.records] == [me.sid]
 
 
 async def test_logging_out_leaves_the_tenant_list(service: AuthService) -> None:
     token = await service.login(a_login())
 
-    await service.logout(token.token)
+    await service.logout(token.access_token)
 
-    assert (await service.list_tenant_devices(ALICE.tenant_id, OnlineQuery())).total == 0
+    assert (await service.list_tenant_devices(ALICE.tenant_id, DeviceFilter())).total == 0

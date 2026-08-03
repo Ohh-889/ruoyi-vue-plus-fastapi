@@ -681,7 +681,7 @@ CPU 活（约 1ms/张），接上限流设施后要补。细节见 `app/modules/
 的，原样回给调用方它自己没有新信息；`openid` 要第三方登录，本项目没有；`scope` 在 RuoYi 里
 也从没被赋过值。理由逐条列在 `app/modules/auth/README.md`。
 
-之后每个请求带 `Authorization: Bearer <token>`。配套的四个接口：
+之后每个请求带 `Authorization: Bearer <token>`。配套的接口：
 
 | 接口 | 说明 |
 | --- | --- |
@@ -689,6 +689,12 @@ CPU 活（约 1ms/张），接上限流设施后要补。细节见 `app/modules/
 | `POST /api/v1/auth/refreshToken` | 传 `{ "refreshToken": "…" }`，换一对新的 |
 | `POST /api/v1/auth/logout` | 两张令牌一起作废 |
 | `POST /api/v1/auth/email/code` | 传 `{ "email": "…" }`，发一个登录验证码，同一地址 60 秒内只发一封 |
+| `GET /api/v1/auth/online` | 我的在线设备，最近登录的在前，`isCurrent` 标出本机 |
+| `DELETE /api/v1/auth/online/others` | 下线除本机外的所有设备，返回下线了几台 |
+| `DELETE /api/v1/auth/online/{token_id}` | 下线指定设备 |
+| `GET /api/v1/auth/online/all` | 本租户全部在线会话，分页 + `ipaddr` / `userName` 筛选，要超管 |
+| `GET /api/v1/auth/online/user/{user_id}` | 某个账号的在线设备，要超管 |
+| `DELETE /api/v1/auth/online/user/{user_id}` | 强退某个账号，要超管 |
 
 **这几个接口的字段名和路径是驼峰**，对齐前端 skyroc-admin 的 `Api.Auth` 和 `AUTH_URLS`：
 它把登录表单对象直接发过来，也直接按 `token` / `refreshToken` / `userId` 取值，中间没有大小写
@@ -699,6 +705,9 @@ CPU 活（约 1ms/张），接上限流设施后要补。细节见 `app/modules/
 | --- | --- | --- |
 | `AUTH_ACCESS_TOKEN_EXPIRE_MINUTES` | `30` | 访问令牌有效期。前端到期自动续签，用户无感 |
 | `AUTH_REFRESH_TOKEN_EXPIRE_DAYS` | `7` | 多久不打开系统要重新输密码。续签会换发新的，活跃用户不受影响 |
+| `AUTH_MAX_DEVICES` | `0` | 一个账号最多同时登几台，超了挤掉最早的。`0` 不限，`1` 就是"顶号" |
+| `AUTH_EXCLUSIVE_DEVICE_TYPE` | `false` | 同端互斥：同一种 `deviceType` 上新登录顶掉旧的，手机和电脑并存 |
+| `AUTH_TRACK_LAST_SEEN` | `true` | 在线列表显示"最近活跃时间"。**开着时每个鉴权请求多写一次 redis** |
 
 令牌是随机串不是 JWT，服务端存着才算数，所以登出和封号删一个 key 就立刻生效；redis 里存的
 是它的 sha256，dump 出去也登不进来。刷新令牌一次性，用过即作废并连带作废旧的访问令牌。
@@ -712,8 +721,24 @@ CPU 活（约 1ms/张），接上限流设施后要补。细节见 `app/modules/
 分开就等于对外提供了一个枚举账号名的接口；查无此人时也真算一次哈希，否则掐响应时间就能
 把注册过的账号筛出来。
 
-还没有的：`roles` / `buttons` 恒为空（角色和菜单模块未建）、停用账号最多再撑一个访问令牌
-有效期、单点登录、登录限流。细节和缺口见 `app/modules/auth/README.md`。
+**多端登录和秒踢。** 每次登录是一台独立的设备，用户能列出自己的在线设备（IP、归属地、
+浏览器、登录时间、最近活跃）、把其中任意一台立刻下线——不用等访问令牌过期，下一个请求就
+已经不认了。踢人靠 sid 反查出那两张令牌摘要直接删掉，所以**普通请求的开销一点没变**：还是
+一次 redis 读，查不到就是 401。这是选不透明令牌换来的，JWT 那条路上访问令牌本身撤不掉，
+只能让每个请求都去查一次"这台还在吗"，等于把省下来的那次 redis 又付回去，还多一套黑名单
+要维护。
+
+管理端有全站在线列表（`GET /auth/online/all`，分页 + 按 IP / 账号筛）和强退
+（`DELETE /auth/online/user/{user_id}`，用例是 `AuthService.kick_user`——用户模块以后加
+"停用账号"时调它一次，停用就是立刻生效的）。会话只在**登录成功**之后才写进 redis，失败的
+登录只留一条登录日志。
+
+对照 RuoYi 的同一张在线列表：它用 `KEYS online_tokens:*` 找会话（阻塞 redis 单线程）、逐个
+GET、不分页，而且 `tokenId` 返回的是 **token 明文**——看得到列表就等于拿到所有人的登录态。
+这里三样都反过来：ZSET 索引 + 两次 MGET + 分页，`tokenId` 是 sid，只能用来踢人。
+
+还没有的：`roles` / `buttons` 恒为空（角色和菜单模块未建）、强退的权限判定只认超管 id、
+跨租户的平台级在线列表、登录限流。细节和缺口见 `app/modules/auth/README.md`。
 
 ## 接口传输加解密
 

@@ -1,4 +1,7 @@
-"""生成器测试：只验"出的题合不合规矩"，不去断言图长什么样（那得靠人眼）。"""
+"""字符验证码测试：只验"出的题合不合规矩"，不去断言图长什么样（那得靠人眼）。
+
+画图那部分由 base.py 的 ImageGenerator 提供，两种验证码共用，在这里一起测了。
+"""
 
 from __future__ import annotations
 
@@ -6,7 +9,7 @@ import base64
 
 import pytest
 
-from app.modules.captcha.generator import CharCaptchaGenerator, MathCaptchaGenerator
+from app.modules.captcha.generators import CharCaptchaGenerator
 
 #: PNG 的魔数，用来确认返回的确实是一张能解出来的图，而不是随便一串 base64
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
@@ -40,30 +43,7 @@ async def test_the_image_carries_no_data_url_prefix() -> None:
     assert not captcha.image_base64.startswith("data:")
 
 
-async def test_a_math_captcha_answers_with_an_integer() -> None:
-    generator = MathCaptchaGenerator(number_length=2)
-
-    for _ in range(50):
-        captcha = await generator.create()
-
-        assert captcha.code.isdigit()
-
-
-async def test_a_math_captcha_never_answers_with_a_negative_number() -> None:
-    # 减法会先把大数换到前面。多跑几次，防偶发
-    generator = MathCaptchaGenerator(number_length=2)
-
-    for _ in range(100):
-        captcha = await generator.create()
-
-        assert not captcha.code.startswith("-")
-
-
-@pytest.mark.parametrize(
-    ("generator_type", "kwargs"),
-    [(CharCaptchaGenerator, {"length": 0}), (MathCaptchaGenerator, {"number_length": 0})],
-)
-def test_a_nonsensical_size_fails_loudly(generator_type: type, kwargs: dict[str, int]) -> None:
+def test_a_nonsensical_length_fails_loudly() -> None:
     # 长度 0 会生成空答案，那时任何输入都算对。要在装配期就炸，不能上线后静默放行
     with pytest.raises(ValueError):
-        generator_type(**kwargs)
+        CharCaptchaGenerator(length=0)

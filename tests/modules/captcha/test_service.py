@@ -22,28 +22,29 @@ async def test_issuing_returns_the_image_and_stores_the_answer(
     repository: InMemoryCaptchaRepository,
     generator: StubCaptchaGenerator,
 ) -> None:
-    response = await service.issue()
+    challenge = await service.issue()
 
-    assert response.captcha_enabled
-    assert response.img == generator.image
-    assert response.uuid is not None
-    # 答案存在同一个 uuid 下，登录时才取得回来
-    assert repository.saved[response.uuid] == generator.code
+    assert challenge is not None
+    assert challenge.image_base64 == generator.image
+    # 答案存在同一个标识下，登录时才取得回来
+    assert repository.saved[challenge.challenge_id] == generator.code
 
 
-async def test_the_answer_never_leaves_through_the_response(
+async def test_the_answer_never_leaves_through_the_challenge(
     service: CaptchaService, generator: StubCaptchaGenerator
 ) -> None:
-    response = await service.issue()
+    challenge = await service.issue()
 
-    assert generator.code not in response.model_dump_json()
+    assert challenge is not None
+    assert generator.code not in (challenge.challenge_id, challenge.image_base64)
 
 
 async def test_two_issues_get_different_ids(service: CaptchaService) -> None:
     first = await service.issue()
     second = await service.issue()
 
-    assert first.uuid != second.uuid
+    assert first is not None and second is not None
+    assert first.challenge_id != second.challenge_id
 
 
 async def test_a_disabled_captcha_draws_nothing_and_touches_no_storage(
@@ -51,11 +52,9 @@ async def test_a_disabled_captcha_draws_nothing_and_touches_no_storage(
 ) -> None:
     service = CaptchaService(repository, generator, enabled=False)
 
-    response = await service.issue()
+    challenge = await service.issue()
 
-    assert not response.captcha_enabled
-    assert response.uuid is None
-    assert response.img is None
+    assert challenge is None
     assert generator.calls == 0
     assert repository.saved == {}
 
@@ -66,33 +65,33 @@ async def test_a_disabled_captcha_draws_nothing_and_touches_no_storage(
 async def test_verifying_the_right_answer_passes(
     service: CaptchaService, generator: StubCaptchaGenerator
 ) -> None:
-    response = await service.issue()
-    assert response.uuid is not None
+    challenge = await service.issue()
+    assert challenge is not None
 
-    await service.verify(response.uuid, generator.code)
+    await service.verify(challenge.challenge_id, generator.code)
 
 
 async def test_a_captcha_cannot_be_verified_twice(
     service: CaptchaService, generator: StubCaptchaGenerator
 ) -> None:
     # 回归测试：取出即作废。留着的话同一张图可以被反复提交试答案
-    response = await service.issue()
-    assert response.uuid is not None
-    await service.verify(response.uuid, generator.code)
+    challenge = await service.issue()
+    assert challenge is not None
+    await service.verify(challenge.challenge_id, generator.code)
 
     with pytest.raises(CaptchaExpired):
-        await service.verify(response.uuid, generator.code)
+        await service.verify(challenge.challenge_id, generator.code)
 
 
 async def test_a_wrong_answer_also_burns_the_captcha(
     service: CaptchaService, repository: InMemoryCaptchaRepository
 ) -> None:
     # 答错之后必须换一张新的，否则就是无限次重试
-    response = await service.issue()
-    assert response.uuid is not None
+    challenge = await service.issue()
+    assert challenge is not None
 
     with pytest.raises(CaptchaMismatch):
-        await service.verify(response.uuid, "WRONG")
+        await service.verify(challenge.challenge_id, "WRONG")
 
     assert repository.saved == {}
 

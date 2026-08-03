@@ -4,7 +4,7 @@
 
     app.dependency_overrides[get_captcha_service] = lambda: FakeService()
 
-生成器每个请求新建一个，它内部持有的 PIL 字体对象多线程共用不安全（见 generator.py）。
+生成器每个请求新建一个，它内部持有的 PIL 字体对象多线程共用不安全（见 generators/base.py）。
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from fastapi import Depends
 
 from app.api.deps import RedisDep
 from app.config import get_settings
-from app.modules.captcha.generator import (
+from app.modules.captcha.generators import (
     CaptchaGenerator,
     CharCaptchaGenerator,
     MathCaptchaGenerator,

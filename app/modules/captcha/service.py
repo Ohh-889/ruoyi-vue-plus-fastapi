@@ -1,19 +1,34 @@
 """验证码的用例编排，本模块的业务规则都在这里。
 
 verify 没有对应的 HTTP 接口。校验发生在登录用例内部，单独开一个校验接口等于
-给攻击者一个不带账号密码、可以无限试答案的入口。auth 模块落地时这样调：
+给攻击者一个不带账号密码、可以无限试答案的入口。auth 模块这样调：
 
     await captcha_service.verify(body.uuid, body.code)
+
+issue 交回的是下面那个 `Challenge`，不是响应体。响应体在 `api/v1/schemas.py`，
+出 v2 时新建一个 `api/v2/` 就够了，这个文件一行不用动。
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from uuid import uuid4
 
 from app.modules.captcha.exceptions import CaptchaExpired, CaptchaMismatch
-from app.modules.captcha.generator import CaptchaGenerator
+from app.modules.captcha.generators import CaptchaGenerator
 from app.modules.captcha.repository import CaptchaRepository
-from app.modules.captcha.schemas import CaptchaResponse
+
+
+@dataclass(frozen=True, slots=True)
+class Challenge:
+    """出好的一张验证码：给前端的图，和它的标识。
+
+    答案不在里面，它从生成器直接进了 repository，不经过用例的出参。
+    """
+
+    challenge_id: str
+    # PNG 的 base64，不带 data:image/png;base64, 前缀。
+    image_base64: str
 
 
 class CaptchaService:
@@ -37,24 +52,20 @@ class CaptchaService:
         """
         return self._enabled
 
-    async def issue(self) -> CaptchaResponse:
+    async def issue(self) -> Challenge | None:
         """出一张验证码：图发给前端，答案留在 redis 里。
 
-        关掉时提前返回，一次 redis 都不打。
+        关掉时返回 None，一次 redis 都不打。
         """
         if not self._enabled:
-            return CaptchaResponse(captcha_enabled=False)
+            return None
 
         challenge_id = uuid4().hex
         captcha = await self._generator.create()
         # 先出图再存答案。反过来的话画图失败会留下一个没人来验的答案。
         await self._repository.save(challenge_id, captcha.code)
 
-        return CaptchaResponse(
-            captcha_enabled=True,
-            uuid=challenge_id,
-            img=captcha.image_base64,
-        )
+        return Challenge(challenge_id=challenge_id, image_base64=captcha.image_base64)
 
     async def verify(self, challenge_id: str, submitted: str) -> None:
         """校验用户填的验证码，不通过就抛异常。

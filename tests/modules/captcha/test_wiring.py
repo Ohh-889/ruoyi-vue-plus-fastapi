@@ -1,6 +1,6 @@
 """装配的冒烟测试，只把 redis 换成 fakeredis，画图和存储都走真实实现。
 
-test_router.py 把整个 service 换成了替身，验不到装配本身：dependencies.py 少接一根线、
+api/v1/test_routes.py 把整个 service 换成了替身，验不到装配本身：api/deps.py 少接一根线、
 或者 GETDEL 忘了登记进 KEY_SPEC，那边照样全绿。
 """
 
@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 
 from app.api.deps import get_redis
 from app.main import app
-from app.modules.captcha.dependencies import get_captcha_repository
+from app.modules.captcha.api.deps import get_captcha_repository
 from app.modules.captcha.service import CaptchaService
 from tests.infra.redis.conftest import PREFIX, FakePrefixedRedis
 from tests.modules.captcha.conftest import StubCaptchaGenerator

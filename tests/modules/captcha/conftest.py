@@ -9,8 +9,8 @@ from fakeredis import FakeAsyncRedis, FakeServer
 from fastapi.testclient import TestClient
 
 from app.main import app
-from app.modules.captcha.dependencies import get_captcha_service
-from app.modules.captcha.generator import CaptchaGenerator, GeneratedCaptcha
+from app.modules.captcha.api.deps import get_captcha_service
+from app.modules.captcha.generators import CaptchaGenerator, GeneratedCaptcha
 from app.modules.captcha.service import CaptchaService
 from tests.infra.redis.conftest import PREFIX, FakePrefixedRedis
 
@@ -35,7 +35,7 @@ class InMemoryCaptchaRepository:
 class StubCaptchaGenerator(CaptchaGenerator):
     """出固定的题，测试里断言答案就不用猜。
 
-    继承基类而不是 _ImageGenerator，后者会真的去建 PIL 字体对象。
+    继承基类而不是 ImageGenerator，后者会真的去建 PIL 字体对象。
     """
 
     def __init__(self, code: str = "AB12", image: str = "ZmFrZS1wbmc=") -> None:

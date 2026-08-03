@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.useragent import parse
 from app.infra.ipregion import get_ip_region
 from app.modules.logininfor.constants import (
     BROWSER_MAX_LENGTH,
@@ -31,7 +32,6 @@ from app.modules.logininfor.constants import (
 )
 from app.modules.logininfor.models import LoginInfo
 from app.modules.logininfor.repository import LoginInfoRepository
-from app.modules.logininfor.useragent import parse
 
 
 @dataclass(frozen=True, slots=True)

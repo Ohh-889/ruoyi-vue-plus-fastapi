@@ -2,8 +2,8 @@
 
 登录前的人机校验：出题（发图）+ 验答案。对标 RuoYi 的 `CaptchaController.getCode()`。
 
-**这是普通档模块的现成范例**（CLAUDE.md 2.3）：模块内平铺，不建 `domain/application/
-infrastructure` 三层目录。要看复杂档长什么样，去 `app/modules/order/`。
+**这是普通档模块的现成范例**：用例、持久化、能力实现各占一个文件，不建 `domain/`
+`application/` `infrastructure/` 三层目录。要看复杂档长什么样，去 `app/modules/order/`。
 
 ## 对外能力
 
@@ -20,20 +20,32 @@ infrastructure` 三层目录。要看复杂档长什么样，去 `app/modules/or
 
 `captcha_enabled=false` 时 `uuid` / `img` 都是 `null`，前端据此不显示验证码输入框。
 
-**别的模块要用验证码，只能调 `service.py`**，不能 import 本模块的其他文件（CLAUDE.md 2.2）。
+**别的模块要用验证码，只能调 `service.py`**，不能 import 本模块的其他文件。
 
-## 文件职责
+## 目录：哪些文件会因为发 v2 而多出一份
 
-| 文件 | 对应的层 | 放什么 |
-| --- | --- | --- |
-| `router.py` | 接口适配层 | 路由，**没有一个业务 if** |
-| `schemas.py` | 接口适配层 | 对外契约，改动 = 破坏兼容 |
-| `service.py` | 应用层 | 用例编排 + **本模块全部业务规则** |
-| `repository.py` | 基础设施层 | redis 存取，key 拼法和 TTL 只出现在这里 |
-| `generator.py` | 基础设施层 | 出题 + 画图（字符 / 算术两个实现） |
-| `dependencies.py` | 装配 | 按配置选生成器、注入 redis，全模块唯一一处 |
-| `constants.py` | — | 不需要配置化的常量（命名空间、字符集、图片尺寸） |
-| `exceptions.py` | — | 业务异常 + 它们的 HTTP 映射 |
+```
+api/
+├── deps.py            装配：按配置选生成器、注入 redis，全模块唯一一处。不随版本变
+└── v1/
+    ├── routes.py      路由，没有一个业务 if
+    └── schemas.py     对外契约，改动 = 破坏兼容
+service.py             用例编排 + 本模块全部业务规则
+repository.py          答案在 redis 里怎么存，key 拼法和 TTL 只出现在这里
+generators/            出题 + 画图，一种验证码一个模块
+constants.py           不需要配置化的常量（命名空间、字符集、图片尺寸）
+exceptions.py          业务异常 + 它们的 HTTP 映射
+```
+
+判据是"这个文件会不会因为发 v2 而出现第二份"。会的进 `v1/`，不会的留在外面。装配的是
+service 和 repository，和契约版本无关，所以 `deps.py` 在 `api/` 根上而不是 `api/v1/` 里。
+
+**`api/v1/schemas.py` 里的类型不出 `api/`。** `service.issue()` 交回的是 `Challenge`
+（标识 + 图），验证码关着时是 `None`，接口层用 `CaptchaResponse.from_challenge()` 转成对外
+那三个字段。让用例直接返回响应体会短几行，代价是 v2 一来就得动 `service.py`。
+
+加一种验证码就是往 `generators/` 加一个文件，再去 `api/deps.py` 那个 `if` 上加一行，
+别处不用动。
 
 ## 为什么校验没有独立接口
 
@@ -46,8 +58,7 @@ infrastructure` 三层目录。要看复杂档长什么样，去 `app/modules/or
 - 什么样的输入算答对：大小写不敏感、忽略两端空白、**空答案永不通过**
 - 取出即作废（`GETDEL` 原子操作），**答错也一样**——同一张图不能反复试
 
-规则长到第 4 条、或者开始出现状态流转时，按 CLAUDE.md 2.3 的升档信号拆成
-`domain/` + `application/`。现在还差得远。
+规则长到第 4 条、或者开始出现状态流转时，就该拆成 `domain/` + `application/`。现在还差得远。
 
 ## 配置
 
@@ -70,5 +81,5 @@ infrastructure` 三层目录。要看复杂档长什么样，去 `app/modules/or
   场景时再加。
 - **没有错误次数限制**，这是**有意的**：图形验证码答错即作废更安全，重出一张成本≈0。
   "允许错 N 次"那条规则属于短信/邮件验证码——重发要花钱、有到达延迟，卡死用户的代价高。
-- **答案存在 redis 里**（`repository.py`），换存储只需要改那一个文件 + `dependencies.py`
+- **答案存在 redis 里**（`repository.py`），换存储只需要改那一个文件 + `api/deps.py`
   里那一行装配。

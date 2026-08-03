@@ -122,34 +122,41 @@ app/
 判据只有一句：**这块有没有"业务规则"（不变量、状态机、跨实体计算）？** 有规则就建模；
 只是搬运数据、调用外部技术，就别建模。为空壳实体写三层胶水是本项目明确反对的。
 
-#### 普通档（默认）：模块内平铺
+#### 普通档（默认）：业务文件平铺，接口层进 `api/`
 
 适用：技术能力型模块（验证码、附件、短信）、配置字典类 CRUD、纯查询与报表模块。
 
 ```
-app/modules/captcha/        # 现成范例
-├── README.md          # 对外入口、业务规则在哪、已知缺口
-├── router.py          # 路由：解析入参 → 调 service → 转响应（不含业务 if）
-├── schemas.py         # 对外契约（Pydantic），改动 = 破坏兼容
-├── service.py         # 用例编排：分几步、什么顺序、出错怎么办
-├── repository.py      # 本模块的持久化，key 规范和 TTL 都收在这里
-├── generator.py       # 模块特有的能力实现，按需增删（一个能力一个文件）
-├── dependencies.py    # 装配：接口 ← 实现，全模块唯一一处
-├── constants.py       # 不需要配置化的常量（key 前缀、字符集）
-└── exceptions.py      # 领域异常 + 它们的 HTTP 映射表
+app/modules/captcha/            # 现成范例
+├── README.md              # 对外入口、业务规则在哪、已知缺口
+├── api/
+│   ├── deps.py            # 装配：接口 ← 实现，全模块唯一一处。不随版本变
+│   └── v1/
+│       ├── routes.py      # 路由：解析入参 → 调 service → 转响应（不含业务 if）
+│       └── schemas.py     # 对外契约（Pydantic），改动 = 破坏兼容
+├── service.py             # 用例编排：分几步、什么顺序、出错怎么办
+├── repository.py          # 本模块的持久化，key 规范和 TTL 都收在这里
+├── generators/            # 模块特有的能力实现，按需增删（一种实现一个文件）
+├── constants.py           # 不需要配置化的常量（key 前缀、字符集）
+└── exceptions.py          # 领域异常 + 它们的 HTTP 映射表
 ```
 
-**平铺不等于不分层**，只是层不落成目录，职责对应关系一点没变：
+`api/` 下的判据和复杂档一样：**这个文件会不会因为发 v2 而出现第二份**。会的进 `v1/`，
+不会的留在外面 —— 装配的是 service 和 repository，和契约版本无关，所以 `deps.py` 在
+`api/` 根上。**一个 HTTP 接口都没有的模块**（`user` / `tenant` / `client` 这类，只被别的
+模块调）不建 `api/`，装配放模块根上的 `dependencies.py`。
+
+**平铺不等于不分层**，只是业务那几层不落成目录，职责对应关系一点没变：
 
 | 文件 | 对应的层 |
 | --- | --- |
-| `router.py` / `schemas.py` | 接口适配层 |
+| `api/v1/routes.py` / `api/v1/schemas.py` | 接口适配层 |
 | `service.py` | 应用层（用例编排、事务边界） |
-| `repository.py` / `generator.py` | 基础设施层 |
+| `repository.py` / `generators/` | 基础设施层 |
 | 业务规则 | 暂时寄居在 `service.py` 或值对象里 —— **长到第 4 条就该升档** |
 
 普通档**允许 `service.py` 直接 import `repository.py`**：不建 Protocol 端口、不搞领域/ORM
-双模型、不为对称造只有 getter 的实体。但 `dependencies.py` 那个注入口子**不许省** —— 省掉
+双模型、不为对称造只有 getter 的实体。但 `api/deps.py` 那个注入口子**不许省** —— 省掉
 之后测试只能 monkeypatch 模块属性，换个 import 写法就断（对照 `app.dependency_overrides`）。
 
 #### 复杂档：模块内分四层
@@ -202,7 +209,7 @@ app/modules/order/          # 现成范例，跑得通、有测试覆盖
 #### 两档共同的硬规则
 
 1. 依赖方向向内（2.1）。普通档表现为 `router → service → repository`，反过来不行。
-2. 接口层不写业务判断 —— 普通档的 `router.py` 同样一个业务 `if` 都不该有。
+2. 接口层不写业务判断 —— 普通档的 `api/v1/routes.py` 同样一个业务 `if` 都不该有。
 3. 跨模块只走对方的用例入口（`service.py` / `application/`），其余文件一律不许 import。
 4. 每个模块必须有 `README.md`：对外入口、业务规则在哪、已知的临时实现和缺口。
 5. 测试目录镜像模块结构（第 5 节）。
@@ -221,11 +228,15 @@ app/modules/order/          # 现成范例，跑得通、有测试覆盖
 对外 API 焊死在业务规则上，是这类项目最常见的腐化起点。转换写在边界上（仓储负责
 实体 ↔ ORM，接口层负责 DTO ↔ Schema）。
 
-**上面这张表是复杂档的形状。普通档只有 API Schema 一种**（`<模块>/schemas.py`），
-`service.py` 直接返回它，不再摞一层 DTO —— 用例只有 HTTP 一个入口时，DTO 那层就是原样
-复制一遍字段。**升档触发点是出现第二个调用入口**：定时任务、CLI、消息消费者要复用同一个
-用例时，它们不该被迫构造一个 Pydantic 请求体，那时才拆出 `application/dto.py`。
-`app/modules/captcha/` 是这条例外的范例。
+**上面这张表是复杂档的形状。普通档不建 `application/dto.py` 这一层**：用例的出入参就声明在
+`service.py` 旁边（`captcha` 的 `Challenge`、`auth` 的 `credentials/`），单开一个目录时那里
+只会躺着原样复制一遍字段的类。**升档触发点是出现第二个调用入口**：定时任务、CLI、消息
+消费者要复用同一个用例时，才把它们收进 `application/dto.py`。
+
+**但用例不返回 API Schema**，哪怕现在只有 HTTP 一个入口。schema 在 `api/v1/` 里，让
+`service.py` 返回它等于把用例长在 v1 契约上，出 v2 时要么整条流程走两遍，要么 v2 被迫沿用
+v1 的字段名。转换写在接口层：请求体上的 `to_*()`、响应体上的 `from_*()`。最小的范例是
+`app/modules/captcha/`，`CaptchaResponse.from_challenge()` 一个方法就是契约和用例的全部接触面。
 
 ### 2.5 `core/` 和 `infra/` 怎么分，以及后面还会长出什么
 
@@ -280,7 +291,7 @@ app/modules/order/          # 现成范例，跑得通、有测试覆盖
 
 #### 依赖注入：什么时候才轮到 DI 容器
 
-**默认用 FastAPI 的 `Depends` + 模块内的 `dependencies.py`，不引入 `dependency-injector`
+**默认用 FastAPI 的 `Depends` + 模块内的 `api/deps.py`，不引入 `dependency-injector`
 这类容器。** 出现下面**任意一条**才考虑：
 
 1. 某个 service 依赖 **4 个以上**对象，且它们各自还有依赖 —— 手写开始出现层层 `get_*`；
@@ -290,7 +301,7 @@ app/modules/order/          # 现成范例，跑得通、有测试覆盖
 开始明显重复、或需要按环境整组替换实现，再上容器。
 
 **这个决定可以安全推迟**，因为 `Annotated[X, Depends(...)]` 是一层隔离带：换方案时端点签名
-一行不动，只改各模块的 `dependencies.py` 和测试里 override 的写法（容器要用
+一行不动，只改各模块的 `api/deps.py` 和测试里 override 的写法（容器要用
 `container.x.override(...)`，`app.dependency_overrides` 那套 key 对 `Provide[...]` 不适用）。
 成本随模块数线性增长，不会因为拖延而失控 —— 所以**不要为了"以后统一"提前引入**。
 
@@ -528,5 +539,5 @@ async def get_order(serial: str, repo: OrderRepositoryDep) -> R[OrderResponse]:
 - 空 `except:` / 裸 `except Exception: pass`。
 - 为了"以后可能用到"提前抽象出没有第二个实现的接口 —— YAGNI 优先于对称美。
 - 在 2.5 的触发条件出现前引入 DI 容器（`dependency-injector` 一类）—— 用 `Depends`
-  + 模块内 `dependencies.py`；换方案时端点一行不用改，没有"提前统一"的必要。
-- 跨模块直接 import 对方的 `router.py` / `repository.py` 等非用例入口文件（普通档同理）。
+  + 模块内 `api/deps.py`；换方案时端点一行不用改，没有"提前统一"的必要。
+- 跨模块直接 import 对方的 `api/` / `repository.py` 等非用例入口文件（普通档同理）。

@@ -53,6 +53,9 @@ app/
 │   │   ├── config.py          # SMTP 配置、按次账号、发件身份回落
 │   │   ├── message.py         # 按 RFC 5322 拼 EmailMessage
 │   │   └── exceptions.py      # 三类邮件异常和它们的 HTTP 映射
+│   ├── sms/                   # 短信设施：发送流程 + 可换的通道
+│   │   ├── client.py          # 发送流程、通道选择、LogTransport、号码脱敏
+│   │   └── exceptions.py      # 三类短信异常和它们的 HTTP 映射
 │   ├── redis/                 # redis 设施：客户端 + 建在它上面的能力
 │   │   ├── client.py          # key 自动加前缀的 redis 客户端
 │   │   ├── keyspec.py         # 每个命令的 key 长在第几个参数上
@@ -98,23 +101,28 @@ tests/                         # 目录结构与 app/ 一一对应
 新模块默认走普通档**——分层是控制复杂度的工具，给一个只有几十行规则的模块建四层目录，
 最后每个目录里躺着一个文件，阅读成本反而更高。
 
-**普通档（默认）：模块内平铺。** 适用于技术能力型模块、配置字典 CRUD、纯查询报表。
-现成范例 `app/modules/captcha/`（图形验证码，见下文）：
+**普通档（默认）：业务文件平铺，接口层进 `api/`。** 适用于技术能力型模块、配置字典 CRUD、
+纯查询报表。现成范例 `app/modules/captcha/`（图形验证码，见下文）：
 
 ```
 app/modules/captcha/
-├── README.md          # 对外入口、业务规则在哪、已知缺口
-├── router.py          # 接口层：解析入参 → 调 service → 转响应（不含业务 if）
-├── schemas.py         # 接口层：对外契约
-├── service.py         # 应用层：用例编排 + 本模块全部业务规则
-├── repository.py      # 基础设施层：持久化，key 规范和 TTL 都收在这里
-├── generator.py       # 基础设施层：模块特有的能力，一个能力一个文件
-├── dependencies.py    # 装配：接口 ← 实现，全模块唯一一处
-├── constants.py       # 不需要配置化的常量
-└── exceptions.py      # 业务异常 + 它们的 HTTP 映射
+├── README.md              # 对外入口、业务规则在哪、已知缺口
+├── api/
+│   ├── deps.py            # 装配：接口 ← 实现，全模块唯一一处。不随版本变
+│   └── v1/
+│       ├── routes.py      # 接口层：解析入参 → 调 service → 转响应（不含业务 if）
+│       └── schemas.py     # 接口层：对外契约
+├── service.py             # 应用层：用例编排 + 本模块全部业务规则
+├── repository.py          # 基础设施层：持久化，key 规范和 TTL 都收在这里
+├── generators/            # 基础设施层：模块特有的能力，一种实现一个文件
+├── constants.py           # 不需要配置化的常量
+└── exceptions.py          # 业务异常 + 它们的 HTTP 映射
 ```
 
-平铺**不等于不分层**，只是层不落成目录，职责对应关系一点没变。
+平铺**不等于不分层**，只是业务那几层不落成目录，职责对应关系一点没变。`api/` 下按
+"会不会因为发 v2 而出现第二份"分：会的进 `v1/`，装配不随版本变所以留在 `api/` 根上。
+**一个 HTTP 接口都没有的模块**（`user` / `tenant` / `client`）不建 `api/`，装配放模块根上的
+`dependencies.py`。
 
 **复杂档：模块内分四层。** 适用于有状态机、多条不变量、要发领域事件的核心业务。
 现成范例 `app/modules/order/`（下单 / 支付 / 取消 / 查询，接真业务时可以整个删掉）：
@@ -136,8 +144,8 @@ app/modules/order/              # 一个限界上下文
 带 ORM 模型的模块还要去 `migrations/env.py` 的 import 清单补一行。
 
 `app/modules/user/`、`app/modules/tenant/`、`app/modules/client/` 有模型和用例那两层，对外只
-暴露 `service.py`，还没有自己的接口；`app/modules/emailcode/`（邮箱验证码）没有模型，发码的
-接口挂在 auth 那边；`app/modules/logininfor/`（登录日志）有模型和用例，由 auth 写入；
+暴露 `service.py`，还没有自己的接口；`app/modules/emailcode/`（邮箱验证码）和
+`app/modules/smscode/`（手机验证码）没有模型，发码的接口挂在 auth 那边；`app/modules/logininfor/`（登录日志）有模型和用例，由 auth 写入；
 `app/modules/dept/` 也是这两层（登录时拿它把部门名填进会话）。缺口列在各自的 `README.md` 里。
 `app/modules/auth/` 做了注册和登录（见下文），它额外暴露一个 `CurrentUserDep`：别的模块要
 "当前登录的是谁"就声明它，不要自己去解 `Authorization` 头。
@@ -148,7 +156,7 @@ app/modules/order/              # 一个限界上下文
 
 ### 依赖注入
 
-用 FastAPI 自带的 `Depends`，装配集中在每个模块的 `dependencies.py`（复杂档：`api/v1/deps.py`），
+用 FastAPI 自带的 `Depends`，装配集中在每个模块的 `api/deps.py`（没有接口的模块：`dependencies.py`），
 **不引入 `dependency-injector` 这类 DI 容器**：
 
 ```python
@@ -808,15 +816,21 @@ CPU 活（约 1ms/张），接上限流设施后要补。细节见 `app/modules/
 `clientId` 和 `grantType` **必填**，和 RuoYi `LoginBody` 一致。前者对应 `sys_client.client_id`，
 一行是一个端（PC 后台、App、小程序），登录前会校验这个端存在、开通了这种授权类型、没被停用。
 
-`grantType` 决定走哪条认证流程，目前实现了 `password` 和 `email`：
+`grantType` 决定走哪条认证流程，目前实现了 `password`、`email` 和 `sms`：
 
 ```json
 { "grantType": "email", "clientId": "e5cd7e48…", "email": "alice@example.com", "emailCode": "123456" }
+{ "grantType": "sms", "clientId": "e5cd7e48…", "phone": "13800138000", "smsCode": "123456" }
 ```
 
-邮箱登录先调 `POST /api/v1/auth/email/code` 拿码（只发给注册过的地址，没注册也回成功，
-免得它变成一个不要凭据的邮箱枚举接口）。**PC 端的种子数据是 `password,social`，要用邮箱登录
-得先把 `sys_client` 那一行的 `grant_type` 加上 `email`。**
+两种验证码登录都先调发码接口（`POST /api/v1/auth/email/code` 或 `/auth/sms/code`）拿码，
+只发给注册过的地址和号码，没注册也回成功，免得它变成一个不要凭据的枚举接口。**PC 端的种子
+数据是 `password,social`，要用这两种登录得先把 `sys_client` 那一行的 `grant_type` 加上
+`email` / `sms`。**
+
+**手机验证码不需要短信服务商也能跑**：默认的 `SMS_PROVIDER=log` 把码写进服务端 warning
+日志而不是真发出去，整条登录路径是真的。生产环境必须换成真实通道，接法见
+`app/infra/sms/__init__.py`。
 
 请求体是按 `grantType` 分派的可辨识联合，每种方式各自声明必填字段，不认识的类型直接 422 ——
 支持哪几种没有第二处清单，OpenAPI 里也是带 `discriminator` 的 `oneOf`。认人那一步在
@@ -841,6 +855,7 @@ CPU 活（约 1ms/张），接上限流设施后要补。细节见 `app/modules/
 | `POST /api/v1/auth/refreshToken` | 传 `{ "refreshToken": "…" }`，换一对新的 |
 | `POST /api/v1/auth/logout` | 两张令牌一起作废 |
 | `POST /api/v1/auth/email/code` | 传 `{ "email": "…" }`，发一个登录验证码，同一地址 60 秒内只发一封 |
+| `POST /api/v1/auth/sms/code` | 传 `{ "phone": "…" }`，发一个登录验证码，同一号码 60 秒内只发一条 |
 | `GET /api/v1/auth/online` | 我的在线设备，最近登录的在前，`isCurrent` 标出本机 |
 | `DELETE /api/v1/auth/online/others` | 下线除本机外的所有设备，返回下线了几台 |
 | `DELETE /api/v1/auth/online/{token_id}` | 下线指定设备 |
@@ -1055,6 +1070,75 @@ Mailer(MailConfig(host="smtp.example.com", user="ops@example.com"), transport=Fa
 
 不支持 Bcc 和 Reply-To；失败不重试（在请求里 sleep 重试只会让超时问题更糟，要重试请挂后台
 队列）；模板渲染由调用方自己做；每次发信新建连接，不复用。
+
+## 短信发送
+
+```python
+from app.infra.sms import get_sms_sender
+
+receipt = await get_sms_sender().send(
+    to="13800138000",
+    template_id="SMS_123456",   # 服务商那边报备过的模板号
+    params={"code": "123456"},  # 模板变量
+)
+```
+
+接口里用 `SmsSenderDep`，非请求场景用 `get_sms_sender()` 单例。签名是账号级的，跟着
+`SMS_SIGN_NAME` 走，不用每次传 —— 每次传的话迟早有一处和报备的对不上。
+
+收模板号加变量而不是一整段文本，是因为国内短信按模板计费也按模板报备。接 Twilio 这类自由
+文本服务商时，由那个 transport 自己拿 `params` 渲染正文。
+
+### 没有短信服务商时也能把登录跑通
+
+默认通道 `LogTransport` 不往外发，把这条短信写进 warning 日志：
+
+```
+WARNING app.infra.sms.client 短信未真实发送（SMS_PROVIDER=log）receipt=… 手机号=13800138000 模板=(未配置) 变量={'code': '123456'}
+```
+
+发码、存码、验码、发令牌整条路径都是真的，只有最后一跳没出机器，所以手机验证码登录在拿到
+签名和模板号之前就能开发和联调。
+
+**这条通道不能上生产**：验证码是明文进日志的，谁能读日志谁就能登录任何账号。用 warning 级别
+正是为了让它在生产日志里刺眼。它也不做静默丢弃——什么都不打印的话，开发时会以为"发出去了
+只是没收到"。
+
+### 换成真实服务商
+
+新建一个实现 `SmsTransport` 的模块（`app/infra/sms/tencent.py` 之类），把服务商的错误码翻译
+成下面三类异常，再到 `client.py` 的 `_build_transport` 加一个分支。`app/modules/smscode/` 和
+`app/modules/auth/` 一行不用改，切换只是 `SMS_PROVIDER` 换个值。
+
+认不出的 `SMS_PROVIDER` 在**启动时**就抛，不会悄悄回落到 `log` —— 那等于生产环境以为在发
+短信，实际只在往日志里写验证码。
+
+腾讯云、阿里云这类云服务商的 API 都要用 `SecretId`/`SecretKey` 签名，`SdkAppId` 和模板号不是
+凭据、替代不了它们。生产上应该用只授短信权限的子账号密钥，主账号密钥泄漏等于整个云账号被
+接管。
+
+### 异常按"重试有没有用"分三类
+
+| 异常 | 对外 | 什么时候 |
+| --- | --- | --- |
+| `SmsConfigError` | 500 | 没启用、provider 认不出、密钥或模板没配。要人改配置 |
+| `SmsMessageError` | 400 | 号码位数不对、模板变量缺失或超长。重发一样 |
+| `SmsDeliveryError` | 503 + `Retry-After` | 连不上服务商、对方限流。稍后重试通常能成 |
+
+各家服务商的错误码体系互不相同，映射不到这个问题上，所以由各自的 transport 翻译。认不出的
+异常原样上抛，理由同邮件。
+
+### 配置与已知缺口
+
+| 配置项 | 默认 | 说明 |
+| --- | --- | --- |
+| `SMS_ENABLED` | `true` | 默认通道不需要任何服务商账号，所以默认开着 |
+| `SMS_PROVIDER` | `log` | **生产必须换掉**，log 通道只把验证码写进日志 |
+| `SMS_SIGN_NAME` | 空 | 已报备的短信签名，log 通道用不上 |
+| `SMS_LOGIN_TEMPLATE_ID` | 空 | 登录验证码的模板号，属于 `smscode` 模块的配置 |
+
+手机号只校验国内 11 位格式；失败不重试；不查发送状态回执；不支持群发；没有发送记录表
+（出账单纠纷时只能翻日志）。
 
 ## 异常映射
 

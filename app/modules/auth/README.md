@@ -2,8 +2,8 @@
 
 认证上下文。对应 RuoYi 的 `AuthController` + `SysLoginService` + `SysRegisterService`。
 
-已经做完：账号密码登录、邮箱验证码登录、登出、令牌续签、当前用户、注册、多端登录和在线
-设备管理。第三方登录、短信登录、租户下拉框还没有。
+已经做完：账号密码登录、邮箱验证码登录、手机验证码登录、登出、令牌续签、当前用户、注册、
+多端登录和在线设备管理。第三方登录、租户下拉框还没有。
 
 ## 对外入口
 
@@ -11,6 +11,7 @@
 | --- | --- |
 | `POST /auth/login` | 登录，按 `grantType` 分派，返回 `token` + `refreshToken` |
 | `POST /auth/email/code` | 给邮箱发登录验证码 |
+| `POST /auth/sms/code` | 给手机号发登录验证码 |
 | `POST /auth/logout` | 退出登录，两张令牌一起作废 |
 | `POST /auth/refreshToken` | 拿刷新令牌换一对新的 |
 | `GET /auth/getUserInfo` | 当前登录用户，需要带令牌 |
@@ -27,11 +28,12 @@
 交集只有"都往登录日志里记一笔"；合在一起时 `AuthService` 要同时握着验证码服务和令牌仓储，
 而其中任何一个都只有一半方法用得上。
 
-发邮箱验证码不在这两个里，它是 `strategies/email.py` 的 `EmailLogin.send_code()` —— 挑战由谁发出、
-由谁判对错是同一个决定，拆开写迟早配出两套规则。
+发邮箱和手机验证码不在这两个里，它们是 `strategies/email.py` 的 `EmailLogin.send_code()` 和
+`strategies/sms.py` 的 `SmsLogin.send_code()` —— 挑战由谁发出、由谁判对错是同一个决定，
+拆开写迟早配出两套规则。
 
 图形验证码在 `modules/captcha`，`GET /auth/code` 由那个模块提供；邮箱验证码的生成和投递在
-`modules/emailcode`。三者共用 `/auth` 前缀。
+`modules/emailcode`，手机验证码在 `modules/smscode`。它们共用 `/auth` 前缀。
 
 **别的模块要"当前登录的是谁"，声明 `api/deps.py` 的 `CurrentUserDep`**，拿到的是
 `AuthSession`（`user_id` / `tenant_id` / `username` / `nickname`）。它和 `service.py` 一样是
@@ -189,6 +191,24 @@ POST /auth/login        { "grantType": "email", "clientId": "…", "email": "…
   试出这个邮箱注册没注册：查不到账号和码填错是两个不同的响应。
 
 码的生成、有效期、重发冷却在 `modules/emailcode`，这一层只调 `verify`。
+
+## 手机验证码登录
+
+```
+POST /auth/sms/code   { "phone": "13800138000" }
+POST /auth/login      { "grantType": "sms", "clientId": "…", "phone": "…", "smsCode": "123456" }
+```
+
+规则和邮箱那条逐条一样：只给注册过的号码发、号码没注册也回成功、先验码再查账号。码的
+生成和冷却在 `modules/smscode`。
+
+**没有短信服务商也跑得通。** 默认的 `SMS_PROVIDER=log` 把验证码写进服务端 warning 日志
+而不是真发出去，整条登录路径是真的。生产环境必须换成真实服务商，否则谁能读日志谁就能登录
+任何账号，接法见 `app/infra/sms/__init__.py`。
+
+手机号登录要求账号的 `sys_user.phonenumber` 有值，种子数据里的账号默认没填，本地试要先
+更新一行。种子里的 app 端 `grant_type` 已经带了 `sms`，PC 端没有 —— 前端登录页用 PC 端的
+`clientId` 时要先给那一行加上。
 
 ## 令牌怎么设计的
 
@@ -529,8 +549,9 @@ return await self._users.get_active(user_id)
   "N 秒内只写一次"的窗口，代价是这一列的精度。
 - **老会话在列表里看不见。** 加设备索引之前签发的令牌没有 sid，能正常用到过期，但不出现在
   在线设备里，也踢不掉。
-- **没有第三方登录、短信登录、租户下拉框**（RuoYi 的 `/auth/tenant/list`）。短信登录按上面
-  "加一种登录方式"那四步走，`SmsLogin` 需要一个和 `emailcode` 对称的短信码模块。
+- **没有第三方登录和租户下拉框**（RuoYi 的 `/auth/tenant/list`）。
+- **手机验证码默认不真发**，`SMS_PROVIDER=log` 只把码写进日志。生产环境换成真实服务商前，
+  这条登录路等于对任何能读日志的人开放。
 - **注册开关是全局的**，RuoYi 放在 `sys_config` 里可以按租户配。配置模块落地后再细化。
 - **注册不发令牌**，也不给新账号分配角色和部门。
 - **人数上限在并发下会超一两个**：两个请求拿到同一个当前人数一起通过。要严格卡住得锁租户行。

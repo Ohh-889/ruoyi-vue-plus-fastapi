@@ -12,12 +12,13 @@ from pydantic import Field
 
 from app.modules.auth.api.v1.schemas.email_login_request import EmailLoginRequest
 from app.modules.auth.api.v1.schemas.password_login_request import PasswordLoginRequest
+from app.modules.auth.api.v1.schemas.sms_login_request import SmsLoginRequest
 
 # 按 grantType 分派到对应的请求体。支持哪几种由这个联合的成员决定，没有第二处写着一份清单：
 # 传别的值 pydantic 直接回 422，还会把认得的 tag 列在报错里。这是 RuoYi
 # `SpringUtils.containsBean(grantType + "AuthStrategy")` 那句话的等价物，只不过发生在进
 # 用例之前，而且 OpenAPI 里能看到每种方式各要哪些字段。
 LoginRequest = Annotated[
-    PasswordLoginRequest | EmailLoginRequest,
+    PasswordLoginRequest | EmailLoginRequest | SmsLoginRequest,
     Field(discriminator="grant_type"),
 ]

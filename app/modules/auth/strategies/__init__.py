@@ -17,5 +17,6 @@
 from app.modules.auth.strategies.base import LoginStrategy
 from app.modules.auth.strategies.email import EmailLogin
 from app.modules.auth.strategies.password import PasswordLogin
+from app.modules.auth.strategies.sms import SmsLogin
 
-__all__ = ["EmailLogin", "LoginStrategy", "PasswordLogin"]
+__all__ = ["EmailLogin", "LoginStrategy", "PasswordLogin", "SmsLogin"]

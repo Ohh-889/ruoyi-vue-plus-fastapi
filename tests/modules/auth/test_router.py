@@ -17,10 +17,12 @@ from app.modules.auth.api.deps import (
     get_auth_service,
     get_email_login,
     get_registration_service,
+    get_sms_login,
 )
 from app.modules.auth.repository import TokenRepository
 from app.modules.client.exceptions import ClientDisabled, ClientNotFound
 from app.modules.emailcode.exceptions import EmailCodeTooFrequent
+from app.modules.smscode.exceptions import SmsCodeTooFrequent
 from app.modules.user.dependencies import get_user_service
 from app.modules.user.exceptions import BadCredentials, NotSuperAdmin
 from tests.encrypted_client import post_encrypted
@@ -28,15 +30,18 @@ from tests.encrypted_client import post_encrypted
 from .conftest import (
     ALICE,
     ALICE_EMAIL,
+    ALICE_PHONE,
     PC_CLIENT_ID,
     FakeCaptchaService,
     FakeClientService,
     FakeEmailCodeService,
+    FakeSmsCodeService,
     FakeTenantService,
     FakeUserService,
     make_email_login,
     make_registration_service,
     make_service,
+    make_sms_login,
 )
 
 VALID = {"username": "alice", "password": "s3cret"}
@@ -171,11 +176,11 @@ def test_the_client_fields_are_required(
 def test_a_grant_type_nobody_implements_is_rejected(
     auth_client: TestClient, v1_prefix: str, users: FakeUserService
 ) -> None:
-    """短信登录还没做，`grantType: sms` 没有对应的请求体变体。
+    """第三方登录还没做，`grantType: social` 没有对应的请求体变体。
 
     422 而不是 400：支持哪几种是请求体那个联合的成员决定的，用例里没有这个判断。
     """
-    response = login(auth_client, v1_prefix, grantType="sms")
+    response = login(auth_client, v1_prefix, grantType="social")
 
     assert response.status_code == 422
     assert users.verified == []
@@ -284,6 +289,106 @@ def test_a_malformed_address_is_not_worth_a_lookup(
 
     assert response.status_code == 422
     assert users.existence_checks == []
+
+
+# --- 手机验证码登录 -----------------------------------------------------------
+
+SMS_CREDENTIALS = {
+    "phone": ALICE_PHONE,
+    "smsCode": "123456",
+    "clientId": PC_CLIENT_ID,
+    "grantType": "sms",
+}
+
+
+def login_by_sms(client: TestClient, v1_prefix: str, **body: Any) -> Any:
+    return post_encrypted(client, f"{v1_prefix}/auth/login", {**SMS_CREDENTIALS, **body})
+
+
+def test_sms_login_returns_the_same_token_shape(auth_client: TestClient, v1_prefix: str) -> None:
+    """三种登录方式的响应体必须一模一样，前端只认一个 LoginToken。"""
+    response = login_by_sms(auth_client, v1_prefix)
+
+    assert response.status_code == 200
+    assert sorted(response.json()["data"]) == [
+        "expiresIn",
+        "refreshExpiresIn",
+        "refreshToken",
+        "token",
+    ]
+
+
+@pytest.mark.parametrize("phone", ["1380013800", "138001380000", "12800138000", "abc", ""])
+def test_a_malformed_number_never_reaches_the_use_case(
+    auth_client: TestClient, v1_prefix: str, users: FakeUserService, phone: str
+) -> None:
+    response = login_by_sms(auth_client, v1_prefix, phone=phone)
+
+    assert response.status_code == 422
+    assert users.by_phone == []
+
+
+def test_a_password_body_cannot_borrow_the_sms_tag(auth_client: TestClient, v1_prefix: str) -> None:
+    """挂着 sms 的 tag 却送账号密码，不该被当成一次密码登录。"""
+    body = {**CREDENTIALS, "grantType": "sms"}
+
+    response = post_encrypted(auth_client, f"{v1_prefix}/auth/login", body)
+
+    assert response.status_code == 422
+
+
+# --- 发手机验证码 -------------------------------------------------------------
+
+
+def send_sms_code(client: TestClient, v1_prefix: str, **body: Any) -> Any:
+    return client.post(f"{v1_prefix}/auth/sms/code", json={"phone": ALICE_PHONE, **body})
+
+
+def test_sending_a_sms_code_returns_an_empty_envelope(
+    auth_client: TestClient, v1_prefix: str, sms_codes: FakeSmsCodeService
+) -> None:
+    response = send_sms_code(auth_client, v1_prefix)
+
+    assert response.status_code == 200
+    assert response.json()["code"] == "0000"
+    assert sms_codes.sent == [ALICE_PHONE]
+
+
+def test_an_unregistered_number_looks_exactly_the_same(client: TestClient, v1_prefix: str) -> None:
+    """响应必须和注册过的号码完全一致，否则这就是个不要凭据的手机号枚举接口。"""
+    sms_codes = FakeSmsCodeService()
+    app.dependency_overrides[get_sms_login] = lambda: make_sms_login(
+        FakeUserService(has_phone=False), sms_codes
+    )
+
+    response = send_sms_code(client, v1_prefix)
+
+    app.dependency_overrides.clear()
+    assert response.status_code == 200
+    assert response.json()["code"] == "0000"
+    assert sms_codes.sent == []
+
+
+def test_sending_sms_too_often_is_a_429(client: TestClient, v1_prefix: str) -> None:
+    """429 而不是 400：请求本身没毛病，等一会儿同样的请求就能成功。"""
+    sms_codes = FakeSmsCodeService(send_error=SmsCodeTooFrequent(ALICE_PHONE, 60))
+    app.dependency_overrides[get_sms_login] = lambda: make_sms_login(FakeUserService(), sms_codes)
+
+    response = send_sms_code(client, v1_prefix)
+
+    app.dependency_overrides.clear()
+    assert response.status_code == 429
+    assert response.json()["code"] == "429"
+
+
+@pytest.mark.parametrize("phone", ["1380013800", "12800138000"])
+def test_a_malformed_number_is_not_worth_a_lookup(
+    auth_client: TestClient, v1_prefix: str, users: FakeUserService, phone: str
+) -> None:
+    response = send_sms_code(auth_client, v1_prefix, phone=phone)
+
+    assert response.status_code == 422
+    assert users.phone_checks == []
 
 
 def test_an_unknown_client_says_nothing_about_which_clients_exist(

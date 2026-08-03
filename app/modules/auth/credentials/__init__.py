@@ -15,5 +15,11 @@
 from app.modules.auth.credentials.base import LoginCredentials
 from app.modules.auth.credentials.email import EmailCredentials
 from app.modules.auth.credentials.password import PasswordCredentials
+from app.modules.auth.credentials.sms import SmsCredentials
 
-__all__ = ["EmailCredentials", "LoginCredentials", "PasswordCredentials"]
+__all__ = [
+    "EmailCredentials",
+    "LoginCredentials",
+    "PasswordCredentials",
+    "SmsCredentials",
+]

@@ -28,6 +28,8 @@ from app.modules.auth.api.v1.schemas.password_login_request import PasswordLogin
 from app.modules.auth.api.v1.schemas.refresh_token_request import RefreshTokenRequest
 from app.modules.auth.api.v1.schemas.register_request import RegisterRequest
 from app.modules.auth.api.v1.schemas.register_response import RegisterResponse
+from app.modules.auth.api.v1.schemas.sms_code_request import SmsCodeRequest
+from app.modules.auth.api.v1.schemas.sms_login_request import SmsLoginRequest
 from app.modules.auth.api.v1.schemas.user_info_response import UserInfoResponse
 from app.modules.auth.api.v1.schemas.user_online import UserOnline
 
@@ -42,6 +44,8 @@ __all__ = [
     "RefreshTokenRequest",
     "RegisterRequest",
     "RegisterResponse",
+    "SmsCodeRequest",
+    "SmsLoginRequest",
     "UserInfoResponse",
     "UserOnline",
 ]

@@ -20,6 +20,7 @@ class GrantType(StrEnum):
 
     PASSWORD = "password"
     EMAIL = "email"
+    SMS = "sms"
 
 
 # 令牌在 redis 里的命名空间，真实 key 还会带上客户端的全局前缀。
@@ -58,3 +59,10 @@ EMAIL_MAX_LENGTH = 50
 EMAIL_PATTERN = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
 # 邮箱验证码的长度上限，只是防滥用，真实长度由 emailcode 模块决定。
 EMAIL_CODE_MAX_LENGTH = 16
+
+# sys_user.phonenumber 的列宽就是 11，只收国内号码。号码位数不对拦在这里，是不是真号
+# 由那条短信发不发得出去决定。
+PHONE_LENGTH = 11
+PHONE_PATTERN = r"^1[3-9]\d{9}$"
+# 手机验证码的长度上限，只是防滥用，真实长度由 smscode 模块决定。
+SMS_CODE_MAX_LENGTH = 16

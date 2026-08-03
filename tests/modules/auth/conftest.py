@@ -26,6 +26,7 @@ from app.modules.auth.api.deps import (
     get_auth_service,
     get_email_login,
     get_registration_service,
+    get_sms_login,
 )
 from app.modules.auth.constants import GrantType
 from app.modules.auth.journal import LoginJournal
@@ -33,7 +34,7 @@ from app.modules.auth.lockout import LoginLockout
 from app.modules.auth.registration import RegistrationService
 from app.modules.auth.repository import TokenRepository
 from app.modules.auth.service import AuthService
-from app.modules.auth.strategies import EmailLogin, LoginStrategy, PasswordLogin
+from app.modules.auth.strategies import EmailLogin, LoginStrategy, PasswordLogin, SmsLogin
 from app.modules.client.service import AuthorizedClient
 from app.modules.logininfor.service import LoginAttempt
 from app.modules.user.service import AuthenticatedUser
@@ -49,6 +50,9 @@ PC_CLIENT_ID = "e5cd7e4891bf95d1d19206ce24a7b32e"
 
 # 邮箱登录用例默认用的地址
 ALICE_EMAIL = "alice@example.com"
+
+# 手机验证码登录用例默认用的号码
+ALICE_PHONE = "13800138000"
 
 # 连错几次锁多久。和 app/config.py 的默认值一致，用例要别的档位自己传。
 MAX_LOGIN_ATTEMPTS = 5
@@ -67,6 +71,8 @@ class FakeUserService:
         get_active_error: Exception | None = None,
         by_email_error: Exception | None = None,
         has_email: bool = True,
+        by_phone_error: Exception | None = None,
+        has_phone: bool = True,
         super_admin_error: Exception | None = None,
     ) -> None:
         self.user_count = user_count
@@ -77,6 +83,8 @@ class FakeUserService:
         self.get_active_error = get_active_error
         self.by_email_error = by_email_error
         self.has_email = has_email
+        self.by_phone_error = by_phone_error
+        self.has_phone = has_phone
         self.super_admin_error = super_admin_error
         self.admin_checks: list[int] = []
         self.counted: list[str] = []
@@ -86,6 +94,8 @@ class FakeUserService:
         self.logins: list[tuple[int, str | None]] = []
         self.by_email: list[tuple[str, str]] = []
         self.existence_checks: list[tuple[str, str]] = []
+        self.by_phone: list[tuple[str, str]] = []
+        self.phone_checks: list[tuple[str, str]] = []
 
     async def count_in_tenant(self, tenant_id: str) -> int:
         self.counted.append(tenant_id)
@@ -116,6 +126,16 @@ class FakeUserService:
     async def email_exists(self, tenant_id: str, email: str) -> bool:
         self.existence_checks.append((tenant_id, email))
         return self.has_email
+
+    async def get_active_by_phone(self, tenant_id: str, phone: str) -> AuthenticatedUser:
+        self.by_phone.append((tenant_id, phone))
+        if self.by_phone_error is not None:
+            raise self.by_phone_error
+        return self.user
+
+    async def phone_exists(self, tenant_id: str, phone: str) -> bool:
+        self.phone_checks.append((tenant_id, phone))
+        return self.has_phone
 
     async def record_login(self, user_id: int, ip: str | None) -> None:
         self.logins.append((user_id, ip))
@@ -179,6 +199,26 @@ class FakeEmailCodeService:
             raise self.verify_error
 
 
+class FakeSmsCodeService:
+    def __init__(
+        self, *, send_error: Exception | None = None, verify_error: Exception | None = None
+    ) -> None:
+        self.send_error = send_error
+        self.verify_error = verify_error
+        self.sent: list[str] = []
+        self.verified: list[tuple[str, str]] = []
+
+    async def send(self, phone: str) -> None:
+        self.sent.append(phone)
+        if self.send_error is not None:
+            raise self.send_error
+
+    async def verify(self, phone: str, submitted: str) -> None:
+        self.verified.append((phone, submitted))
+        if self.verify_error is not None:
+            raise self.verify_error
+
+
 class FakeClientService:
     def __init__(self, error: Exception | None = None, *, device_type: str = "pc") -> None:
         self.error = error
@@ -231,6 +271,11 @@ def codes() -> FakeEmailCodeService:
 
 
 @pytest.fixture
+def sms_codes() -> FakeSmsCodeService:
+    return FakeSmsCodeService()
+
+
+@pytest.fixture
 def login_logs() -> FakeLoginInfoService:
     return FakeLoginInfoService()
 
@@ -280,6 +325,18 @@ def make_email_login(
     )
 
 
+def make_sms_login(
+    users: FakeUserService,
+    codes: FakeSmsCodeService | None = None,
+    lockout: LoginLockout | None = None,
+) -> SmsLogin:
+    return SmsLogin(
+        users,  # type: ignore[arg-type]
+        codes if codes is not None else FakeSmsCodeService(),  # type: ignore[arg-type]
+        lockout if lockout is not None else a_lockout(),
+    )
+
+
 def make_service(
     users: FakeUserService,
     tenants: FakeTenantService,
@@ -288,6 +345,7 @@ def make_service(
     *,
     clients: FakeClientService | None = None,
     codes: FakeEmailCodeService | None = None,
+    sms_codes: FakeSmsCodeService | None = None,
     login_logs: FakeLoginInfoService | None = None,
     lockout: LoginLockout | None = None,
     access_ttl: timedelta = timedelta(minutes=30),
@@ -303,6 +361,7 @@ def make_service(
     strategies: dict[GrantType, LoginStrategy[Any]] = {
         GrantType.PASSWORD: PasswordLogin(users, captcha, lockout),  # type: ignore[arg-type]
         GrantType.EMAIL: make_email_login(users, codes, lockout),
+        GrantType.SMS: make_sms_login(users, sms_codes, lockout),
     }
     return AuthService(
         users,  # type: ignore[arg-type]
@@ -343,11 +402,12 @@ def service(
     captcha: FakeCaptchaService,
     clients: FakeClientService,
     codes: FakeEmailCodeService,
+    sms_codes: FakeSmsCodeService,
     login_logs: FakeLoginInfoService,
     lockout: LoginLockout,
     tokens: TokenRepository,
 ) -> AuthService:
-    """默认关着验证码、客户端一律放行、邮箱验证码一律通过。"""
+    """默认关着验证码、客户端一律放行、邮箱和短信验证码一律通过。"""
     return make_service(
         users,
         tenants,
@@ -355,6 +415,7 @@ def service(
         tokens,
         clients=clients,
         codes=codes,
+        sms_codes=sms_codes,
         login_logs=login_logs,
         lockout=lockout,
     )
@@ -379,15 +440,24 @@ def email_login(
 
 
 @pytest.fixture
+def sms_login(
+    users: FakeUserService, sms_codes: FakeSmsCodeService, lockout: LoginLockout
+) -> SmsLogin:
+    return make_sms_login(users, sms_codes, lockout)
+
+
+@pytest.fixture
 def auth_client(
     client: TestClient,
     service: AuthService,
     registration: RegistrationService,
     email_login: EmailLogin,
+    sms_login: SmsLogin,
 ) -> Iterator[TestClient]:
     app.dependency_overrides[get_auth_service] = lambda: service
     app.dependency_overrides[get_registration_service] = lambda: registration
     app.dependency_overrides[get_email_login] = lambda: email_login
+    app.dependency_overrides[get_sms_login] = lambda: sms_login
     yield client
     app.dependency_overrides.clear()
 

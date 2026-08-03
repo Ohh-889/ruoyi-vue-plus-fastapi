@@ -14,7 +14,7 @@ import pytest
 from fakeredis import FakeAsyncRedis
 
 from app.infra.ipregion import LOCAL_ADDRESS
-from app.modules.auth.credentials import EmailCredentials, PasswordCredentials
+from app.modules.auth.credentials import EmailCredentials, PasswordCredentials, SmsCredentials
 from app.modules.auth.exceptions import (
     AccessTokenExpired,
     AccessTokenRotated,
@@ -28,25 +28,34 @@ from app.modules.auth.online import DeviceFilter
 from app.modules.auth.repository import TokenRepository
 from app.modules.auth.service import AuthService
 from app.modules.auth.session import OnlineDevice
-from app.modules.auth.strategies import EmailLogin
+from app.modules.auth.strategies import EmailLogin, SmsLogin
 from app.modules.captcha.exceptions import CaptchaMismatch
 from app.modules.client.exceptions import ClientDisabled, ClientNotFound, GrantTypeNotAllowed
 from app.modules.emailcode.exceptions import EmailCodeExpired, EmailCodeMismatch
+from app.modules.smscode.exceptions import SmsCodeExpired, SmsCodeMismatch
 from app.modules.tenant.exceptions import TenantDisabled
-from app.modules.user.exceptions import BadCredentials, EmailNotRegistered, UserDisabled
+from app.modules.user.exceptions import (
+    BadCredentials,
+    EmailNotRegistered,
+    PhoneNotRegistered,
+    UserDisabled,
+)
 from tests.infra.redis.conftest import PREFIX, FakePrefixedRedis
 
 from .conftest import (
     ALICE,
     ALICE_EMAIL,
+    ALICE_PHONE,
     PC_CLIENT_ID,
     FakeCaptchaService,
     FakeClientService,
     FakeEmailCodeService,
+    FakeSmsCodeService,
     FakeTenantService,
     FakeUserService,
     make_email_login,
     make_service,
+    make_sms_login,
 )
 
 # 一个真实的 UA，用来验在线列表里的浏览器和操作系统确实解析出来了
@@ -75,6 +84,16 @@ def an_email_login(**overrides: str) -> EmailCredentials:
         "tenant_id": ALICE.tenant_id,
     }
     return EmailCredentials(**(fields | overrides))
+
+
+def an_sms_login(**overrides: str) -> SmsCredentials:
+    fields: dict[str, str] = {
+        "phone": ALICE_PHONE,
+        "sms_code": "123456",
+        "client_id": PC_CLIENT_ID,
+        "tenant_id": ALICE.tenant_id,
+    }
+    return SmsCredentials(**(fields | overrides))
 
 
 # --- 登录 -------------------------------------------------------------------
@@ -362,6 +381,137 @@ async def test_the_address_is_looked_up_in_the_requested_tenant(
     await email_login.send_code(ALICE_EMAIL, tenant_id="000001")
 
     assert users.existence_checks == [("000001", ALICE_EMAIL)]
+
+
+# --- 手机验证码登录 -----------------------------------------------------------
+
+
+async def test_logging_in_by_sms_issues_the_same_pair(service: AuthService) -> None:
+    """三种方式发出来的东西必须完全一样，前端拿到的是同一个 LoginToken。"""
+    token = await service.login(an_sms_login())
+
+    assert token.access_token
+    assert token.refresh_token
+    assert (await service.resolve(token.access_token)).user_id == ALICE.id
+
+
+async def test_the_sms_code_is_verified(
+    service: AuthService, sms_codes: FakeSmsCodeService
+) -> None:
+    await service.login(an_sms_login(sms_code="424242"))
+
+    assert sms_codes.verified == [(ALICE_PHONE, "424242")]
+
+
+async def test_the_account_is_looked_up_by_phone(
+    service: AuthService, users: FakeUserService
+) -> None:
+    await service.login(an_sms_login(tenant_id="000001"))
+
+    assert users.by_phone == [("000001", ALICE_PHONE)]
+    assert users.verified == []
+
+
+async def test_a_wrong_sms_code_never_reaches_the_account_lookup(
+    users: FakeUserService, tenants: FakeTenantService, tokens: TokenRepository
+) -> None:
+    """先验码再查账号：反过来的话，随便填个码就能试出这个号码注册没注册。"""
+    sms_codes = FakeSmsCodeService(verify_error=SmsCodeMismatch(ALICE_PHONE))
+    service = make_service(
+        users, tenants, FakeCaptchaService(enabled=False), tokens, sms_codes=sms_codes
+    )
+
+    with pytest.raises(SmsCodeMismatch):
+        await service.login(an_sms_login())
+
+    assert users.by_phone == []
+
+
+async def test_an_expired_sms_code_issues_nothing(
+    users: FakeUserService, tenants: FakeTenantService, tokens: TokenRepository
+) -> None:
+    sms_codes = FakeSmsCodeService(verify_error=SmsCodeExpired(ALICE_PHONE))
+    service = make_service(
+        users, tenants, FakeCaptchaService(enabled=False), tokens, sms_codes=sms_codes
+    )
+
+    with pytest.raises(SmsCodeExpired):
+        await service.login(an_sms_login())
+
+    assert users.logins == []
+
+
+async def test_a_phone_with_no_account_is_refused(
+    tenants: FakeTenantService, tokens: TokenRepository
+) -> None:
+    users = FakeUserService(by_phone_error=PhoneNotRegistered(ALICE_PHONE))
+    service = make_service(users, tenants, FakeCaptchaService(enabled=False), tokens)
+
+    with pytest.raises(PhoneNotRegistered):
+        await service.login(an_sms_login())
+
+    assert users.logins == []
+
+
+async def test_sms_login_does_not_touch_the_image_captcha(
+    users: FakeUserService, tenants: FakeTenantService, tokens: TokenRepository
+) -> None:
+    """图形验证码是密码登录那条路上的东西，收得到短信本身就是一次所有权验证。"""
+    captcha = FakeCaptchaService(enabled=True)
+    service = make_service(users, tenants, captcha, tokens)
+
+    await service.login(an_sms_login())
+
+    assert captcha.calls == []
+
+
+async def test_sms_login_still_checks_the_client_and_the_tenant(
+    users: FakeUserService, tokens: TokenRepository
+) -> None:
+    """这两道在所有登录方式之前，不归任何一种方式自己管。"""
+    tenants = FakeTenantService(error=TenantDisabled("000000"))
+    clients = FakeClientService()
+    service = make_service(
+        users, tenants, FakeCaptchaService(enabled=False), tokens, clients=clients
+    )
+
+    with pytest.raises(TenantDisabled):
+        await service.login(an_sms_login())
+
+    assert clients.calls == [(PC_CLIENT_ID, "sms")]
+    assert users.by_phone == []
+
+
+# --- 发手机验证码 -------------------------------------------------------------
+
+
+async def test_sending_a_sms_code_goes_to_the_requested_number(
+    sms_login: SmsLogin, sms_codes: FakeSmsCodeService
+) -> None:
+    await sms_login.send_code(ALICE_PHONE, tenant_id=ALICE.tenant_id)
+
+    assert sms_codes.sent == [ALICE_PHONE]
+
+
+async def test_an_unregistered_number_gets_no_text_and_no_error() -> None:
+    """不发，也不报错：报错等于开放一个不要凭据就能枚举用户手机号的接口。
+
+    不发是因为短信按条计费——否则任何人都能拿这个接口花我们的钱往任意号码发。
+    """
+    sms_codes = FakeSmsCodeService()
+    sms_login = make_sms_login(FakeUserService(has_phone=False), sms_codes)
+
+    await sms_login.send_code("13900139000", tenant_id=ALICE.tenant_id)
+
+    assert sms_codes.sent == []
+
+
+async def test_the_number_is_looked_up_in_the_requested_tenant(
+    sms_login: SmsLogin, users: FakeUserService
+) -> None:
+    await sms_login.send_code(ALICE_PHONE, tenant_id="000001")
+
+    assert users.phone_checks == [("000001", ALICE_PHONE)]
 
 
 # --- 登录时的验证码 -----------------------------------------------------------

@@ -29,11 +29,12 @@ from app.modules.auth.registration import RegistrationService
 from app.modules.auth.repository import TokenRepository
 from app.modules.auth.service import AuthService
 from app.modules.auth.session import AuthSession
-from app.modules.auth.strategies import EmailLogin, LoginStrategy, PasswordLogin
-from app.modules.captcha.dependencies import CaptchaServiceDep
+from app.modules.auth.strategies import EmailLogin, LoginStrategy, PasswordLogin, SmsLogin
+from app.modules.captcha.api.deps import CaptchaServiceDep
 from app.modules.client.dependencies import ClientServiceDep
 from app.modules.emailcode.dependencies import EmailCodeServiceDep
 from app.modules.logininfor.dependencies import LoginInfoServiceDep
+from app.modules.smscode.dependencies import SmsCodeServiceDep
 from app.modules.tenant.dependencies import TenantServiceDep
 from app.modules.user.dependencies import UserServiceDep
 
@@ -91,11 +92,24 @@ def get_email_login(
 EmailLoginDep = Annotated[EmailLogin, Depends(get_email_login)]
 
 
+def get_sms_login(
+    users: UserServiceDep,
+    codes: SmsCodeServiceDep,
+    lockout: Annotated[LoginLockout, Depends(get_login_lockout)],
+) -> SmsLogin:
+    """手机验证码登录这一路。发码接口直接要它，所以它有自己的入口，不只是注册表里的一项。"""
+    return SmsLogin(users, codes, lockout)
+
+
+SmsLoginDep = Annotated[SmsLogin, Depends(get_sms_login)]
+
+
 def get_login_strategies(
     users: UserServiceDep,
     captcha: CaptchaServiceDep,
     lockout: Annotated[LoginLockout, Depends(get_login_lockout)],
     email: EmailLoginDep,
+    sms: SmsLoginDep,
 ) -> Mapping[GrantType, LoginStrategy[Any]]:
     """哪种登录方式由谁来认人。加一种登录方式，这里加一行。
 
@@ -108,6 +122,7 @@ def get_login_strategies(
     return {
         GrantType.PASSWORD: PasswordLogin(users, captcha, lockout),
         GrantType.EMAIL: email,
+        GrantType.SMS: sms,
     }
 
 

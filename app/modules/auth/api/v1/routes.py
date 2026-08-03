@@ -31,6 +31,7 @@ from app.modules.auth.api.deps import (
     CurrentUserDep,
     EmailLoginDep,
     RegistrationServiceDep,
+    SmsLoginDep,
     SuperAdminDep,
 )
 from app.modules.auth.api.v1.schemas import (
@@ -41,6 +42,7 @@ from app.modules.auth.api.v1.schemas import (
     RefreshTokenRequest,
     RegisterRequest,
     RegisterResponse,
+    SmsCodeRequest,
     UserInfoResponse,
     UserOnline,
 )
@@ -55,7 +57,7 @@ class SecureRoute(CryptoRoute, OperLogRoute):
 # oper_name 在登录时还没有身份可填，只会是空的。两边都记等于同一件事写两张表，还得同时维护。
 # RuoYi 同理：AuthController 上一个 @Log 都没有。
 #
-# 发码接口保留：它记的是"谁的邮箱在什么时候被请求发码"，登录日志不覆盖这件事。
+# 发码接口保留：它记的是"谁的邮箱或手机号在什么时候被请求发码"，登录日志不覆盖这件事。
 
 
 # route_class 不从父路由继承，每个 router 都要自己声明
@@ -81,6 +83,15 @@ async def login(
 async def send_email_code(body: EmailCodeRequest, email_login: EmailLoginDep) -> R[None]:
     """给邮箱发登录验证码。地址没注册时也回成功，不告诉调用方存不存在。"""
     await email_login.send_code(body.email, tenant_id=body.tenant_id)
+    return R.ok(msg="验证码已发送")
+
+
+@router.post("/sms/code", response_model=R[None], summary="发送手机登录验证码")
+# 标了增，理由同邮箱发码，而且短信是按条计费的：出账单纠纷时要查得到是谁在什么时候发的。
+@oper_log("用户认证", business_type=BusinessType.INSERT)
+async def send_sms_code(body: SmsCodeRequest, sms_login: SmsLoginDep) -> R[None]:
+    """给手机号发登录验证码。号码没注册时也回成功，不告诉调用方存不存在。"""
+    await sms_login.send_code(body.phone, tenant_id=body.tenant_id)
     return R.ok(msg="验证码已发送")
 
 

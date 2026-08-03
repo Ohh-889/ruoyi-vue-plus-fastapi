@@ -17,12 +17,15 @@ from app.modules.auth.constants import GrantType
 
 from .conftest import (
     ALICE_EMAIL,
+    ALICE_PHONE,
     PC_CLIENT_ID,
     FakeCaptchaService,
     FakeEmailCodeService,
+    FakeSmsCodeService,
     FakeUserService,
     a_lockout,
     make_email_login,
+    make_sms_login,
 )
 
 
@@ -45,6 +48,7 @@ def strategy_registry() -> dict[GrantType, object]:
             FakeCaptchaService(enabled=False),  # type: ignore[arg-type]
             a_lockout(),
             make_email_login(FakeUserService(), FakeEmailCodeService()),
+            make_sms_login(FakeUserService(), FakeSmsCodeService()),
         )
     )
 
@@ -68,10 +72,14 @@ def test_every_entry_is_really_a_strategy() -> None:
 
 
 def test_an_unknown_grant_type_is_refused_by_the_request_body() -> None:
-    """支持哪几种由联合的成员决定，代码里没有第二处清单。"""
+    """支持哪几种由联合的成员决定，代码里没有第二处清单。
+
+    social 是种子数据的 sys_client.grant_type 里有、但服务端还没实现的那一种——客户端那一列
+    开通了什么和服务端做了什么是两回事，这条卡的就是后者。
+    """
     with pytest.raises(ValidationError) as caught:
         TypeAdapter(LoginRequest).validate_python(
-            {"grantType": "sms", "clientId": PC_CLIENT_ID, "userName": "alice", "password": "x"}
+            {"grantType": "social", "clientId": PC_CLIENT_ID, "userName": "alice", "password": "x"}
         )
 
     # 报错里直接列出认得的 tag，调用方不用去翻文档
@@ -92,6 +100,15 @@ LOGIN_BODIES = [
             "emailCode": "123456",
         },
         GrantType.EMAIL,
+    ),
+    (
+        {
+            "grantType": "sms",
+            "clientId": PC_CLIENT_ID,
+            "phone": ALICE_PHONE,
+            "smsCode": "123456",
+        },
+        GrantType.SMS,
     ),
 ]
 

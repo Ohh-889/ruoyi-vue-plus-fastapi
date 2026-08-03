@@ -1,4 +1,4 @@
-"""跨实例传输的 WebSocket 消息。"""
+"""跨实例传输的推送消息。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from app.core.codes import Code
 from app.core.response import R
 
 
-def encode_websocket_message(
+def encode_message(
     data: object | None = None,
     *,
     code: str = Code.SUCCESS,
@@ -18,11 +18,27 @@ def encode_websocket_message(
     return R[object](code=code, msg=msg, data=data).model_dump_json()
 
 
-class WebSocketDelivery(BaseModel):
+def encode_ready(*, connection_id: str, user_id: int, transport: str) -> str:
+    """连接就绪，从这一刻起推送到得了。
+
+    带上 connection_id 是为了排查：用户报"收不到消息"时让他把这个 id 报过来，日志里能
+    直接捞出这条连接从建立到断开的全部记录。
+    """
+    return encode_message(
+        {"connection_id": connection_id, "user_id": user_id, "transport": transport},
+        code=Code.CONNECTED,
+        msg="连接成功",
+    )
+
+
+class RealtimeDelivery(BaseModel):
     """Redis Pub/Sub 中传输的投递命令。
 
     ``user_ids`` 为空表示群发。``source`` 用来让发布消息的实例忽略自己的回环消息：本机连接
     已经同步发送过一次，订阅端再发会重复。
+
+    这里只带一段已经编码好的文本，不区分 WebSocket 还是 SSE —— 投递端按用户找连接，用户
+    正连着哪种传输是接收实例自己的事。
     """
 
     source: str

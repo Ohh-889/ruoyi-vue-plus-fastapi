@@ -1,13 +1,16 @@
-"""WebSocket 运行时装配及业务调用入口。
+"""实时推送的运行时装配及业务调用入口。
 
 业务代码从这里发消息，三个入口只差接收范围：``send_to_user`` / ``send_to_users`` /
 ``send_to_all``。返回值统一是**本进程**发送成功的连接数。
+
+三个入口都不区分传输方式：目标用户挂的是 WebSocket 还是 SSE，由他自己连的时候决定，
+业务侧只说发给谁。
 
 ``cross_instance`` 默认开着。关掉它只发本机，单机开发看不出任何区别，扩到多实例之后
 别的机器上的连接会静默收不到 —— 这类故障不会在开发环境暴露，所以默认必须站在安全那边，
 想省掉这次 redis publish 得自己写出来。
 
-反过来，``cross_instance=True`` 也不保证一定转发：``WEBSOCKET_REDIS_ENABLED`` 关掉时
+反过来，``cross_instance=True`` 也不保证一定转发：``REALTIME_REDIS_ENABLED`` 关掉时
 broker 压根没起来，三个入口都退化成只发本机。
 """
 
@@ -18,46 +21,48 @@ from collections.abc import Iterable
 from uuid import uuid4
 
 from app.config import get_settings
+from app.infra.realtime.broker import RedisRealtimeBroker
+from app.infra.realtime.constants import REALTIME_TOPIC
+from app.infra.realtime.models import RealtimeDelivery, encode_message
+from app.infra.realtime.registry import ConnectionRegistry
 from app.infra.redis import PrefixedRedis
-from app.infra.websocket.broker import RedisWebSocketBroker
-from app.infra.websocket.constants import WEB_SOCKET_TOPIC
-from app.infra.websocket.manager import WebSocketConnectionManager
-from app.infra.websocket.models import WebSocketDelivery, encode_websocket_message
 
 # 进程身份，broker 靠它认出自己发出去的消息、不再回投给本机。uuid4 是纯计算，放在 import
-# 期没有副作用；连接注册表就不行了，见 get_websocket_manager。
+# 期没有副作用；连接注册表就不行了，见 get_registry。
 _instance_id = uuid4().hex
-_manager: WebSocketConnectionManager | None = None
-_broker: RedisWebSocketBroker | None = None
+_registry: ConnectionRegistry | None = None
+_broker: RedisRealtimeBroker | None = None
 
 
-def get_websocket_manager() -> WebSocketConnectionManager:
+def get_registry() -> ConnectionRegistry:
     """惰性创建，避免 import 期就构造持有事件循环相关状态的对象。"""
-    global _manager
-    if _manager is None:
-        _manager = WebSocketConnectionManager()
-    return _manager
+    global _registry
+    if _registry is None:
+        _registry = ConnectionRegistry()
+    return _registry
 
 
-def set_websocket_manager(manager: WebSocketConnectionManager | None) -> None:
+def set_registry(registry: ConnectionRegistry | None) -> None:
     """测试用：换成自己的注册表，传 None 恢复成下次调用时重建。"""
-    global _manager
-    _manager = manager
+    global _registry
+    _registry = registry
 
 
-async def start_websocket(redis: PrefixedRedis) -> None:
+async def start_realtime(redis: PrefixedRedis) -> None:
     global _broker
     settings = get_settings()
-    if not settings.websocket_enabled or not settings.websocket_redis_enabled:
+    if not settings.websocket_enabled and not settings.sse_enabled:
+        return
+    if not settings.realtime_redis_enabled:
         return
     if _broker is not None:
         return
     prefix = settings.redis_prefix.rstrip(":")
-    topic = settings.websocket_redis_channel.strip() or WEB_SOCKET_TOPIC
+    topic = settings.realtime_redis_channel.strip() or REALTIME_TOPIC
     channel = f"{prefix}:{topic}" if prefix else topic
-    broker = RedisWebSocketBroker(
+    broker = RedisRealtimeBroker(
         redis,
-        get_websocket_manager(),
+        get_registry(),
         channel=channel,
         instance_id=_instance_id,
     )
@@ -65,12 +70,12 @@ async def start_websocket(redis: PrefixedRedis) -> None:
     _broker = broker
 
 
-async def close_websocket() -> None:
+async def close_realtime() -> None:
     global _broker
     broker, _broker = _broker, None
     if broker is not None:
         await broker.close()
-    await get_websocket_manager().close_all()
+    await get_registry().close_all()
 
 
 async def send_to_user(
@@ -99,13 +104,13 @@ async def send_to_users(
     targets = list(dict.fromkeys(user_ids))  # 去重：调用方传了重复 id 时不该收到两条
     if not targets:
         return 0
-    message = encode_websocket_message(data, msg=msg)
-    manager = get_websocket_manager()
+    message = encode_message(data, msg=msg)
+    registry = get_registry()
     sent = sum(
-        await asyncio.gather(*(manager.send_to_user(user_id, message) for user_id in targets))
+        await asyncio.gather(*(registry.send_to_user(user_id, message) for user_id in targets))
     )
     if cross_instance:
-        await _forward(WebSocketDelivery(source=_instance_id, sessionKeys=targets, message=message))
+        await _forward(RealtimeDelivery(source=_instance_id, sessionKeys=targets, message=message))
     return sent
 
 
@@ -116,13 +121,13 @@ async def send_to_all(
     cross_instance: bool = True,
 ) -> int:
     """发给全部在线连接。"""
-    message = encode_websocket_message(data, msg=msg)
-    sent = await get_websocket_manager().broadcast(message)
+    message = encode_message(data, msg=msg)
+    sent = await get_registry().broadcast(message)
     if cross_instance:
-        await _forward(WebSocketDelivery(source=_instance_id, message=message))
+        await _forward(RealtimeDelivery(source=_instance_id, message=message))
     return sent
 
 
-async def _forward(delivery: WebSocketDelivery) -> None:
+async def _forward(delivery: RealtimeDelivery) -> None:
     if _broker is not None:
         await _broker.publish(delivery)

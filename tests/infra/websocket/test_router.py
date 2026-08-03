@@ -2,16 +2,20 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from starlette.testclient import WebSocketTestSession
 from starlette.websockets import WebSocketDisconnect
 
 from app.api.websocket import router, settings
+from app.core.codes import Code
 from app.infra.websocket.constants import MESSAGE_TOO_BIG, TOKEN_STALE
-from app.modules.auth.dependencies import get_auth_service
+from app.modules.auth.api.deps import get_auth_service
 from app.modules.auth.exceptions import AccessTokenRotated, NotAuthenticated
 from app.modules.auth.service import AuthService
 from app.modules.auth.session import AuthSession
@@ -50,12 +54,43 @@ def websocket_client() -> TestClient:
     return TestClient(app)
 
 
+CONNECTED_URL = "/resource/websocket?Authorization=valid-token&clientid=client-1"
+
+
+@contextmanager
+def connected(
+    client: TestClient, url: str = CONNECTED_URL, **kwargs: object
+) -> Iterator[WebSocketTestSession]:
+    """连上并消费掉服务端主动发的 ready 消息，之后才是这个用例关心的往来。"""
+    with client.websocket_connect(url, **kwargs) as websocket:  # type: ignore[arg-type]
+        assert json.loads(websocket.receive_text())["code"] == Code.CONNECTED
+
+        yield websocket
+
+
+def test_the_server_announces_readiness_before_anything_else(
+    websocket_client: TestClient,
+) -> None:
+    """前端要等这条才算连上。
+
+    onopen 不够用：握手失败也得先 accept 才发得出关闭码，那种情况下 onopen 照样触发，
+    之后才 onclose —— 只认 onopen 的前端会在认证失败时把连接状态点亮、把重连退避清零。
+    """
+    with websocket_client.websocket_connect(CONNECTED_URL) as websocket:
+        announcement = json.loads(websocket.receive_text())
+
+    assert announcement["code"] == Code.CONNECTED
+    assert announcement["msg"] == "连接成功"
+    assert announcement["data"]["user_id"] == 7
+    assert announcement["data"]["transport"] == "websocket"
+    # 排查用：用户报"收不到消息"时拿这个 id 去日志里捞这条连接的完整生命周期
+    assert announcement["data"]["connection_id"]
+
+
 def test_authenticated_connection_supports_heartbeat_and_user_echo(
     websocket_client: TestClient,
 ) -> None:
-    with websocket_client.websocket_connect(
-        "/resource/websocket?Authorization=valid-token&clientid=client-1"
-    ) as websocket:
+    with connected(websocket_client) as websocket:
         websocket.send_text("ping")
         assert websocket.receive_text() == "pong"
         websocket.send_json({"content": "hello"})
@@ -69,9 +104,7 @@ def test_authenticated_connection_supports_heartbeat_and_user_echo(
 def test_non_json_business_message_returns_an_error_envelope(
     websocket_client: TestClient,
 ) -> None:
-    with websocket_client.websocket_connect(
-        "/resource/websocket?Authorization=valid-token&clientid=client-1"
-    ) as websocket:
+    with connected(websocket_client) as websocket:
         websocket.send_text("hello")
 
         assert json.loads(websocket.receive_text()) == {
@@ -84,9 +117,7 @@ def test_non_json_business_message_returns_an_error_envelope(
 def test_valid_json_that_is_not_an_object_returns_the_same_error_envelope(
     websocket_client: TestClient,
 ) -> None:
-    with websocket_client.websocket_connect(
-        "/resource/websocket?Authorization=valid-token&clientid=client-1"
-    ) as websocket:
+    with connected(websocket_client) as websocket:
         websocket.send_text("[1, 2, 3]")
 
         assert json.loads(websocket.receive_text()) == {
@@ -105,9 +136,7 @@ def test_an_oversized_message_is_rejected_without_logging_its_body(
     secret = "x" * 64
 
     with caplog.at_level(logging.DEBUG, logger="app.infra.websocket.handler"):
-        with websocket_client.websocket_connect(
-            "/resource/websocket?Authorization=valid-token&clientid=client-1"
-        ) as websocket:
+        with connected(websocket_client) as websocket:
             websocket.send_text(secret)
             with pytest.raises(WebSocketDisconnect) as closed:
                 websocket.receive_text()
@@ -118,7 +147,8 @@ def test_an_oversized_message_is_rejected_without_logging_its_body(
 
 
 def test_bearer_authorization_header_is_supported(websocket_client: TestClient) -> None:
-    with websocket_client.websocket_connect(
+    with connected(
+        websocket_client,
         "/resource/websocket?clientid=client-1",
         headers={"Authorization": "Bearer valid-token"},
     ) as websocket:
@@ -129,9 +159,7 @@ def test_bearer_authorization_header_is_supported(websocket_client: TestClient) 
 def test_binary_message_is_ignored_without_closing_connection(
     websocket_client: TestClient,
 ) -> None:
-    with websocket_client.websocket_connect(
-        "/resource/websocket?Authorization=valid-token&clientid=client-1"
-    ) as websocket:
+    with connected(websocket_client) as websocket:
         websocket.send_bytes(b"binary")
         websocket.send_text("ping")
         assert websocket.receive_text() == "pong"
@@ -159,9 +187,7 @@ def test_revoked_session_is_closed_during_periodic_check(
     monkeypatch.setattr(settings, "websocket_auth_check_interval_seconds", 0.01)
 
     with TestClient(app) as client:
-        with client.websocket_connect(
-            "/resource/websocket?Authorization=valid-token&clientid=client-1"
-        ) as websocket:
+        with connected(client) as websocket:
             with pytest.raises(WebSocketDisconnect) as closed:
                 websocket.receive_text()
 
@@ -191,9 +217,7 @@ def test_a_rotated_token_closes_with_its_own_code(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(settings, "websocket_auth_check_interval_seconds", 0.01)
 
     with TestClient(app) as client:
-        with client.websocket_connect(
-            "/resource/websocket?Authorization=valid-token&clientid=client-1"
-        ) as websocket:
+        with connected(client) as websocket:
             with pytest.raises(WebSocketDisconnect) as closed:
                 websocket.receive_text()
 
@@ -221,9 +245,7 @@ def test_an_expired_token_closes_with_the_reconnectable_code(
     monkeypatch.setattr(settings, "websocket_auth_check_interval_seconds", 60.0)
 
     with TestClient(app) as client:
-        with client.websocket_connect(
-            "/resource/websocket?Authorization=valid-token&clientid=client-1"
-        ) as websocket:
+        with connected(client) as websocket:
             with pytest.raises(WebSocketDisconnect) as closed:
                 websocket.receive_text()
 

@@ -1,7 +1,10 @@
-"""WebSocket 联调接口。
+"""实时推送联调接口。
 
 这里只提供“当前登录用户给自己推送”的安全测试入口。正式业务应在自己的 use case 中直接
 调用 ``send_to_user``，由业务规则决定接收用户，不能开放一个任意 user_id 的公共接口。
+
+推送落到该用户的全部在线连接，WebSocket 和 SSE 都会收到 —— 路径沿用 ``/websocket/push``
+是为了不破坏已经在用它的前端联调页。
 """
 
 from __future__ import annotations
@@ -13,8 +16,8 @@ from pydantic import BaseModel, Field
 
 from app.config import get_settings
 from app.core.response import R
-from app.infra.websocket import send_to_user
-from app.modules.auth.dependencies import CurrentUserDep
+from app.infra.realtime import send_to_user
+from app.modules.auth.api.deps import CurrentUserDep
 
 router = APIRouter(prefix="/websocket", tags=["websocket"])
 
@@ -43,10 +46,10 @@ async def push_to_current_user(
     session: CurrentUserDep,
 ) -> R[WebSocketPushResponse]:
     settings = get_settings()
-    if not settings.websocket_enabled:
+    if not settings.websocket_enabled and not settings.sse_enabled:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="WebSocket 服务未开启",
+            detail="实时推送服务未开启",
         )
 
     local_connections = await send_to_user(

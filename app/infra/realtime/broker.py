@@ -1,4 +1,4 @@
-"""基于 Redis Pub/Sub 的跨进程 WebSocket 消息转发。"""
+"""基于 Redis Pub/Sub 的跨进程消息转发。"""
 
 from __future__ import annotations
 
@@ -8,14 +8,14 @@ from contextlib import suppress
 
 from redis.asyncio.client import PubSub
 
+from app.infra.realtime.models import RealtimeDelivery
+from app.infra.realtime.registry import ConnectionRegistry
 from app.infra.redis import PrefixedRedis
-from app.infra.websocket.manager import WebSocketConnectionManager
-from app.infra.websocket.models import WebSocketDelivery
 
 logger = logging.getLogger(__name__)
 
 
-class RedisWebSocketBroker:
+class RedisRealtimeBroker:
     """订阅一个 Redis channel，并把收到的消息投递到本机连接。
 
     Pub/Sub 是在线、至多一次的通知通道，不承担离线消息或必达语义。
@@ -24,13 +24,13 @@ class RedisWebSocketBroker:
     def __init__(
         self,
         redis: PrefixedRedis,
-        manager: WebSocketConnectionManager,
+        registry: ConnectionRegistry,
         *,
         channel: str,
         instance_id: str,
     ) -> None:
         self._redis = redis
-        self._manager = manager
+        self._registry = registry
         self._channel = channel
         self._instance_id = instance_id
         self._pubsub: PubSub | None = None
@@ -42,10 +42,10 @@ class RedisWebSocketBroker:
         self._pubsub = self._redis.pubsub(ignore_subscribe_messages=True)
         await self._pubsub.subscribe(self._channel)
         self._listener = asyncio.create_task(
-            self._listen(), name=f"websocket-broker:{self._channel}"
+            self._listen(), name=f"realtime-broker:{self._channel}"
         )
 
-    async def publish(self, delivery: WebSocketDelivery) -> None:
+    async def publish(self, delivery: RealtimeDelivery) -> None:
         await self._redis.publish(
             self._channel,
             delivery.model_dump_json(by_alias=True),
@@ -70,22 +70,22 @@ class RedisWebSocketBroker:
                 if item["type"] != "message":
                     continue
                 try:
-                    delivery = WebSocketDelivery.model_validate_json(item["data"])
+                    delivery = RealtimeDelivery.model_validate_json(item["data"])
                 except Exception:
-                    logger.exception("忽略格式错误的 WebSocket Redis 消息")
+                    logger.exception("忽略格式错误的实时推送 Redis 消息")
                     continue
                 if delivery.source == self._instance_id:
                     continue
                 if delivery.user_ids:
                     await asyncio.gather(
                         *(
-                            self._manager.send_to_user(user_id, delivery.message)
+                            self._registry.send_to_user(user_id, delivery.message)
                             for user_id in delivery.user_ids
                         )
                     )
                 else:
-                    await self._manager.broadcast(delivery.message)
+                    await self._registry.broadcast(delivery.message)
         except asyncio.CancelledError:
             raise
         except Exception:
-            logger.exception("WebSocket Redis 订阅任务异常退出")
+            logger.exception("实时推送 Redis 订阅任务异常退出")

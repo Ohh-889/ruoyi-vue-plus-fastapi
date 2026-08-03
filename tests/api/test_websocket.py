@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -11,8 +12,9 @@ from app.api.deps import get_publisher
 from app.api.websocket import router as websocket_router
 from app.api.websocket import websocket_endpoint
 from app.config import get_settings
+from app.core.codes import Code
 from app.infra.websocket.constants import INTERNAL_ERROR, POLICY_VIOLATION
-from app.modules.auth.dependencies import get_auth_service
+from app.modules.auth.api.deps import get_auth_service
 from app.modules.auth.exceptions import ClientIdMismatch, NotAuthenticated
 from app.modules.auth.session import AuthSession
 
@@ -180,6 +182,7 @@ def test_the_publisher_and_manager_can_be_swapped_through_dependency_overrides()
         with client.websocket_connect(
             f"{get_settings().websocket_path}?Authorization=ok&clientid=web"
         ) as websocket:
+            assert json.loads(websocket.receive_text())["code"] == Code.CONNECTED
             websocket.send_json({"content": "hello"})
             websocket.send_text("ping")
             assert websocket.receive_text() == "pong"

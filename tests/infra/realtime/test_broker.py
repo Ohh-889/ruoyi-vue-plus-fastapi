@@ -4,12 +4,12 @@ import asyncio
 
 from fakeredis import FakeServer
 
-from app.infra.websocket import WebSocketConnectionManager, WebSocketDelivery
-from app.infra.websocket.broker import RedisWebSocketBroker
+from app.infra.realtime import ConnectionRegistry, RealtimeDelivery
+from app.infra.realtime.broker import RedisRealtimeBroker
 from tests.infra.redis.conftest import FakePrefixedRedis
 
 
-class RecordingManager(WebSocketConnectionManager):
+class RecordingRegistry(ConnectionRegistry):
     def __init__(self) -> None:
         super().__init__()
         self.targeted: list[tuple[int, str]] = []
@@ -29,17 +29,17 @@ async def wait_until(predicate: object) -> None:
         if callable(predicate) and predicate():
             return
         await asyncio.sleep(0.01)
-    raise AssertionError("Redis WebSocket 消息未在限定时间内送达")
+    raise AssertionError("Redis 实时推送消息未在限定时间内送达")
 
 
 async def test_broker_forwards_targeted_and_broadcast_messages() -> None:
     server = FakeServer()
     publisher_redis = FakePrefixedRedis(server=server, decode_responses=True)
     subscriber_redis = FakePrefixedRedis(server=server, decode_responses=True)
-    manager = RecordingManager()
-    broker = RedisWebSocketBroker(
+    registry = RecordingRegistry()
+    broker = RedisRealtimeBroker(
         subscriber_redis,
-        manager,
+        registry,
         channel="skroc:global:websocket",
         instance_id="subscriber",
     )
@@ -47,21 +47,21 @@ async def test_broker_forwards_targeted_and_broadcast_messages() -> None:
     try:
         await publisher_redis.publish(
             "skroc:global:websocket",
-            WebSocketDelivery(
+            RealtimeDelivery(
                 source="publisher", sessionKeys=[7, 8], message="targeted"
             ).model_dump_json(by_alias=True),
         )
-        await wait_until(lambda: len(manager.targeted) == 2)
+        await wait_until(lambda: len(registry.targeted) == 2)
 
         await publisher_redis.publish(
             "skroc:global:websocket",
-            WebSocketDelivery(source="publisher", message="broadcast").model_dump_json(
+            RealtimeDelivery(source="publisher", message="broadcast").model_dump_json(
                 by_alias=True
             ),
         )
-        await wait_until(lambda: manager.broadcasts == ["broadcast"])
+        await wait_until(lambda: registry.broadcasts == ["broadcast"])
 
-        assert manager.targeted == [(7, "targeted"), (8, "targeted")]
+        assert registry.targeted == [(7, "targeted"), (8, "targeted")]
     finally:
         await broker.close()
         await publisher_redis.aclose()
@@ -71,18 +71,18 @@ async def test_broker_forwards_targeted_and_broadcast_messages() -> None:
 async def test_broker_ignores_messages_from_its_own_instance() -> None:
     server = FakeServer()
     redis = FakePrefixedRedis(server=server, decode_responses=True)
-    manager = RecordingManager()
-    broker = RedisWebSocketBroker(
+    registry = RecordingRegistry()
+    broker = RedisRealtimeBroker(
         redis,
-        manager,
+        registry,
         channel="skroc:global:websocket",
         instance_id="same",
     )
     await broker.start()
     try:
-        await broker.publish(WebSocketDelivery(source="same", message="duplicate"))
+        await broker.publish(RealtimeDelivery(source="same", message="duplicate"))
         await asyncio.sleep(0.02)
-        assert manager.broadcasts == []
+        assert registry.broadcasts == []
     finally:
         await broker.close()
         await redis.aclose()

@@ -6,14 +6,15 @@ from fastapi import FastAPI
 
 from app.api.exception_handlers import register_exception_handlers
 from app.api.router import router
+from app.api.sse import router as sse_router
 from app.api.websocket import router as websocket_router
 from app.config import get_settings
 from app.core.exceptions import register_error_mappings
 from app.core.operlog import OperLogRecorder, close_recorder, set_recorder
 from app.infra.db import close_engine, get_engine, get_session_factory
 from app.infra.mail import MAIL_ERROR_MAPPINGS, get_mailer
+from app.infra.realtime import close_realtime, start_realtime
 from app.infra.redis import close_redis_client, get_redis_client
-from app.infra.websocket import close_websocket, start_websocket
 from app.modules.auth.exceptions import AUTH_ERROR_MAPPINGS
 from app.modules.captcha.exceptions import CAPTCHA_ERROR_MAPPINGS
 from app.modules.client.exceptions import CLIENT_ERROR_MAPPINGS
@@ -40,13 +41,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     get_engine()
     # 操作日志落库。放在这里而不是 import 期：sink 要拿会话工厂，而工厂要先有引擎。
     set_recorder(OperLogRecorder(DbSink(get_session_factory())))
-    await start_websocket(redis)
+    await start_realtime(redis)
     try:
         yield
     finally:
-        # 先排空操作日志，再停 WebSocket（订阅还在用 Redis），最后关闭 Redis 和数据库。
+        # 先排空操作日志，再停实时推送（订阅还在用 Redis），最后关闭 Redis 和数据库。
         await close_recorder()
-        await close_websocket()
+        await close_realtime()
         await close_redis_client()
         await close_engine()
 
@@ -70,6 +71,10 @@ register_error_mappings(TENANT_ERROR_MAPPINGS)
 register_error_mappings(CLIENT_ERROR_MAPPINGS)
 register_error_mappings(EMAIL_CODE_ERROR_MAPPINGS)
 register_exception_handlers(app)
+
+
 app.include_router(router, prefix=settings.api_prefix)
 if settings.websocket_enabled:
     app.include_router(websocket_router)
+if settings.sse_enabled:
+    app.include_router(sse_router)

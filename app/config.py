@@ -46,9 +46,33 @@ class Settings(BaseSettings):
     websocket_outbound_buffer_size: int = Field(default=64_000, ge=1)
     # 长连接期间定期重查 Redis 会话，登出、续签换 token、封号导致的令牌失效才能及时断开。
     websocket_auth_check_interval_seconds: float = Field(default=60.0, gt=0)
-    # 单进程也可以开启；发布消息带实例 ID，本实例收到自己发布的消息时会忽略，避免重复推送。
-    websocket_redis_enabled: bool = True
-    websocket_redis_channel: str = "global:websocket"
+
+    # SSE。和 WebSocket 共用连接注册表和跨实例转发，业务侧发消息不区分两者，只是多一种
+    # 前端接消息的方式：EventSource 自带断线重连，也能穿透只认普通 HTTP 的老网关。
+    sse_enabled: bool = False
+    sse_path: str = "/resource/sse"
+    sse_allowed_origins: str = "*"
+    # EventSource 设不了请求头，浏览器端只能走查询参数；非浏览器客户端两种都行。
+    sse_token_param: str = "Authorization"
+    sse_client_id_param: str = "clientid"
+    sse_client_id_required: bool = True
+    sse_send_timeout_seconds: float = Field(default=10.0, gt=0)
+    sse_outbound_queue_size: int = Field(default=100, ge=1)
+    sse_outbound_buffer_size: int = Field(default=64_000, ge=1)
+    sse_auth_check_interval_seconds: float = Field(default=60.0, gt=0)
+    # 空闲时多久发一行注释。它同时兼两个职责：顶开反代的空闲超时（Nginx 默认 60 秒），
+    # 以及探出已经消失的客户端 —— SSE 是单向的，不写点东西出去就永远不知道对面还在不在。
+    # 因此这个值必须小于链路上最短的那个空闲超时。
+    sse_ping_interval_seconds: float = Field(default=30.0, gt=0)
+    # 告诉 EventSource 断线后隔多久重连（毫秒）。浏览器默认约 3 秒，调大可以削平服务端
+    # 重启时的重连尖峰。
+    sse_retry_milliseconds: int = Field(default=5_000, ge=0)
+
+    # WebSocket 和 SSE 共用的跨实例转发。多 worker / 多实例必须开启：连接只存在于建立它的
+    # 那个进程里，不转发的话别的进程推的消息这边收不到。
+    # 单进程也可以开着；发布消息带实例 ID，本实例收到自己发布的消息时会忽略，避免重复推送。
+    realtime_redis_enabled: bool = True
+    realtime_redis_channel: str = "global:websocket"
 
     # 操作日志的 IP 是否信任 X-Forwarded-For。该头客户端可伪造，只有确认前面挂了会覆写它的
     # 可信代理时才打开，否则审计日志里的 IP 不可信。

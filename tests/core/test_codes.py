@@ -23,6 +23,7 @@ def test_named_codes_never_overlap_the_reserved_range() -> None:
 # 症状是"下单失败后用户莫名被登出"，能查一整天。
 FLOW_CODE_USERS = {
     "NotAuthenticated": Code.LOGOUT,
+    "DeviceKicked": Code.LOGOUT,
     "InvalidRefreshToken": Code.LOGOUT,
     "UserNotFound": Code.LOGOUT,
     "AccessTokenExpired": Code.TOKEN_EXPIRED,

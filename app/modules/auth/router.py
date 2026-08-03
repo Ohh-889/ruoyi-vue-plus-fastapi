@@ -12,11 +12,13 @@ service 里。
 from __future__ import annotations
 
 from http import HTTPStatus
+from typing import Annotated
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 
 from app.core.crypto import CryptoRoute, api_encrypt
 from app.core.operlog import BusinessType, OperLogRoute, oper_log
+from app.core.pagination import Page
 from app.core.response import R
 from app.modules.auth.dependencies import (
     AuthServiceDep,
@@ -25,11 +27,14 @@ from app.modules.auth.dependencies import (
     CurrentUserDep,
     EmailLoginDep,
     RegistrationServiceDep,
+    SuperAdminDep,
 )
+from app.modules.auth.online import UserOnline
 from app.modules.auth.schemas import (
     EmailCodeRequest,
     LoginRequest,
     LoginTokenResponse,
+    OnlineQuery,
     RefreshTokenRequest,
     RegisterRequest,
     RegisterResponse,
@@ -93,6 +98,62 @@ async def refresh_token(
 @router.get("/getUserInfo", response_model=R[UserInfoResponse], summary="当前登录用户")
 async def get_user_info(session: CurrentUserDep) -> R[UserInfoResponse]:
     return R.ok(UserInfoResponse.from_session(session))
+
+
+# 查询接口不标 @oper_log
+@router.get("/online", response_model=R[list[UserOnline]], summary="我的在线设备")
+async def list_online(session: CurrentUserDep, service: AuthServiceDep) -> R[list[UserOnline]]:
+    """当前账号还登着的设备，最近登录的排在前面，`isCurrent` 标出本机。"""
+    return R.ok(await service.list_devices(session))
+
+
+# 带固定路径的几条都要声明在 /online/{token_id} 前面：FastAPI 按声明顺序匹配，反过来的话
+# others、all、user 会被当成一个 sid 传进去，然后什么都踢不掉。
+@router.delete("/online/others", response_model=R[int], summary="下线其他设备")
+@oper_log("用户认证", business_type=BusinessType.FORCE)
+async def kick_other_devices(session: CurrentUserDep, service: AuthServiceDep) -> R[int]:
+    """下线除本机之外的所有设备，返回下线了几台。改完密码、发现账号被别人用着的时候用它。"""
+    return R.ok(await service.kick_other_devices(session), msg="已下线其他设备")
+
+
+# 查询接口不标 @oper_log
+@router.get("/online/all", response_model=R[Page[UserOnline]], summary="全站在线会话")
+async def list_tenant_online(
+    query: Annotated[OnlineQuery, Query()], admin: SuperAdminDep, service: AuthServiceDep
+) -> R[Page[UserOnline]]:
+    """本租户所有还在线的会话，最近登录的在前。租户取自调用者自己的会话。
+
+    分页和筛选条件都在 `OnlineQuery` 一个模型里，不能拆成几个参数，理由见那个类。
+    """
+    return R.ok(await service.list_tenant_devices(admin.tenant_id, query))
+
+
+# 查询接口不标 @oper_log
+@router.get(
+    "/online/user/{user_id}",
+    response_model=R[list[UserOnline]],
+    summary="某账号的在线设备",
+)
+async def list_user_online(
+    user_id: int, admin: SuperAdminDep, service: AuthServiceDep
+) -> R[list[UserOnline]]:
+    """管理端查别人的在线设备。只能查本租户的账号——`tenant_id` 取自调用者自己的会话。"""
+    return R.ok(await service.list_user_devices(admin.tenant_id, user_id))
+
+
+@router.delete("/online/user/{user_id}", response_model=R[int], summary="强退某个账号")
+@oper_log("用户认证", business_type=BusinessType.FORCE)
+async def kick_user(user_id: int, admin: SuperAdminDep, service: AuthServiceDep) -> R[int]:
+    """把一个账号的全部设备下线，返回下线了几台。停用账号时也该调这个用例。"""
+    return R.ok(await service.kick_user(admin.tenant_id, user_id), msg="已强制下线")
+
+
+@router.delete("/online/{token_id}", response_model=R[None], summary="下线指定设备")
+@oper_log("用户认证", business_type=BusinessType.FORCE)
+async def kick_device(token_id: str, session: CurrentUserDep, service: AuthServiceDep) -> R[None]:
+    """下线自己名下的某一台设备。那台不在了、或者根本不是自己的，一样回成功。"""
+    await service.kick_device(session, token_id)
+    return R.ok(msg="已下线该设备")
 
 
 @router.post(

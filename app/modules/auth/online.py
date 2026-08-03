@@ -6,7 +6,11 @@ RuoYi 的 SysUserOnline 不是数据库实体，而是从 Redis 会话复制出�
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from pydantic import BaseModel, ConfigDict, Field
+
+from app.modules.auth.session import AuthSession, OnlineDevice
 
 
 class UserOnline(BaseModel):
@@ -24,3 +28,34 @@ class UserOnline(BaseModel):
     browser: str | None = Field(None, description="浏览器类型")
     os: str | None = Field(None, description="操作系统")
     login_time: int = Field(alias="loginTime", description="登录时间，Unix毫秒时间戳")
+    # RuoYi 的在线列表是管理员看别人，下面两个字段它没有。
+    last_seen_time: int | None = Field(
+        None,
+        alias="lastSeenTime",
+        description="最近活跃时间，Unix毫秒时间戳。关掉 AUTH_TRACK_LAST_SEEN 时恒为登录时间",
+    )
+    # 用户看自己时必须标出哪台是本机，不然"下线这台"点下去的第一个后果可能是把自己踢了。
+    is_current: bool = Field(False, alias="isCurrent", description="是否为当前这台设备")
+
+    @classmethod
+    def from_device(cls, online: OnlineDevice, me: AuthSession | None = None) -> UserOnline:
+        """`me` 是发起这次查询的人，用来标出本机；管理员查别人的会话时不传。"""
+        device = online.device
+        return cls(
+            token_id=online.sid,
+            dept_name=(me.dept_name or None) if me else None,
+            username=device.username,
+            client_key=device.client_key,
+            device_type=device.device_type,
+            ip_address=device.ip,
+            login_location=device.location or None,
+            browser=device.browser or None,
+            os=device.os or None,
+            login_time=_millis(device.login_at),
+            last_seen_time=_millis(online.last_seen) if online.last_seen else None,
+            is_current=me is not None and online.sid == me.sid,
+        )
+
+
+def _millis(moment: datetime) -> int:
+    return int(moment.timestamp() * 1000)

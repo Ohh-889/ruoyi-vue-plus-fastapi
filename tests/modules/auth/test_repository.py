@@ -1,7 +1,7 @@
 """令牌仓储的测试，跑在 fakeredis 上。
 
-这里验的是存储本身的三件事：key 长什么样、TTL 是怎么定的、取出即作废。用例编排在
-test_login.py。
+这里验的是存储本身：key 长什么样、TTL 是怎么定的、取出即作废，以及在线设备索引怎么维护。
+用例编排在 test_login.py。
 """
 
 from __future__ import annotations
@@ -11,39 +11,86 @@ from datetime import UTC, datetime, timedelta
 from fakeredis import FakeAsyncRedis
 
 from app.modules.auth.repository import TokenRepository
-from app.modules.auth.session import AuthSession, RefreshRecord
+from app.modules.auth.session import AuthSession, DeviceSession, RefreshRecord
 from tests.infra.redis.conftest import PREFIX
 
 ACCESS_DIGEST = "a" * 64
 REFRESH_DIGEST = "r" * 64
+SID = "pc-device"
+USER_ID = 42
+TENANT_ID = "000000"
 
 
-def a_session(expires_in: timedelta = timedelta(minutes=30)) -> AuthSession:
+def a_session(
+    expires_in: timedelta = timedelta(minutes=30),
+    *,
+    sid: str = SID,
+    refresh_digest: str = REFRESH_DIGEST,
+) -> AuthSession:
     now = datetime.now(UTC)
     return AuthSession(
-        user_id=42,
-        tenant_id="000000",
+        user_id=USER_ID,
+        tenant_id=TENANT_ID,
         username="alice",
         nickname="爱丽丝",
+        sid=sid,
         issued_at=now,
         expires_at=now + expires_in,
-        refresh_digest=REFRESH_DIGEST,
+        refresh_digest=refresh_digest,
     )
 
 
-def a_record() -> RefreshRecord:
-    return RefreshRecord(user_id=42, tenant_id="000000", access_digest=ACCESS_DIGEST)
+def a_record(*, sid: str = SID, access_digest: str = ACCESS_DIGEST) -> RefreshRecord:
+    return RefreshRecord(user_id=USER_ID, tenant_id=TENANT_ID, sid=sid, access_digest=access_digest)
+
+
+def a_device(
+    *,
+    access_digest: str = ACCESS_DIGEST,
+    refresh_digest: str = REFRESH_DIGEST,
+    user_id: int = USER_ID,
+    login_at: datetime | None = None,
+) -> DeviceSession:
+    return DeviceSession(
+        user_id=user_id,
+        tenant_id=TENANT_ID,
+        access_digest=access_digest,
+        refresh_digest=refresh_digest,
+        client_key="pc",
+        device_type="pc",
+        ip="10.0.0.1",
+        browser="Chrome",
+        os="Mac OS X",
+        login_at=login_at if login_at is not None else datetime.now(UTC),
+    )
 
 
 async def save(tokens: TokenRepository, session: AuthSession | None = None) -> AuthSession:
     saved = session if session is not None else a_session()
-    await tokens.save(
-        access_digest=ACCESS_DIGEST,
-        session=saved,
-        refresh_digest=REFRESH_DIGEST,
-        record=a_record(),
-    )
+    await tokens.save(sid=SID, session=saved, record=a_record(), device=a_device())
     return saved
+
+
+async def save_device(
+    tokens: TokenRepository,
+    sid: str,
+    *,
+    user_id: int = USER_ID,
+    login_at: datetime | None = None,
+) -> None:
+    """再开一台设备。摘要按 sid 派生，各台互不覆盖。"""
+    access_digest, refresh_digest = f"a-{sid}", f"r-{sid}"
+    await tokens.save(
+        sid=sid,
+        session=a_session(sid=sid, refresh_digest=refresh_digest),
+        record=a_record(sid=sid, access_digest=access_digest),
+        device=a_device(
+            access_digest=access_digest,
+            refresh_digest=refresh_digest,
+            user_id=user_id,
+            login_at=login_at,
+        ),
+    )
 
 
 async def test_a_saved_session_reads_back_whole(tokens: TokenRepository) -> None:
@@ -67,7 +114,11 @@ async def test_the_keys_carry_the_global_prefix(
     keys = sorted(await raw.keys("*"))
 
     assert keys == [
+        f"{PREFIX}:auth:device:{SID}",
+        f"{PREFIX}:auth:online:tenant:{TENANT_ID}",
+        f"{PREFIX}:auth:online:user:{TENANT_ID}:{USER_ID}",
         f"{PREFIX}:auth:refresh:{REFRESH_DIGEST}",
+        f"{PREFIX}:auth:seen:{SID}",
         f"{PREFIX}:auth:token:{ACCESS_DIGEST}",
     ]
 
@@ -136,3 +187,173 @@ async def test_a_token_that_was_never_rotated_leaves_no_tombstone(
     await save(tokens)
 
     assert await tokens.was_rotated(ACCESS_DIGEST) is False
+
+
+# --- 在线设备 ---------------------------------------------------------------
+
+
+async def test_every_login_shows_up_as_its_own_device(tokens: TokenRepository) -> None:
+    await save_device(tokens, "phone")
+    await save_device(tokens, "pad")
+
+    devices = await tokens.list_devices(TENANT_ID, USER_ID)
+
+    assert [online.sid for online in devices] == ["pad", "phone"]
+
+
+async def test_the_most_recent_login_comes_first(tokens: TokenRepository) -> None:
+    """在线列表最近登录的排在前面，设备上限也靠这个顺序决定挤掉谁。"""
+    now = datetime.now(UTC)
+    await save_device(tokens, "old", login_at=now - timedelta(days=2))
+    await save_device(tokens, "new", login_at=now)
+    await save_device(tokens, "middle", login_at=now - timedelta(hours=1))
+
+    devices = await tokens.list_devices(TENANT_ID, USER_ID)
+
+    assert [online.sid for online in devices] == ["new", "middle", "old"]
+
+
+async def test_the_tenant_index_sees_every_account(tokens: TokenRepository) -> None:
+    """管理端那张列表是按租户读的，不是把每个账号查一遍。"""
+    await save_device(tokens, "alice-pc")
+    await save_device(tokens, "bob-pc", user_id=99)
+
+    devices = await tokens.list_tenant_devices(TENANT_ID)
+
+    assert sorted(online.sid for online in devices) == ["alice-pc", "bob-pc"]
+
+
+async def test_revoking_takes_the_device_out_of_both_indexes(
+    tokens: TokenRepository, raw: FakeAsyncRedis
+) -> None:
+    """两份索引都得维护。漏掉租户那份，被踢的设备会一直挂在管理端的在线列表上。"""
+    await save(tokens)
+
+    await tokens.revoke(TENANT_ID, USER_ID, SID)
+
+    assert await tokens.list_devices(TENANT_ID, USER_ID) == []
+    assert await tokens.list_tenant_devices(TENANT_ID) == []
+    assert await raw.zscore(f"{PREFIX}:auth:online:tenant:{TENANT_ID}", SID) is None
+
+
+async def test_revoking_a_whole_account_leaves_the_others_online(
+    tokens: TokenRepository,
+) -> None:
+    await save_device(tokens, "alice-pc")
+    await save_device(tokens, "alice-phone")
+    await save_device(tokens, "bob-pc", user_id=99)
+
+    assert await tokens.revoke_all(TENANT_ID, USER_ID) == 2
+
+    assert [online.sid for online in await tokens.list_tenant_devices(TENANT_ID)] == ["bob-pc"]
+
+
+async def test_the_tenant_index_heals_itself_too(
+    tokens: TokenRepository, raw: FakeAsyncRedis
+) -> None:
+    await save_device(tokens, "alive")
+    await save_device(tokens, "expired")
+    await raw.delete(f"{PREFIX}:auth:device:expired")
+
+    devices = await tokens.list_tenant_devices(TENANT_ID)
+
+    assert [online.sid for online in devices] == ["alive"]
+    assert await raw.zscore(f"{PREFIX}:auth:online:tenant:{TENANT_ID}", "expired") is None
+
+
+async def test_a_device_whose_keys_expired_drops_out_of_the_index(
+    tokens: TokenRepository, raw: FakeAsyncRedis
+) -> None:
+    """设备 key 到点自己过期，sid 却还留在有序集合里。读到空值就顺手摘掉，不需要清理任务。"""
+    await save_device(tokens, "phone")
+    await save_device(tokens, "pad")
+    await raw.delete(f"{PREFIX}:auth:device:phone")
+
+    devices = await tokens.list_devices(TENANT_ID, USER_ID)
+
+    assert [online.sid for online in devices] == ["pad"]
+    assert await raw.zscore(f"{PREFIX}:auth:online:{TENANT_ID}:{USER_ID}", "phone") is None
+
+
+async def test_revoking_a_device_kills_both_of_its_tokens(tokens: TokenRepository) -> None:
+    """这就是"秒踢"：令牌本身没了，下一个请求查不到就是 401，不用每个请求多问一次。"""
+    await save(tokens)
+
+    assert await tokens.revoke(TENANT_ID, USER_ID, SID) is True
+
+    assert await tokens.load(ACCESS_DIGEST) is None
+    assert await tokens.take_refresh(REFRESH_DIGEST) is None
+    assert await tokens.list_devices(TENANT_ID, USER_ID) == []
+
+
+async def test_a_revoked_device_leaves_no_tombstone(tokens: TokenRepository) -> None:
+    """被踢的人要跳登录页（8888）。留了墓碑他会拿到 9999，前端跑去续签，绕一圈才回到登录页。"""
+    await save(tokens)
+
+    await tokens.revoke(TENANT_ID, USER_ID, SID)
+
+    assert await tokens.was_rotated(ACCESS_DIGEST) is False
+
+
+async def test_revoking_a_device_that_is_already_gone_is_fine(tokens: TokenRepository) -> None:
+    assert await tokens.revoke(TENANT_ID, USER_ID, "never-existed") is False
+
+
+async def test_another_users_device_cannot_be_revoked(tokens: TokenRepository) -> None:
+    """sid 是从请求里来的。不核对设备属于谁，任何人拿到别人的 sid 就能把别人踢下线。"""
+    await save_device(tokens, "victim", user_id=99)
+
+    assert await tokens.revoke(TENANT_ID, USER_ID, "victim") is False
+
+    assert await tokens.load("a-victim") is not None
+
+
+async def test_revoking_the_others_keeps_the_current_one(tokens: TokenRepository) -> None:
+    await save_device(tokens, "phone")
+    await save_device(tokens, "pad")
+    await save_device(tokens, "pc")
+
+    kicked = await tokens.revoke_others(TENANT_ID, USER_ID, keep_sid="pc")
+
+    assert kicked == 2
+    assert [o.sid for o in await tokens.list_devices(TENANT_ID, USER_ID)] == ["pc"]
+    assert await tokens.load("a-phone") is None
+
+
+async def test_revoking_the_others_when_there_is_only_one_device(tokens: TokenRepository) -> None:
+    await save_device(tokens, "pc")
+
+    assert await tokens.revoke_others(TENANT_ID, USER_ID, keep_sid="pc") == 0
+
+
+async def test_rotating_a_live_device_swaps_its_tokens(tokens: TokenRepository) -> None:
+    await save(tokens)
+    new_access, new_refresh = "b" * 64, "s" * 64
+
+    written = await tokens.rotate(
+        sid=SID,
+        session=a_session(refresh_digest=new_refresh),
+        record=a_record(access_digest=new_access),
+        device=a_device(access_digest=new_access, refresh_digest=new_refresh),
+    )
+
+    assert written is True
+    assert await tokens.load(new_access) is not None
+
+
+async def test_rotating_a_revoked_device_writes_nothing(tokens: TokenRepository) -> None:
+    """没有这道判断，"秒踢"会被续签绕过去：被踢的那台拿手里的刷新令牌换一对新的就复活了。"""
+    await save(tokens)
+    await tokens.revoke(TENANT_ID, USER_ID, SID)
+    new_access, new_refresh = "b" * 64, "s" * 64
+
+    written = await tokens.rotate(
+        sid=SID,
+        session=a_session(refresh_digest=new_refresh),
+        record=a_record(access_digest=new_access),
+        device=a_device(access_digest=new_access, refresh_digest=new_refresh),
+    )
+
+    assert written is False
+    assert await tokens.load(new_access) is None
+    assert await tokens.list_devices(TENANT_ID, USER_ID) == []

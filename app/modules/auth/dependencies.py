@@ -119,6 +119,7 @@ def get_auth_service(
     tokens: Annotated[TokenRepository, Depends(get_token_repository)],
     strategies: Annotated[Mapping[GrantType, LoginStrategy[Any]], Depends(get_login_strategies)],
 ) -> AuthService:
+    settings = get_settings()
     return AuthService(
         users,
         tenants,
@@ -126,7 +127,10 @@ def get_auth_service(
         journal,
         tokens,
         strategies,
-        access_ttl=timedelta(minutes=get_settings().auth_access_token_expire_minutes),
+        access_ttl=timedelta(minutes=settings.auth_access_token_expire_minutes),
+        max_devices=settings.auth_max_devices,
+        exclusive_device_type=settings.auth_exclusive_device_type,
+        track_last_seen=settings.auth_track_last_seen,
     )
 
 
@@ -178,3 +182,19 @@ async def get_current_session(
 
 
 CurrentUserDep = Annotated[AuthSession, Depends(get_current_session)]
+
+
+async def get_super_admin(session: CurrentUserDep, users: UserServiceDep) -> AuthSession:
+    """当前请求必须是超级管理员发出的，否则 403。
+
+    **这是角色模块落地前的过渡措施**，管别人会话的那几个接口先靠它挡着。判定本身在 user
+    模块（`ensure_super_admin`），只认 `id == 1`，表达不了"运维角色也能强退"。角色模块接上
+    之后，把这一个依赖换成权限校验就够了，端点一行不用动。
+
+    每次调用多一次主键点查。挂它的都是低频的管理接口，不进普通请求的路径。
+    """
+    await users.ensure_super_admin(session.user_id)
+    return session
+
+
+SuperAdminDep = Annotated[AuthSession, Depends(get_super_admin)]

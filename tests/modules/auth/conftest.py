@@ -66,6 +66,7 @@ class FakeUserService:
         get_active_error: Exception | None = None,
         by_email_error: Exception | None = None,
         has_email: bool = True,
+        super_admin_error: Exception | None = None,
     ) -> None:
         self.user_count = user_count
         self.new_user_id = new_user_id
@@ -74,6 +75,8 @@ class FakeUserService:
         self.get_active_error = get_active_error
         self.by_email_error = by_email_error
         self.has_email = has_email
+        self.super_admin_error = super_admin_error
+        self.admin_checks: list[int] = []
         self.counted: list[str] = []
         self.created: list[dict[str, str]] = []
         self.authenticated: list[dict[str, str]] = []
@@ -118,6 +121,11 @@ class FakeUserService:
 
     async def record_login(self, user_id: int, ip: str | None) -> None:
         self.logins.append((user_id, ip))
+
+    async def ensure_super_admin(self, user_id: int) -> None:
+        self.admin_checks.append(user_id)
+        if self.super_admin_error is not None:
+            raise self.super_admin_error
 
 
 class FakeTenantService:
@@ -174,15 +182,18 @@ class FakeEmailCodeService:
 
 
 class FakeClientService:
-    def __init__(self, error: Exception | None = None) -> None:
+    def __init__(self, error: Exception | None = None, *, device_type: str = "pc") -> None:
         self.error = error
+        self.device_type = device_type
         self.calls: list[tuple[str, str]] = []
 
     async def ensure_grant_allowed(self, client_id: str, grant_type: str) -> AuthorizedClient:
         self.calls.append((client_id, grant_type))
         if self.error is not None:
             raise self.error
-        return AuthorizedClient(client_id=client_id, client_key="pc", device_type="pc")
+        return AuthorizedClient(
+            client_id=client_id, client_key=self.device_type, device_type=self.device_type
+        )
 
 
 class FakeLoginInfoService:
@@ -282,6 +293,9 @@ def make_service(
     login_logs: FakeLoginInfoService | None = None,
     lockout: LoginLockout | None = None,
     access_ttl: timedelta = timedelta(minutes=30),
+    max_devices: int = 0,
+    exclusive_device_type: bool = False,
+    track_last_seen: bool = True,
 ) -> AuthService:
     """用例要哪一档配置就传哪一个，其余留默认。
 
@@ -300,6 +314,9 @@ def make_service(
         tokens,
         strategies,
         access_ttl=access_ttl,
+        max_devices=max_devices,
+        exclusive_device_type=exclusive_device_type,
+        track_last_seen=track_last_seen,
     )
 
 

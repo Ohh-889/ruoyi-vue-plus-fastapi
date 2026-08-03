@@ -6,20 +6,29 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 
 import pytest
+from fakeredis import FakeAsyncRedis
 
+from app.infra.ipregion import LOCAL_ADDRESS
 from app.modules.auth.exceptions import (
     AccessTokenExpired,
     AccessTokenRotated,
     ClientIdMismatch,
+    DeviceKicked,
     InvalidRefreshToken,
     NotAuthenticated,
 )
 from app.modules.auth.journal import Caller
 from app.modules.auth.repository import TokenRepository
-from app.modules.auth.schemas import EmailCodeRequest, EmailLoginRequest, PasswordLoginRequest
+from app.modules.auth.schemas import (
+    EmailCodeRequest,
+    EmailLoginRequest,
+    OnlineQuery,
+    PasswordLoginRequest,
+)
 from app.modules.auth.service import AuthService
 from app.modules.auth.strategies import EmailLogin
 from app.modules.captcha.exceptions import CaptchaMismatch
@@ -27,7 +36,7 @@ from app.modules.client.exceptions import ClientDisabled, ClientNotFound, GrantT
 from app.modules.emailcode.exceptions import EmailCodeExpired, EmailCodeMismatch
 from app.modules.tenant.exceptions import TenantDisabled
 from app.modules.user.exceptions import BadCredentials, EmailNotRegistered, UserDisabled
-from tests.infra.redis.conftest import FakePrefixedRedis
+from tests.infra.redis.conftest import PREFIX, FakePrefixedRedis
 
 from .conftest import (
     ALICE,
@@ -40,6 +49,12 @@ from .conftest import (
     FakeUserService,
     make_email_login,
     make_service,
+)
+
+# 一个真实的 UA，用来验在线列表里的浏览器和操作系统确实解析出来了
+CHROME_ON_MAC = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 )
 
 
@@ -612,3 +627,408 @@ async def test_refreshing_reports_the_lifetimes_too(service: AuthService) -> Non
 
     assert renewed.expires_in == token.expires_in
     assert renewed.refresh_expires_in == token.refresh_expires_in
+
+
+# --- 在线设备 ---------------------------------------------------------------
+
+
+async def test_a_login_shows_up_in_the_device_list(service: AuthService) -> None:
+    token = await service.login(a_login(), caller=Caller(ip="10.0.0.1", user_agent=CHROME_ON_MAC))
+    me = await service.resolve(token.token)
+
+    devices = await service.list_devices(me)
+
+    assert len(devices) == 1
+    assert devices[0].is_current is True
+    assert devices[0].ip_address == "10.0.0.1"
+    assert devices[0].browser == "Chrome"
+    assert devices[0].os == "Mac OS X"
+
+
+async def test_two_logins_are_two_devices(service: AuthService) -> None:
+    """多端登录：手机和电脑各算一台，互不覆盖。"""
+    phone = await service.login(a_login())
+    laptop = await service.login(a_login())
+    me = await service.resolve(laptop.token)
+
+    devices = await service.list_devices(me)
+
+    assert len(devices) == 2
+    assert [d.is_current for d in devices] == [True, False]
+    assert (await service.resolve(phone.token)).sid == devices[1].token_id
+
+
+async def test_kicking_a_device_kills_its_token_right_away(service: AuthService) -> None:
+    """秒踢：不用等访问令牌过期，下一个请求就已经不认了。"""
+    phone = await service.login(a_login())
+    laptop = await service.login(a_login())
+    me = await service.resolve(laptop.token)
+    phone_sid = (await service.resolve(phone.token)).sid
+
+    await service.kick_device(me, phone_sid)
+
+    with pytest.raises(NotAuthenticated):
+        await service.resolve(phone.token)
+    assert (await service.resolve(laptop.token)).user_id == ALICE.id
+
+
+async def test_a_kicked_device_cannot_refresh_its_way_back(service: AuthService) -> None:
+    """被踢的那台手里还有一张没用过的刷新令牌。不拦住它，秒踢就被续签绕过去了。
+
+    这里报的是"刷新令牌不存在"：踢人把那张一起删了，走不到设备那一步。两个异常对前端是
+    同一条路（8888 跳登录页）。
+    """
+    phone = await service.login(a_login())
+    laptop = await service.login(a_login())
+    me = await service.resolve(laptop.token)
+
+    await service.kick_device(me, (await service.resolve(phone.token)).sid)
+
+    with pytest.raises(InvalidRefreshToken):
+        await service.refresh(phone.refresh_token)
+
+
+async def test_refreshing_a_device_that_is_gone_is_refused(
+    service: AuthService, raw: FakeAsyncRedis
+) -> None:
+    """刷新令牌还在、设备却没了，只可能是踢人正好落在续签中间。这时候不许把设备签回来。"""
+    token = await service.login(a_login())
+    sid = (await service.resolve(token.token)).sid
+    await raw.delete(f"{PREFIX}:auth:device:{sid}")
+
+    with pytest.raises(DeviceKicked):
+        await service.refresh(token.refresh_token)
+
+
+async def test_kicking_a_device_asks_the_frontend_to_log_in_again(service: AuthService) -> None:
+    """走 8888 而不是 9999：被踢的人该跳登录页，不该跑去续签。"""
+    token = await service.login(a_login())
+    me = await service.resolve(token.token)
+
+    await service.kick_device(me, me.sid)
+
+    with pytest.raises(NotAuthenticated):
+        await service.resolve(token.token)
+
+
+async def test_kicking_a_device_that_is_not_there_is_not_an_error(service: AuthService) -> None:
+    token = await service.login(a_login())
+    me = await service.resolve(token.token)
+
+    await service.kick_device(me, "never-existed")
+
+    assert (await service.resolve(token.token)).user_id == ALICE.id
+
+
+async def test_kicking_the_others_leaves_only_this_device(service: AuthService) -> None:
+    phone = await service.login(a_login())
+    pad = await service.login(a_login())
+    laptop = await service.login(a_login())
+    me = await service.resolve(laptop.token)
+
+    kicked = await service.kick_other_devices(me)
+
+    assert kicked == 2
+    assert len(await service.list_devices(me)) == 1
+    for stale in (phone, pad):
+        with pytest.raises(NotAuthenticated):
+            await service.resolve(stale.token)
+
+
+async def test_logging_out_takes_the_device_off_the_list(service: AuthService) -> None:
+    """登出之后这台还挂在"我的在线设备"里的话，用户会以为没登出成功。"""
+    phone = await service.login(a_login())
+    laptop = await service.login(a_login())
+    me = await service.resolve(laptop.token)
+
+    await service.logout(phone.token)
+
+    assert [d.token_id for d in await service.list_devices(me)] == [me.sid]
+
+
+async def test_refreshing_stays_on_the_same_device(service: AuthService) -> None:
+    """续签换令牌不换设备，否则在线列表里每半小时多出一台。"""
+    token = await service.login(a_login())
+    sid = (await service.resolve(token.token)).sid
+
+    renewed = await service.refresh(token.refresh_token)
+    me = await service.resolve(renewed.token)
+
+    assert me.sid == sid
+    assert [d.token_id for d in await service.list_devices(me)] == [sid]
+
+
+async def test_refreshing_does_not_rewrite_when_the_device_logged_in(
+    service: AuthService,
+) -> None:
+    """登录时间、IP、浏览器说的是"这次登录"。被每次续签改写的话，列表里每台都显示刚刚登录。"""
+    token = await service.login(a_login(), caller=Caller(ip="10.0.0.1", user_agent=CHROME_ON_MAC))
+    me = await service.resolve(token.token)
+    before = (await service.list_devices(me))[0]
+
+    renewed = await service.refresh(token.refresh_token)
+    after = (await service.list_devices(await service.resolve(renewed.token)))[0]
+
+    assert after.login_time == before.login_time
+    assert after.ip_address == "10.0.0.1"
+    assert after.browser == "Chrome"
+
+
+async def test_the_device_limit_pushes_out_the_oldest_login(
+    users: FakeUserService, tenants: FakeTenantService, tokens: TokenRepository
+) -> None:
+    """配成 1 就是"顶号"：新登录把上一台挤下线。"""
+    service = make_service(users, tenants, FakeCaptchaService(enabled=False), tokens, max_devices=1)
+    phone = await service.login(a_login())
+
+    laptop = await service.login(a_login())
+
+    with pytest.raises(NotAuthenticated):
+        await service.resolve(phone.token)
+    assert (await service.resolve(laptop.token)).user_id == ALICE.id
+
+
+async def test_the_device_limit_keeps_the_newest_ones(
+    users: FakeUserService, tenants: FakeTenantService, tokens: TokenRepository
+) -> None:
+    service = make_service(users, tenants, FakeCaptchaService(enabled=False), tokens, max_devices=2)
+    oldest = await service.login(a_login())
+    await service.login(a_login())
+
+    newest = await service.login(a_login())
+    me = await service.resolve(newest.token)
+
+    assert len(await service.list_devices(me)) == 2
+    with pytest.raises(NotAuthenticated):
+        await service.resolve(oldest.token)
+
+
+async def test_no_limit_by_default(service: AuthService) -> None:
+    """默认不限：骨架不替使用者决定"你的用户只能登两台"。"""
+    first = await service.login(a_login())
+    for _ in range(4):
+        await service.login(a_login())
+
+    assert (await service.resolve(first.token)).user_id == ALICE.id
+
+
+# --- IP 归属地和活跃时间 -------------------------------------------------------
+
+
+async def test_the_login_ip_is_resolved_to_a_location(service: AuthService) -> None:
+    """归属地在登录时解析一次存进设备记录，展示时不再查地址库。"""
+    token = await service.login(a_login(), caller=Caller(ip="10.0.0.1"))
+    me = await service.resolve(token.token)
+
+    [device] = await service.list_devices(me)
+
+    # 没装地址库时内网地址仍然认得出来，这一段不需要外部数据
+    assert device.login_location == LOCAL_ADDRESS
+
+
+async def test_the_location_survives_a_refresh(service: AuthService) -> None:
+    token = await service.login(a_login(), caller=Caller(ip="10.0.0.1"))
+
+    renewed = await service.refresh(token.refresh_token)
+    [device] = await service.list_devices(await service.resolve(renewed.token))
+
+    assert device.login_location == LOCAL_ADDRESS
+
+
+async def test_a_request_updates_the_last_seen_time(service: AuthService) -> None:
+    token = await service.login(a_login())
+    me = await service.resolve(token.token)
+    before = (await service.list_devices(me))[0].last_seen_time
+
+    await asyncio.sleep(0.01)
+    await service.resolve(token.token)
+
+    assert (await service.list_devices(me))[0].last_seen_time > before
+
+
+async def test_the_last_seen_time_can_be_turned_off(
+    users: FakeUserService, tenants: FakeTenantService, tokens: TokenRepository
+) -> None:
+    """关掉之后每个请求就不再多写一次 redis，代价是这一列停在登录那一刻。"""
+    service = make_service(
+        users,
+        tenants,
+        FakeCaptchaService(enabled=False),
+        tokens,
+        track_last_seen=False,
+    )
+    token = await service.login(a_login())
+    me = await service.resolve(token.token)
+    before = (await service.list_devices(me))[0].last_seen_time
+
+    await asyncio.sleep(0.01)
+    await service.resolve(token.token)
+
+    assert (await service.list_devices(me))[0].last_seen_time == before
+
+
+async def test_a_kicked_device_does_not_come_back_through_last_seen(
+    service: AuthService, raw: FakeAsyncRedis
+) -> None:
+    """活跃时间是盲写。写成"不存在就建"的话，被踢的设备会靠它在列表里复活。"""
+    phone = await service.login(a_login())
+    laptop = await service.login(a_login())
+    me = await service.resolve(laptop.token)
+    phone_sid = (await service.resolve(phone.token)).sid
+
+    await service.kick_device(me, phone_sid)
+
+    assert await raw.exists(f"{PREFIX}:auth:seen:{phone_sid}") == 0
+    assert [d.token_id for d in await service.list_devices(me)] == [me.sid]
+
+
+# --- 同端互斥 -----------------------------------------------------------------
+
+
+def make_exclusive(
+    users: FakeUserService, tenants: FakeTenantService, tokens: TokenRepository, device_type: str
+) -> AuthService:
+    return make_service(
+        users,
+        tenants,
+        FakeCaptchaService(enabled=False),
+        tokens,
+        clients=FakeClientService(device_type=device_type),
+        exclusive_device_type=True,
+    )
+
+
+async def test_the_same_device_type_takes_over(
+    users: FakeUserService, tenants: FakeTenantService, tokens: TokenRepository
+) -> None:
+    service = make_exclusive(users, tenants, tokens, "pc")
+    first = await service.login(a_login())
+
+    second = await service.login(a_login())
+
+    with pytest.raises(NotAuthenticated):
+        await service.resolve(first.token)
+    assert (await service.resolve(second.token)).user_id == ALICE.id
+
+
+async def test_another_device_type_is_left_alone(
+    users: FakeUserService, tenants: FakeTenantService, tokens: TokenRepository
+) -> None:
+    """互斥是按端算的，手机顶不掉电脑。"""
+    on_pc = make_exclusive(users, tenants, tokens, "pc")
+    on_phone = make_exclusive(users, tenants, tokens, "android")
+    pc = await on_pc.login(a_login())
+
+    phone = await on_phone.login(a_login())
+
+    assert (await on_pc.resolve(pc.token)).user_id == ALICE.id
+    assert (await on_phone.resolve(phone.token)).user_id == ALICE.id
+
+
+async def test_device_types_coexist_when_exclusivity_is_off(service: AuthService) -> None:
+    """默认关着：一个人开两个浏览器窗口不该互相顶掉。"""
+    first = await service.login(a_login())
+    second = await service.login(a_login())
+
+    assert (await service.resolve(first.token)).user_id == ALICE.id
+    assert (await service.resolve(second.token)).user_id == ALICE.id
+
+
+# --- 管理端强退 ---------------------------------------------------------------
+
+
+async def test_kicking_an_account_takes_down_all_of_its_devices(service: AuthService) -> None:
+    """停用账号、管理员强退都走这一条，不用等一个访问令牌的有效期。"""
+    phone = await service.login(a_login())
+    laptop = await service.login(a_login())
+
+    kicked = await service.kick_user(ALICE.tenant_id, ALICE.id)
+
+    assert kicked == 2
+    for stale in (phone, laptop):
+        with pytest.raises(NotAuthenticated):
+            await service.resolve(stale.token)
+
+
+async def test_kicking_an_account_that_is_not_online_is_not_an_error(
+    service: AuthService,
+) -> None:
+    assert await service.kick_user(ALICE.tenant_id, ALICE.id) == 0
+
+
+async def test_an_admin_sees_someone_elses_devices_without_a_current_flag(
+    service: AuthService,
+) -> None:
+    """管理端看的是别人的列表，没有"本机"可标。"""
+    await service.login(a_login())
+
+    devices = await service.list_user_devices(ALICE.tenant_id, ALICE.id)
+
+    assert len(devices) == 1
+    assert devices[0].is_current is False
+    assert devices[0].username == ALICE.username
+
+
+# --- 全站在线列表 -------------------------------------------------------------
+
+
+async def test_the_tenant_list_covers_every_account(service: AuthService) -> None:
+    """管理端那张列表按租户读，一次拿到所有人的会话。"""
+    await service.login(a_login())
+    await service.login(a_login())
+
+    page = await service.list_tenant_devices(ALICE.tenant_id, OnlineQuery())
+
+    assert page.total == 2
+    assert len(page.records) == 2
+
+
+async def test_the_tenant_list_pages(service: AuthService) -> None:
+    for _ in range(3):
+        await service.login(a_login())
+
+    page = await service.list_tenant_devices(ALICE.tenant_id, OnlineQuery(current=2, size=2))
+
+    assert page.total == 3
+    assert len(page.records) == 1
+    assert page.current == 2
+
+
+async def test_the_tenant_list_filters_by_ip(service: AuthService) -> None:
+    await service.login(a_login(), caller=Caller(ip="10.0.0.1"))
+    await service.login(a_login(), caller=Caller(ip="10.0.0.2"))
+
+    page = await service.list_tenant_devices(ALICE.tenant_id, OnlineQuery(ip="10.0.0.2"))
+
+    assert page.total == 1
+    assert page.records[0].ip_address == "10.0.0.2"
+
+
+async def test_the_tenant_list_filters_by_username(service: AuthService) -> None:
+    await service.login(a_login())
+
+    hit = await service.list_tenant_devices(ALICE.tenant_id, OnlineQuery(username=ALICE.username))
+    miss = await service.list_tenant_devices(ALICE.tenant_id, OnlineQuery(username="nobody"))
+
+    assert hit.total == 1
+    assert miss.total == 0
+
+
+async def test_a_kicked_session_leaves_the_tenant_list(service: AuthService) -> None:
+    """两份索引都要维护。漏掉租户那份，被踢的会话会一直挂在管理端的列表上。"""
+    await service.login(a_login())
+    laptop = await service.login(a_login())
+    me = await service.resolve(laptop.token)
+
+    await service.kick_other_devices(me)
+
+    page = await service.list_tenant_devices(ALICE.tenant_id, OnlineQuery())
+    assert [record.token_id for record in page.records] == [me.sid]
+
+
+async def test_logging_out_leaves_the_tenant_list(service: AuthService) -> None:
+    token = await service.login(a_login())
+
+    await service.logout(token.token)
+
+    assert (await service.list_tenant_devices(ALICE.tenant_id, OnlineQuery())).total == 0

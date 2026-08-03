@@ -1,4 +1,4 @@
-"""登录会话的生命周期：登录、续签、登出，以及"这张令牌是谁"。
+"""登录会话的生命周期：登录、续签、登出、下线设备，以及"这张令牌是谁"。
 
 本模块自己不碰任何表。用户和租户各自的规则留在各自的模块里，这一层只决定"先验什么、
 再验什么"。令牌是本模块自己的东西，存取在 repository.py。
@@ -16,11 +16,15 @@ from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from app.core.pagination import Page
+from app.core.useragent import parse as parse_user_agent
+from app.infra.ipregion import get_ip_region
 from app.modules.auth.constants import GrantType
 from app.modules.auth.exceptions import (
     AccessTokenExpired,
     AccessTokenRotated,
     ClientIdMismatch,
+    DeviceKicked,
     InvalidRefreshToken,
     NotAuthenticated,
 )
@@ -32,9 +36,17 @@ from app.modules.auth.journal import (
     LoginJournal,
     failure_message,
 )
+from app.modules.auth.online import UserOnline
 from app.modules.auth.repository import TokenRepository
-from app.modules.auth.schemas import LoginRequest, LoginTokenResponse
-from app.modules.auth.session import AuthSession, RefreshRecord, digest, new_token
+from app.modules.auth.schemas import LoginRequest, LoginTokenResponse, OnlineQuery
+from app.modules.auth.session import (
+    AuthSession,
+    DeviceSession,
+    RefreshRecord,
+    digest,
+    new_sid,
+    new_token,
+)
 from app.modules.auth.strategies import LoginStrategy
 from app.modules.client.service import AuthorizedClient, ClientService
 from app.modules.logininfor.constants import LoginStatus
@@ -67,6 +79,9 @@ class AuthService:
         strategies: Mapping[GrantType, LoginStrategy[Any]],
         *,
         access_ttl: timedelta,
+        max_devices: int = 0,
+        exclusive_device_type: bool = False,
+        track_last_seen: bool = True,
     ) -> None:
         self._users = users
         self._tenants = tenants
@@ -75,6 +90,9 @@ class AuthService:
         self._tokens = tokens
         self._strategies = strategies
         self._access_ttl = access_ttl
+        self._max_devices = max_devices
+        self._exclusive_device_type = exclusive_device_type
+        self._track_last_seen = track_last_seen
 
     async def login(
         self, request: LoginRequest, *, caller: Caller = UNKNOWN_CALLER
@@ -123,7 +141,12 @@ class AuthService:
             caller=caller,
             client=client,
         )
-        return await self._issue(user, client)
+
+        # 先签发再挤设备，顺序不能反：刚登录的这台是最新的一台，它必须留下，被挤掉的是别人。
+        sid = new_sid()
+        token = await self._issue(user, client, sid=sid, caller=caller)
+        await self._make_room(user.tenant_id, user.id, keep_sid=sid, client=client)
+        return token
 
     async def refresh(self, refresh_token: str) -> LoginTokenResponse:
         """拿刷新令牌换一对新的。
@@ -133,6 +156,9 @@ class AuthService:
 
         这里会重新查库，账号被停用、被删、租户过期都在这一步生效：访问令牌的有效期因此
         也是"封号之后最长还能用多久"的上限。
+
+        换发的令牌仍然挂在原来那个 sid 下：同一台设备一路轮换，不新开一次登录。设备已经被
+        下线时这里签不出来，见 `_issue`。
         """
         record = await self._tokens.take_refresh(digest(refresh_token))
         if record is None:
@@ -142,9 +168,19 @@ class AuthService:
         await self._tenants.ensure_usable(record.tenant_id)
         user = await self._users.get_active(record.user_id)
 
+        # 设备记录要原样带进换发的令牌里：登录时间、IP、浏览器说的是"这次登录"，不能被
+        # 每半小时一次的续签改写，否则在线列表里每台设备的登录时间都是刚刚。
+        previous = await self._tokens.load_device(record.sid) if record.sid else None
+        if record.sid and previous is None:
+            raise DeviceKicked("这台设备已经被下线")
+
+        # 加设备索引之前签发的刷新令牌没有 sid，给它开一台新设备。当成"已被下线"的话，
+        # 升级上线的那一刻，所有还登着的人都会在下一次续签时被踢回登录页。
+        sid = record.sid or new_sid()
+
         # 客户端不重查，原样带过去。这里没有 clientId 可校验，重查也只是拿同一行数据；
         # "续签时客户端被停用了还能不能续"是另一件事，见 README 的缺口。
-        return await self._issue(user, _client_of(record))
+        return await self._issue(user, _client_of(record), sid=sid, previous=previous)
 
     async def logout(self, token: str, *, caller: Caller = UNKNOWN_CALLER) -> None:
         """登出，把这次登录的两张令牌一起删掉。
@@ -157,6 +193,9 @@ class AuthService:
             return
 
         await self._tokens.delete_refresh(session.refresh_digest)
+        # 设备记录连同在线索引一起清掉，否则登出之后这台还挂在"我的在线设备"里，用户会以为
+        # 没登出成功。访问令牌已经被上面那句 take 删了，这里只剩收尾。
+        await self._tokens.revoke(session.tenant_id, session.user_id, session.sid)
         await self._journal.record(
             tenant_id=session.tenant_id,
             username=session.username,
@@ -186,6 +225,11 @@ class AuthService:
             raise NotAuthenticated("访问令牌不存在或已失效")
         if session.is_expired(datetime.now(UTC)):
             raise AccessTokenExpired("访问令牌已过期")
+
+        # 整套会话机制里唯一按请求量花钱的一步，所以给了开关。放在校验通过之后：拿着废令牌
+        # 来的请求不该把任何东西写进 redis。
+        if self._track_last_seen and session.sid:
+            await self._tokens.touch(session.sid)
         return session
 
     async def resolve_for_connection(
@@ -202,42 +246,162 @@ class AuthService:
             raise ClientIdMismatch("clientId 与签发令牌的端不一致")
         return session
 
-    async def _issue(
-        self, user: AuthenticatedUser, client: AuthorizedClient | None
-    ) -> LoginTokenResponse:
-        """签发一对令牌。登录和续签共用，两条路发出来的东西必须完全一样。
+    # --- 在线设备 -----------------------------------------------------------
 
-        客户端信息一路带进会话和刷新记录：登出要记进登录日志，在线会话列表也要显示它。
+    async def list_devices(self, me: AuthSession) -> list[UserOnline]:
+        """当前用户还登着的设备，最近登录的排在前面。
+
+        只列自己的。管理员强退别人是另一件事，那要先解决 user 模块和本模块的依赖方向，
+        见 README 的缺口。
+        """
+        devices = await self._tokens.list_devices(me.tenant_id, me.user_id)
+        return [UserOnline.from_device(online, me) for online in devices]
+
+    async def kick_device(self, me: AuthSession, sid: str) -> None:
+        """下线自己名下的某一台设备，也可以是当前这台。
+
+        那台不存在、已经下线过、或者根本不是自己的，都当作已经完成——和 logout 一样，这类
+        动作重复调用不该报错。"这个 sid 存不存在"也不值得如实回答。
+        """
+        await self._tokens.revoke(me.tenant_id, me.user_id, sid)
+
+    async def kick_other_devices(self, me: AuthSession) -> int:
+        """下线除当前这台之外的所有设备，返回下线了几台。"""
+        return await self._tokens.revoke_others(me.tenant_id, me.user_id, keep_sid=me.sid)
+
+    async def list_user_devices(self, tenant_id: str, user_id: int) -> list[UserOnline]:
+        """某个账号的在线设备。管理端查别人用，没有"本机"这个概念。"""
+        devices = await self._tokens.list_devices(tenant_id, user_id)
+        return [UserOnline.from_device(online) for online in devices]
+
+    async def list_tenant_devices(self, tenant_id: str, query: OnlineQuery) -> Page[UserOnline]:
+        """整个租户还在线的会话，最近登录的在前。管理端的在线用户列表。
+
+        筛选和分页都在读完之后做。索引里可能有已经过期的 sid，只有把设备读出来才知道哪些
+        还活着，所以按 ZSET 下标分页会每页都少几条、总数也对不上。
+        """
+        devices = [
+            UserOnline.from_device(online)
+            for online in await self._tokens.list_tenant_devices(tenant_id)
+        ]
+        if query.ip:
+            devices = [device for device in devices if device.ip_address == query.ip]
+        if query.username:
+            devices = [device for device in devices if device.username == query.username]
+
+        page = devices[query.offset : query.offset + query.size]
+        return Page.of(page, total=len(devices), query=query)
+
+    async def kick_user(self, tenant_id: str, user_id: int) -> int:
+        """下线一个账号的全部设备，返回下线了几台。
+
+        停用账号、重置密码、管理员强退都走这一条。**它不判调用方有没有资格**，那是调用它的
+        用例或者接口上那道依赖该管的事，这里只负责把会话作废这件事做干净。
+
+        用户模块以后加"停用账号"时调它，这样停用就是立刻生效的，不用等一个访问令牌的有效期。
+        """
+        return await self._tokens.revoke_all(tenant_id, user_id)
+
+    async def _make_room(
+        self, tenant_id: str, user_id: int, *, keep_sid: str, client: AuthorizedClient | None
+    ) -> None:
+        """新登录之后，把该让位的设备挤下线。两条规则各自可以单独开关。
+
+        都在签发之后跑，所以刚登录的这台已经在列表里，`keep_sid` 保证它不会挤掉自己。
+        只查一次在线列表，两条规则共用。
+        """
+        if self._max_devices <= 0 and not self._exclusive_device_type:
+            return
+
+        devices = await self._tokens.list_devices(tenant_id, user_id)
+        victims: list[str] = []
+
+        # 同端互斥：同一种设备类型上只留最新的那次登录，手机和电脑仍然并存。
+        # device_type 为空时不判——那说明这次登录没带客户端，无从知道它算哪一类端。
+        if self._exclusive_device_type and client is not None and client.device_type:
+            victims += [
+                online.sid for online in devices if online.device.device_type == client.device_type
+            ]
+
+        # 数量上限：list_devices 最近登录的在前，超编的就是尾巴上那几台。
+        if self._max_devices > 0:
+            victims += [online.sid for online in devices[self._max_devices :]]
+
+        for sid in dict.fromkeys(victims):
+            if sid != keep_sid:
+                await self._tokens.revoke(tenant_id, user_id, sid)
+
+    # --- 签发 ---------------------------------------------------------------
+
+    async def _issue(
+        self,
+        user: AuthenticatedUser,
+        client: AuthorizedClient | None,
+        *,
+        sid: str,
+        caller: Caller = UNKNOWN_CALLER,
+        previous: DeviceSession | None = None,
+    ) -> LoginTokenResponse:
+        """签发一对令牌，挂在 sid 这台设备下。登录和续签共用，两条路发出来的东西必须完全一样。
+
+        客户端信息一路带进会话和刷新记录：登出要记进登录日志，在线设备列表也要显示它。
+
+        传了 `previous` 就是在给一台已经在线的设备换发（续签），这时设备的描述信息沿用旧的，
+        而且这台设备已经被下线的话一个 key 都不写。不传就是开一台新设备。
         """
         access, refresh = new_token(), new_token()
         access_digest, refresh_digest = digest(access), digest(refresh)
         now = datetime.now(UTC)
 
-        await self._tokens.save(
-            access_digest=access_digest,
-            session=AuthSession(
-                user_id=user.id,
-                tenant_id=user.tenant_id,
-                username=user.username,
-                nickname=user.nickname,
-                dept_name=user.dept_name,
-                client_id=client.client_id if client else None,
-                client_key=client.client_key if client else None,
-                device_type=client.device_type if client else None,
-                issued_at=now,
-                expires_at=now + self._access_ttl,
-                refresh_digest=refresh_digest,
-            ),
+        session = AuthSession(
+            user_id=user.id,
+            tenant_id=user.tenant_id,
+            username=user.username,
+            nickname=user.nickname,
+            sid=sid,
+            dept_name=user.dept_name,
+            client_id=client.client_id if client else None,
+            client_key=client.client_key if client else None,
+            device_type=client.device_type if client else None,
+            issued_at=now,
+            expires_at=now + self._access_ttl,
             refresh_digest=refresh_digest,
-            record=RefreshRecord(
-                user_id=user.id,
-                tenant_id=user.tenant_id,
-                client_id=client.client_id if client else None,
-                client_key=client.client_key if client else None,
-                device_type=client.device_type if client else None,
-                access_digest=access_digest,
-            ),
         )
+        record = RefreshRecord(
+            user_id=user.id,
+            tenant_id=user.tenant_id,
+            sid=sid,
+            client_id=client.client_id if client else None,
+            client_key=client.client_key if client else None,
+            device_type=client.device_type if client else None,
+            access_digest=access_digest,
+        )
+        browser, os_name = parse_user_agent(caller.user_agent)
+        device = DeviceSession(
+            user_id=user.id,
+            tenant_id=user.tenant_id,
+            username=user.username,
+            access_digest=access_digest,
+            refresh_digest=refresh_digest,
+            client_id=client.client_id if client else None,
+            client_key=client.client_key if client else None,
+            device_type=client.device_type if client else None,
+            ip=previous.ip if previous else caller.ip,
+            # 归属地在登录时解析一次。每次展示都现查的话，一张十行的列表就是十次地址库查询，
+            # 而这个值在一台设备的一生里不会变。查不出来也不会抛，见 IpRegion.locate。
+            location=previous.location if previous else get_ip_region().locate(caller.ip),
+            browser=previous.browser if previous else browser,
+            os=previous.os if previous else os_name,
+            login_at=previous.login_at if previous else now,
+        )
+
+        if previous is None:
+            await self._tokens.save(sid=sid, session=session, record=record, device=device)
+        elif not await self._tokens.rotate(sid=sid, session=session, record=record, device=device):
+            # 上面读设备到这里写令牌之间还有一道缝，用户正好在这段时间点了"下线这台"就落在
+            # 缝里。仓储那边靠一段脚本把"设备还在吗"和"写令牌"焊成一步，缝里的踢人不会白踢。
+            raise DeviceKicked("这台设备已经被下线")
+
         return LoginTokenResponse(
             token=access,
             refresh_token=refresh,

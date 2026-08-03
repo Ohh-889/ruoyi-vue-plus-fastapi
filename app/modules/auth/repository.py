@@ -1,16 +1,61 @@
-"""令牌的存取。key 的拼法和过期时长只出现在这个文件里。
+"""令牌和在线设备的存取。key 的拼法和过期时长只出现在这个文件里。
 
 放 redis 不放进程内存：多节点部署时签发和校验多半落在不同节点上，而且重启不该把所有人
 踢下线。过期交给 redis，不需要清理任务。
+
+一次登录写六个 key：
+
+    auth:token:<访问令牌摘要>       这张令牌背后的会话
+    auth:refresh:<刷新令牌摘要>     配套的刷新记录
+    auth:device:<sid>               这台设备当前拿着哪两张令牌
+    auth:online:user:<租户>:<用户>  该用户所有 sid 的有序集合，score 是登录时间
+    auth:online:tenant:<租户>       该租户所有 sid，给管理端的全站在线列表用
+    auth:seen:<sid>                 最近活跃时间
+
+中间三个是为多端准备的。踢人时由 sid 找到那两张令牌摘要直接删掉，所以**普通请求的开销
+一点没变**：还是一次 GET，查不到就是 401。
+
+两份索引各有各的用处，都要维护：按用户的那份撑起"我的在线设备"和设备上限，按租户的那份
+撑起管理端的全站列表。合成一份不行——全站列表要么得扫 key（`KEYS auth:online:*` 会阻塞
+redis），要么得先拿到全租户的用户 id。
+
+`auth:seen:<sid>` 只在开了 `AUTH_TRACK_LAST_SEEN` 时才更新，是唯一一处会给每个请求增加
+开销的地方。它单独一个 key，不进设备记录：那样每个请求都要把整条记录读出来再写回去，而且
+写回去的瞬间可能正好把刚被踢掉的设备复活。
 """
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 from app.infra.redis import PrefixedRedis
 from app.modules.auth.constants import KEY_NAMESPACE
-from app.modules.auth.session import AuthSession, RefreshRecord
+from app.modules.auth.session import AuthSession, DeviceSession, OnlineDevice, RefreshRecord
+
+# 签发一对令牌：六个 key 一起写，要么全写要么一个都不写。
+#
+# 焊成一段脚本而不是写六条命令，是为了续签那条路：续签期间用户可能正好在别处点了"下线
+# 这台"，把设备 key 删掉。分开写的话，"设备还在吗"和"写新令牌"之间有一道缝，踢人落在缝
+# 里就等于没踢——旧令牌确实没了，但续签又签出一对新的挂回去。
+#
+# KEYS: 设备、刷新令牌、访问令牌、用户索引、租户索引、活跃时间
+# ARGV: 三个 JSON、TTL 秒数、登录时间（score）、sid、要不要求设备已存在、活跃时间初值
+#
+# 活跃时间用 SET 而不是 SETNX：续签也走这段脚本，它该把这台设备的活跃时间刷新成此刻。
+_ISSUE_LUA = """
+if ARGV[7] == '1' and redis.call('EXISTS', KEYS[1]) == 0 then
+  return 0
+end
+redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[4])
+redis.call('SET', KEYS[2], ARGV[2], 'EX', ARGV[4])
+redis.call('SET', KEYS[3], ARGV[3], 'EX', ARGV[4])
+redis.call('ZADD', KEYS[4], ARGV[5], ARGV[6])
+redis.call('EXPIRE', KEYS[4], ARGV[4])
+redis.call('ZADD', KEYS[5], ARGV[5], ARGV[6])
+redis.call('EXPIRE', KEYS[5], ARGV[4])
+redis.call('SET', KEYS[6], ARGV[8], 'EX', ARGV[4])
+return 1
+"""
 
 
 class TokenRepository:
@@ -30,26 +75,61 @@ class TokenRepository:
         """
         return self._refresh_ttl
 
+    # --- 签发 ---------------------------------------------------------------
+
     async def save(
-        self,
-        *,
-        access_digest: str,
-        session: AuthSession,
-        refresh_digest: str,
-        record: RefreshRecord,
+        self, *, sid: str, session: AuthSession, record: RefreshRecord, device: DeviceSession
     ) -> None:
-        """写一对令牌。
+        """登录：开一台新设备，写下这对令牌。
 
         访问令牌的 key 按刷新令牌的时长过期，不按它自己那个短得多的有效期。到期就消失的话，
         "令牌过期了"和"这张令牌根本没存在过"在读的时候完全一样，而前端要按这两种分岔：过期
         去续签（9999），不认识就跳登录页（8888）。所以真正的过期时间写在值里
         （`AuthSession.expires_at`），key 的 TTL 只负责兜底回收。
-
-        先写刷新令牌再写访问令牌。反过来的话，中间失败会留下一张能用、但永远续不了签的
-        访问令牌，用户在有效期内一切正常，过期的那一刻被静默踢出去。
         """
-        await self._redis.set_json(self._refresh_key(refresh_digest), record, ex=self._refresh_ttl)
-        await self._redis.set_json(self._access_key(access_digest), session, ex=self._refresh_ttl)
+        await self._issue(sid, session, record, device, require_device=False)
+
+    async def rotate(
+        self, *, sid: str, session: AuthSession, record: RefreshRecord, device: DeviceSession
+    ) -> bool:
+        """续签：把这台设备手里的令牌换成新的一对。设备已经被踢掉时一个 key 都不写，返回 False。
+
+        少了这道判断，"秒踢"会被续签绕过去：被踢的那台手里还有一张没作废的刷新令牌，拿它
+        换一对新的就复活了。
+        """
+        return await self._issue(sid, session, record, device, require_device=True)
+
+    async def _issue(
+        self,
+        sid: str,
+        session: AuthSession,
+        record: RefreshRecord,
+        device: DeviceSession,
+        *,
+        require_device: bool,
+    ) -> bool:
+        ttl = int(self._refresh_ttl.total_seconds())
+        written = await self._redis.eval(
+            _ISSUE_LUA,
+            6,
+            self._device_key(sid),
+            self._refresh_key(device.refresh_digest),
+            self._access_key(device.access_digest),
+            self._user_key(device.tenant_id, device.user_id),
+            self._tenant_key(device.tenant_id),
+            self._seen_key(sid),
+            device.model_dump_json(),
+            record.model_dump_json(),
+            session.model_dump_json(),
+            ttl,
+            device.login_at.timestamp(),
+            sid,
+            "1" if require_device else "0",
+            datetime.now(UTC).isoformat(),
+        )
+        return bool(written)
+
+    # --- 校验 ---------------------------------------------------------------
 
     async def load(self, access_digest: str) -> AuthSession | None:
         """读访问令牌背后的会话，不存在返回 None。每个需要登录的请求都会走这里。"""
@@ -86,6 +166,131 @@ class TokenRepository:
     async def delete_refresh(self, refresh_digest: str) -> None:
         await self._redis.delete(self._refresh_key(refresh_digest))
 
+    # --- 在线设备 -----------------------------------------------------------
+
+    async def load_device(self, sid: str) -> DeviceSession | None:
+        """读一台设备当前的状态，已经下线返回 None。续签时用它把描述信息带到新令牌上。"""
+        return await self._redis.get_model(self._device_key(sid), DeviceSession)
+
+    async def touch(self, sid: str) -> None:
+        """记一次活跃。开了 `AUTH_TRACK_LAST_SEEN` 时每个请求都会走这里。
+
+        用 XX 只写已存在的 key，初值在签发令牌时一起写下。写不存在的 key 会给已经被踢掉的
+        设备留下一条活跃记录，在线列表里就多出一台早就下线的设备。
+        """
+        await self._redis.set(
+            self._seen_key(sid), datetime.now(UTC).isoformat(), xx=True, keepttl=True
+        )
+
+    async def list_devices(self, tenant_id: str, user_id: int) -> list[OnlineDevice]:
+        """列出这个用户所有还在线的设备，最近登录的排在前面。"""
+        return await self._read_index(self._user_key(tenant_id, user_id))
+
+    async def list_tenant_devices(self, tenant_id: str) -> list[OnlineDevice]:
+        """列出整个租户还在线的设备，最近登录的排在前面。管理端的在线用户列表用它。
+
+        一次读全量再在内存里筛和分页，不按 ZSET 的下标分页：脏 sid 是在读到设备为空时才
+        发现的，只读一页的话每页都可能少几条，总数也对不上。规模上限因此是"一个租户同时
+        在线的会话数"，几千条没问题，十万级要改成另一套按状态落库的方案。
+
+        RuoYi 的同一张列表是 `KEYS online_tokens:*` 加上逐个 GET —— KEYS 会阻塞 redis
+        单线程，在线用户多了整个服务跟着卡。
+        """
+        return await self._read_index(self._tenant_key(tenant_id))
+
+    async def _read_index(self, index_key: str) -> list[OnlineDevice]:
+        """按索引读出还活着的设备，顺手清掉脏 sid。
+
+        脏 sid 的来源：设备 key 到点自己过期了，它的 sid 还留在有序集合里（成员不会跟着
+        别的 key 过期）。读到空值就顺手摘掉，不需要清理任务。
+        """
+        sids: list[str] = await self._redis.zrevrange(index_key, 0, -1)
+        if not sids:
+            return []
+
+        # 设备和活跃时间各一次 MGET，N 台设备两次往返，不做 N+1
+        devices = await self._redis.mget([self._device_key(sid) for sid in sids])
+        seens = await self._redis.mget([self._seen_key(sid) for sid in sids])
+
+        alive: list[OnlineDevice] = []
+        stale: list[str] = []
+        for sid, raw, seen in zip(sids, devices, seens, strict=True):
+            if raw is None:
+                stale.append(sid)
+                continue
+            alive.append(
+                OnlineDevice(
+                    sid=sid,
+                    device=DeviceSession.model_validate_json(raw),
+                    last_seen=datetime.fromisoformat(seen) if seen else None,
+                )
+            )
+        if stale:
+            await self._redis.zrem(index_key, *stale)
+        return alive
+
+    async def revoke(self, tenant_id: str, user_id: int, sid: str) -> bool:
+        """下线一台设备：两张令牌连同设备记录一起删，并从两份在线索引里摘掉。
+
+        设备记录说自己属于别人时当作查不到。sid 是从请求里来的，不查这一下，任何人都能拿
+        别人的 sid 把别人踢下线——在线索引限定在调用方自己名下，但设备 key 是全局的。
+
+        不留 `rotate_access` 那种墓碑：被踢的人应该跳登录页（8888）。留了墓碑他会拿到
+        9999，前端跑去续签，而续签同样被拒，绕一圈才回到登录页。
+        """
+        device = await self._redis.get_model(self._device_key(sid), DeviceSession)
+        if device is None or device.user_id != user_id or device.tenant_id != tenant_id:
+            # 索引里可能还留着这个 sid（设备 key 已过期），一并摘掉
+            await self._drop_from_indexes(tenant_id, user_id, [sid])
+            return False
+
+        await self._forget(tenant_id, user_id, [OnlineDevice(sid, device, last_seen=None)])
+        return True
+
+    async def revoke_others(self, tenant_id: str, user_id: int, keep_sid: str) -> int:
+        """下线这个用户除 keep_sid 之外的所有设备，返回下线了几台。
+
+        改完密码、发现账号被别人用着的时候用它，保住手上这台，其余一次清干净。
+        """
+        victims = [
+            online
+            for online in await self.list_devices(tenant_id, user_id)
+            if online.sid != keep_sid
+        ]
+        return await self._forget(tenant_id, user_id, victims)
+
+    async def revoke_all(self, tenant_id: str, user_id: int) -> int:
+        """下线这个账号的全部设备，返回下线了几台。停用账号、管理员强退走这一条。"""
+        return await self._forget(tenant_id, user_id, await self.list_devices(tenant_id, user_id))
+
+    async def _forget(self, tenant_id: str, user_id: int, devices: list[OnlineDevice]) -> int:
+        """把这几台设备的痕迹全部删掉。一次往返，删到一半失败会留下能用的令牌。"""
+        if not devices:
+            return 0
+
+        async with self._redis.pipeline() as pipe:
+            for online in devices:
+                pipe.delete(
+                    self._access_key(online.device.access_digest),
+                    self._refresh_key(online.device.refresh_digest),
+                    self._device_key(online.sid),
+                    self._seen_key(online.sid),
+                )
+            sids = [online.sid for online in devices]
+            pipe.zrem(self._user_key(tenant_id, user_id), *sids)
+            pipe.zrem(self._tenant_key(tenant_id), *sids)
+            await pipe.execute()
+        return len(devices)
+
+    async def _drop_from_indexes(self, tenant_id: str, user_id: int, sids: list[str]) -> None:
+        """只把 sid 从两份索引里摘掉，不动别的 key。设备本身已经不在了才会走到这里。"""
+        async with self._redis.pipeline() as pipe:
+            pipe.zrem(self._user_key(tenant_id, user_id), *sids)
+            pipe.zrem(self._tenant_key(tenant_id), *sids)
+            await pipe.execute()
+
+    # --- key ----------------------------------------------------------------
+
     def _access_key(self, token_digest: str) -> str:
         return f"{KEY_NAMESPACE}:token:{token_digest}"
 
@@ -94,3 +299,15 @@ class TokenRepository:
 
     def _rotated_key(self, token_digest: str) -> str:
         return f"{KEY_NAMESPACE}:rotated:{token_digest}"
+
+    def _device_key(self, sid: str) -> str:
+        return f"{KEY_NAMESPACE}:device:{sid}"
+
+    def _user_key(self, tenant_id: str, user_id: int) -> str:
+        return f"{KEY_NAMESPACE}:online:user:{tenant_id}:{user_id}"
+
+    def _tenant_key(self, tenant_id: str) -> str:
+        return f"{KEY_NAMESPACE}:online:tenant:{tenant_id}"
+
+    def _seen_key(self, sid: str) -> str:
+        return f"{KEY_NAMESPACE}:seen:{sid}"

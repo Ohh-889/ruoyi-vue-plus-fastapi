@@ -55,6 +55,14 @@ class AccessTokenRotated(NotAuthenticated):
     """
 
 
+class DeviceKicked(NotAuthenticated):
+    """这台设备被下线了：用户自己在别处点的，或者登录设备数超了上限被挤掉。
+
+    继承 NotAuthenticated 拿同一个业务码（前端跳登录页）。单开一个类型只为了换一句文案：
+    "登录状态已失效"会让用户以为系统抽风，而这件事是有原因的，说出来他才知道该怎么办。
+    """
+
+
 class InvalidRefreshToken(AuthError):
     """刷新令牌不存在、已过期，或者已经用过一次。"""
 
@@ -77,6 +85,11 @@ AUTH_ERROR_MAPPINGS: dict[type[Exception], ErrorMapping] = {
     # 8888：前端直接跳登录页，不打扰用户。
     NotAuthenticated: ErrorMapping(
         HTTPStatus.UNAUTHORIZED, "登录状态已失效，请重新登录", code=Code.LOGOUT
+    ),
+    # 同样是 8888 跳登录页，只是把原因说清楚。放在 NotAuthenticated 之外单列一条，是因为
+    # 映射表按类型精确匹配之后才回退到基类，不写这条就会拿到基类那句通用文案。
+    DeviceKicked: ErrorMapping(
+        HTTPStatus.UNAUTHORIZED, "该设备已被下线，请重新登录", code=Code.LOGOUT
     ),
     # 9999：前端自动续签并重放这次请求，用户无感。
     AccessTokenExpired: ErrorMapping(

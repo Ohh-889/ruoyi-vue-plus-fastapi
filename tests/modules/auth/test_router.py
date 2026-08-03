@@ -21,7 +21,8 @@ from app.modules.auth.dependencies import (
 from app.modules.auth.repository import TokenRepository
 from app.modules.client.exceptions import ClientDisabled, ClientNotFound
 from app.modules.emailcode.exceptions import EmailCodeTooFrequent
-from app.modules.user.exceptions import BadCredentials
+from app.modules.user.dependencies import get_user_service
+from app.modules.user.exceptions import BadCredentials, NotSuperAdmin
 from tests.encrypted_client import post_encrypted
 
 from .conftest import (
@@ -447,3 +448,238 @@ def test_logging_out_invalidates_the_token(auth_client: TestClient, v1_prefix: s
 
     assert logout.status_code == 200
     assert auth_client.get(f"{v1_prefix}/auth/getUserInfo", headers=headers).status_code == 401
+
+
+# --- 在线设备 ---------------------------------------------------------------
+
+
+def test_the_device_list_comes_back_in_the_frontend_shape(
+    auth_client: TestClient, v1_prefix: str
+) -> None:
+    token = login(auth_client, v1_prefix).json()["data"]["token"]
+
+    response = auth_client.get(
+        f"{v1_prefix}/auth/online", headers={"Authorization": f"Bearer {token}"}
+    )
+
+    assert response.status_code == 200
+    [device] = response.json()["data"]
+    assert device["isCurrent"] is True
+    assert device["userName"] == ALICE.username
+    assert isinstance(device["tokenId"], str)
+
+
+def test_the_device_list_never_leaks_a_usable_token(
+    auth_client: TestClient, v1_prefix: str
+) -> None:
+    """tokenId 是设备标识，不是 Bearer 令牌。漏出去等于把登录态发给了每一个能看到列表的人。"""
+    token = login(auth_client, v1_prefix).json()["data"]["token"]
+
+    response = auth_client.get(
+        f"{v1_prefix}/auth/online", headers={"Authorization": f"Bearer {token}"}
+    )
+
+    assert token not in response.text
+
+
+def test_the_device_list_needs_a_token(auth_client: TestClient, v1_prefix: str) -> None:
+    response = auth_client.get(f"{v1_prefix}/auth/online")
+
+    assert response.status_code == 401
+    assert response.json()["code"] == Code.LOGOUT
+
+
+def test_kicking_a_device_invalidates_it(auth_client: TestClient, v1_prefix: str) -> None:
+    phone = login(auth_client, v1_prefix).json()["data"]["token"]
+    laptop = login(auth_client, v1_prefix).json()["data"]["token"]
+    devices = auth_client.get(
+        f"{v1_prefix}/auth/online", headers={"Authorization": f"Bearer {laptop}"}
+    ).json()["data"]
+    [phone_id] = [d["tokenId"] for d in devices if not d["isCurrent"]]
+
+    response = auth_client.delete(
+        f"{v1_prefix}/auth/online/{phone_id}", headers={"Authorization": f"Bearer {laptop}"}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["code"] == "0000"
+    probe = auth_client.get(
+        f"{v1_prefix}/auth/getUserInfo", headers={"Authorization": f"Bearer {phone}"}
+    )
+    assert probe.status_code == 401
+    assert probe.json()["code"] == Code.LOGOUT
+
+
+def test_kicking_the_others_reports_how_many_went_down(
+    auth_client: TestClient, v1_prefix: str
+) -> None:
+    login(auth_client, v1_prefix)
+    login(auth_client, v1_prefix)
+    laptop = login(auth_client, v1_prefix).json()["data"]["token"]
+
+    response = auth_client.delete(
+        f"{v1_prefix}/auth/online/others", headers={"Authorization": f"Bearer {laptop}"}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["data"] == 2
+
+
+def test_kicking_the_others_is_not_read_as_a_device_id(
+    auth_client: TestClient, v1_prefix: str
+) -> None:
+    """/online/others 要排在 /online/{token_id} 前面，否则 others 会被当成一个 sid。"""
+    phone = login(auth_client, v1_prefix).json()["data"]["token"]
+    laptop = login(auth_client, v1_prefix).json()["data"]["token"]
+
+    auth_client.delete(
+        f"{v1_prefix}/auth/online/others", headers={"Authorization": f"Bearer {laptop}"}
+    )
+
+    assert (
+        auth_client.get(
+            f"{v1_prefix}/auth/getUserInfo", headers={"Authorization": f"Bearer {phone}"}
+        ).status_code
+        == 401
+    )
+
+
+# --- 管理端强退 ---------------------------------------------------------------
+
+
+def test_an_ordinary_account_cannot_manage_someone_elses_sessions(
+    client: TestClient, v1_prefix: str, tokens: TokenRepository
+) -> None:
+    """角色模块落地前这道门只认超管。放开它等于让任何登录用户把别人踢下线。"""
+    users = FakeUserService(super_admin_error=NotSuperAdmin(ALICE.id))
+    service = make_service(users, FakeTenantService(), FakeCaptchaService(enabled=False), tokens)
+    app.dependency_overrides[get_auth_service] = lambda: service
+    app.dependency_overrides[get_user_service] = lambda: users
+    token = login(client, v1_prefix).json()["data"]["token"]
+
+    response = client.delete(
+        f"{v1_prefix}/auth/online/user/{ALICE.id}", headers={"Authorization": f"Bearer {token}"}
+    )
+
+    app.dependency_overrides.clear()
+    assert response.status_code == 403
+
+
+def test_a_super_admin_can_force_an_account_offline(
+    client: TestClient, v1_prefix: str, tokens: TokenRepository
+) -> None:
+    users = FakeUserService()
+    service = make_service(users, FakeTenantService(), FakeCaptchaService(enabled=False), tokens)
+    app.dependency_overrides[get_auth_service] = lambda: service
+    app.dependency_overrides[get_user_service] = lambda: users
+    victim = login(client, v1_prefix).json()["data"]["token"]
+    admin = login(client, v1_prefix).json()["data"]["token"]
+
+    response = client.delete(
+        f"{v1_prefix}/auth/online/user/{ALICE.id}", headers={"Authorization": f"Bearer {admin}"}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["data"] == 2
+    probe = client.get(
+        f"{v1_prefix}/auth/getUserInfo", headers={"Authorization": f"Bearer {victim}"}
+    )
+    app.dependency_overrides.clear()
+    assert probe.status_code == 401
+
+
+def test_the_admin_device_list_is_not_read_as_a_device_id(
+    client: TestClient, v1_prefix: str, tokens: TokenRepository
+) -> None:
+    """/online/user/{id} 要排在 /online/{token_id} 前面，否则 user 会被当成一个 sid。"""
+    users = FakeUserService()
+    service = make_service(users, FakeTenantService(), FakeCaptchaService(enabled=False), tokens)
+    app.dependency_overrides[get_auth_service] = lambda: service
+    app.dependency_overrides[get_user_service] = lambda: users
+    token = login(client, v1_prefix).json()["data"]["token"]
+
+    response = client.get(
+        f"{v1_prefix}/auth/online/user/{ALICE.id}", headers={"Authorization": f"Bearer {token}"}
+    )
+
+    app.dependency_overrides.clear()
+    assert response.status_code == 200
+    assert len(response.json()["data"]) == 1
+
+
+def test_the_tenant_online_list_comes_back_paged(
+    client: TestClient, v1_prefix: str, tokens: TokenRepository
+) -> None:
+    users = FakeUserService()
+    service = make_service(users, FakeTenantService(), FakeCaptchaService(enabled=False), tokens)
+    app.dependency_overrides[get_auth_service] = lambda: service
+    app.dependency_overrides[get_user_service] = lambda: users
+    login(client, v1_prefix)
+    admin = login(client, v1_prefix).json()["data"]["token"]
+
+    response = client.get(
+        f"{v1_prefix}/auth/online/all?size=1", headers={"Authorization": f"Bearer {admin}"}
+    )
+
+    app.dependency_overrides.clear()
+    assert response.status_code == 200
+    body = response.json()["data"]
+    assert body["total"] == 2
+    assert len(body["records"]) == 1
+    assert body["size"] == 1
+
+
+def test_the_tenant_online_list_needs_a_super_admin(
+    client: TestClient, v1_prefix: str, tokens: TokenRepository
+) -> None:
+    users = FakeUserService(super_admin_error=NotSuperAdmin(ALICE.id))
+    service = make_service(users, FakeTenantService(), FakeCaptchaService(enabled=False), tokens)
+    app.dependency_overrides[get_auth_service] = lambda: service
+    app.dependency_overrides[get_user_service] = lambda: users
+    token = login(client, v1_prefix).json()["data"]["token"]
+
+    response = client.get(
+        f"{v1_prefix}/auth/online/all", headers={"Authorization": f"Bearer {token}"}
+    )
+
+    app.dependency_overrides.clear()
+    assert response.status_code == 403
+
+
+def test_the_tenant_online_list_never_leaks_a_usable_token(
+    client: TestClient, v1_prefix: str, tokens: TokenRepository
+) -> None:
+    """RuoYi 的同一张列表把 token 明文当 tokenId 发出去，看得到列表就等于拿到所有人的登录态。"""
+    users = FakeUserService()
+    service = make_service(users, FakeTenantService(), FakeCaptchaService(enabled=False), tokens)
+    app.dependency_overrides[get_auth_service] = lambda: service
+    app.dependency_overrides[get_user_service] = lambda: users
+    victim = login(client, v1_prefix).json()["data"]["token"]
+    admin = login(client, v1_prefix).json()["data"]["token"]
+
+    response = client.get(
+        f"{v1_prefix}/auth/online/all", headers={"Authorization": f"Bearer {admin}"}
+    )
+
+    app.dependency_overrides.clear()
+    assert victim not in response.text
+    assert admin not in response.text
+
+
+def test_the_tenant_online_list_filters_by_the_camel_case_names(
+    client: TestClient, v1_prefix: str, tokens: TokenRepository
+) -> None:
+    """筛选参数叫 ipaddr / userName，跟 RuoYi 的在线用户列表一致。"""
+    users = FakeUserService()
+    service = make_service(users, FakeTenantService(), FakeCaptchaService(enabled=False), tokens)
+    app.dependency_overrides[get_auth_service] = lambda: service
+    app.dependency_overrides[get_user_service] = lambda: users
+    admin = login(client, v1_prefix).json()["data"]["token"]
+    headers = {"Authorization": f"Bearer {admin}"}
+
+    hit = client.get(f"{v1_prefix}/auth/online/all?userName={ALICE.username}", headers=headers)
+    miss = client.get(f"{v1_prefix}/auth/online/all?ipaddr=8.8.8.8", headers=headers)
+
+    app.dependency_overrides.clear()
+    assert hit.json()["data"]["total"] == 1
+    assert miss.json()["data"]["total"] == 0

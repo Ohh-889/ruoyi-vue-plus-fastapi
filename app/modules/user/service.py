@@ -16,6 +16,7 @@ from app.modules.dept.service import DeptService
 from app.modules.user.exceptions import (
     BadCredentials,
     EmailNotRegistered,
+    NotSuperAdmin,
     UsernameTaken,
     UserNotFound,
 )
@@ -114,6 +115,18 @@ class UserService:
 
         user.ensure_can_login()
         return await self._with_dept(user)
+
+    async def ensure_super_admin(self, user_id: int) -> None:
+        """不是超管就抛。管理会话这类还没有权限点可挂的接口暂时靠它挡。
+
+        这是个**过渡措施**，角色模块落地后换成权限校验：它表达不了"运维角色也能强退"，
+        只能是"除了 1 号账号谁都不行"。粗，但不会放错人。
+        """
+        user = await self._repository.find_by_id(user_id)
+        if user is None:
+            raise UserNotFound(user_id)
+        if not user.is_super_admin:
+            raise NotSuperAdmin(user_id)
 
     async def _with_dept(self, user: User) -> AuthenticatedUser:
         """补上部门名。多一次主键点查，只发生在登录和续签这两条路上。"""

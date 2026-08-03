@@ -47,6 +47,17 @@ class UserNotFound(UserError):
         self.user_id = user_id
 
 
+class NotSuperAdmin(UserError):
+    """这个账号不是超管，不能做只有超管能做的事。
+
+    角色模块落地前的过渡判定，只认 `id == SUPER_ADMIN_ID`，见 `UserService.ensure_super_admin`。
+    """
+
+    def __init__(self, user_id: int) -> None:
+        super().__init__(f"账号不是超级管理员：{user_id}")
+        self.user_id = user_id
+
+
 class UserDisabled(UserError):
     """账号被停用，不允许登录。"""
 
@@ -76,6 +87,8 @@ USER_ERROR_MAPPINGS: dict[type[Exception], ErrorMapping] = {
     ),
     # 403 而不是 401，凭据本身是对的，重新登录一次也没有意义。
     UserDisabled: ErrorMapping(HTTPStatus.FORBIDDEN, "账号已停用，请联系管理员"),
+    # 403 同理：登录状态没问题，是这个账号不够格。不给业务码，前端弹 msg 就够了。
+    NotSuperAdmin: ErrorMapping(HTTPStatus.FORBIDDEN, "没有权限执行该操作"),
     # 409：请求本身合法，是和库里已有的数据冲突。文案不说"该账号已注册"，那等于给外部
     # 提供了一个枚举账号名的接口。
     UsernameTaken: ErrorMapping(HTTPStatus.CONFLICT, "账号名不可用，请换一个"),

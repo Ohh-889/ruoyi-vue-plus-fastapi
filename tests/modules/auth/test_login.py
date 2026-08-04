@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import timedelta
 from typing import Any
 
@@ -375,6 +376,18 @@ async def test_an_unregistered_address_gets_no_mail_and_no_error() -> None:
     assert codes.sent == []
 
 
+async def test_skipping_an_unregistered_address_says_so_in_the_log(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """对调用方沉默，对运维不能沉默：否则"点了发送没收到"查不出是哪一步没走。"""
+    email_login = make_email_login(FakeUserService(has_email=False), FakeEmailCodeService())
+
+    with caplog.at_level(logging.INFO, logger="app.modules.auth.strategies.email"):
+        await email_login.send_code("stranger@example.com", tenant_id=ALICE.tenant_id)
+
+    assert "stranger@example.com" in caplog.text
+
+
 async def test_the_address_is_looked_up_in_the_requested_tenant(
     email_login: EmailLogin, users: FakeUserService
 ) -> None:
@@ -504,6 +517,18 @@ async def test_an_unregistered_number_gets_no_text_and_no_error() -> None:
     await sms_login.send_code("13900139000", tenant_id=ALICE.tenant_id)
 
     assert sms_codes.sent == []
+
+
+async def test_skipping_an_unregistered_number_says_so_in_the_log(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """同邮箱那条：对调用方沉默，对运维不能沉默。"""
+    sms_login = make_sms_login(FakeUserService(has_phone=False), FakeSmsCodeService())
+
+    with caplog.at_level(logging.INFO, logger="app.modules.auth.strategies.sms"):
+        await sms_login.send_code("13900139000", tenant_id=ALICE.tenant_id)
+
+    assert "13900139000" in caplog.text
 
 
 async def test_the_number_is_looked_up_in_the_requested_tenant(

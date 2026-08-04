@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import logging
+
 from app.modules.auth.credentials import SmsCredentials
 from app.modules.auth.lockout import LoginLockout
 from app.modules.smscode.service import SmsCodeService
 from app.modules.user.service import AuthenticatedUser, UserService
+
+logger = logging.getLogger(__name__)
 
 
 class SmsLogin:
@@ -30,6 +34,8 @@ class SmsLogin:
         用户手机号的接口，而这个接口不需要任何凭据。
         """
         if not await self._users.phone_exists(tenant_id, phone):
+            # 同 EmailLogin：对调用方是一次成功，服务端日志里必须留下没发的理由
+            logger.info("手机号未注册，跳过发码 tenant=%s phone=%s", tenant_id, phone)
             return
         await self._codes.send(phone)
 

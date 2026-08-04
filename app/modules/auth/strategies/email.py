@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import logging
+
 from app.modules.auth.credentials import EmailCredentials
 from app.modules.auth.lockout import LoginLockout
 from app.modules.emailcode.service import EmailCodeService
 from app.modules.user.service import AuthenticatedUser, UserService
+
+logger = logging.getLogger(__name__)
 
 
 class EmailLogin:
@@ -30,6 +34,8 @@ class EmailLogin:
         用户邮箱的接口，而这个接口不需要任何凭据。
         """
         if not await self._users.email_exists(tenant_id, email):
+            # "点了发送没收到"从接口响应和邮件日志里都看不出原因。
+            logger.info("邮箱未注册，跳过发码 tenant=%s email=%s", tenant_id, email)
             return
         await self._codes.send(email)
 

@@ -164,13 +164,17 @@ RuoYi 的五个策略各自抄了一遍建 token 的六行，改令牌时长要�
 1. `constants.py` 的 `GrantType` 加一个成员；
 2. `credentials/` 加一个模块，写一个凭据类，`grant_type` 指向那个成员，在 `__init__.py` 导出；
 3. `api/v1/schemas/` 加一个请求体变体文件，写它的 `to_credentials()`，加进 `login_request.py`
-   那个联合；
+   那个联合，并在同文件的 `_EXAMPLES` 里加一条示例；
 4. `strategies/` 下加一个模块，写一个实现 `identify` 的类，在 `__init__.py` 导出；
 5. `api/deps.py` 的 `get_login_strategies` 加一行。
 
-漏掉第 2、4、5 步，`tests/modules/auth/test_strategies.py` 会红 —— 它拿联合的成员、
-`to_credentials()` 产出的 `grant_type` 和注册表的键三方对比。RuoYi 靠"容器里有没有这个
-bean"在运行时发现漏配，这里在提交前就发现。
+漏掉第 2、4、5 步和第 3 步的示例，`tests/modules/auth/test_strategies.py` 会红 —— 它拿联合
+的成员、`to_credentials()` 产出的 `grant_type`、注册表的键和示例的键四方对比。RuoYi 靠"容器
+里有没有这个 bean"在运行时发现漏配，这里在提交前就发现。
+
+那组示例是给 Swagger 用的：它对请求体的 `oneOf` 不给变体切换，Example Value 只按联合的第一个
+成员生成，挂上具名示例才会出下拉框。Redoc（`/redoc`）读 `oneOf` 本来就正常，三种方式各是什么
+字段在那边看得更全。
 
 还要记得**把新类型写进 `sys_client.grant_type`**：客户端那一列决定"这个端开通了什么"，
 `GrantType` 决定"服务端做了什么"，两者都满足才登得进来。种子数据里的 PC 端是
@@ -207,8 +211,8 @@ POST /auth/login      { "grantType": "sms", "clientId": "…", "phone": "…", "
 任何账号，接法见 `app/infra/sms/__init__.py`。
 
 手机号登录要求账号的 `sys_user.phonenumber` 有值，种子数据里的账号默认没填，本地试要先
-更新一行。种子里的 app 端 `grant_type` 已经带了 `sms`，PC 端没有 —— 前端登录页用 PC 端的
-`clientId` 时要先给那一行加上。
+更新一行。`sys_client` 那边不用管：PC 端的 `grant_type` 由迁移 `b7e41c9a2f08` 补上了
+`sms` 和 `email`，app 端建库时就带着 `sms`。
 
 ## 令牌怎么设计的
 

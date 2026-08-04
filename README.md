@@ -824,9 +824,9 @@ CPU 活（约 1ms/张），接上限流设施后要补。细节见 `app/modules/
 ```
 
 两种验证码登录都先调发码接口（`POST /api/v1/auth/email/code` 或 `/auth/sms/code`）拿码，
-只发给注册过的地址和号码，没注册也回成功，免得它变成一个不要凭据的枚举接口。**PC 端的种子
-数据是 `password,social`，要用这两种登录得先把 `sys_client` 那一行的 `grant_type` 加上
-`email` / `sms`。**
+只发给注册过的地址和号码，没注册也回成功，免得它变成一个不要凭据的枚举接口。PC 端的
+`grant_type` 由迁移 `b7e41c9a2f08` 补上了这两种，直接可用；手机号登录还要求账号的
+`sys_user.phonenumber` 有值，种子数据没填。
 
 **手机验证码不需要短信服务商也能跑**：默认的 `SMS_PROVIDER=log` 把码写进服务端 warning
 日志而不是真发出去，整条登录路径是真的。生产环境必须换成真实通道，接法见
@@ -1019,9 +1019,24 @@ message_id = await get_mailer().send(
   （容器里那是一串随机 ID，和发件域对不上同样扣分）。
 - **`text` 是必填参数，`html` 才是可选的。** 只有 `text/html` 的信在纯文本客户端里是空白，
   反垃圾评分也扣。把纯文本设成必填，"忘了写纯文本版"在类型上就不成立。
+- **附件总大小超 `MAIL_ATTACHMENT_MAX_MB`（默认 10MB）当场拒**，抛 `MailMessageError`（400）。
+  拦在拼信之前：附件在信里是 base64，编完比原始字节大三分之一，两份副本会同时占着内存；
+  而服务商的大小限制要等整封信传上去才以退信告知，那时候带宽和等待都花掉了。
 - **`MAIL_SSL` 和 `MAIL_STARTTLS` 同时开会在启动时报错**，不是等发第一封信才炸。
 - **两个都关时仍会机会性升级到 STARTTLS**（只要服务器支持）。传给 aiosmtplib 的是 `None`
   而不是 `False`，后者是"明确禁止升级"，会让 25 端口上的账号密码走明文。
+
+### HTML 正文写在业务模块里
+
+`app/infra/mail/` 只管怎么把信送出去，文案和模板跟着写这封信的模块走。现成的范例是
+`app/modules/emailcode/`：`mail.py` 定主题和两份正文，`templates/verify_code.html` 是
+Jinja2 模板（autoescape 开着，变量 `code` / `expire_minutes`）。改文案和配色只动模板。
+
+模板引擎也建在那个模块里，因为只有它发 HTML 邮件。第二个模块要发时，把那个 `Environment`
+提到公共位置，模板文件仍然各自留在自己的模块里。
+
+邮件 HTML 和网页 HTML 有一处要命的差别：客户端会剥掉 `<style>` 标签，也不认 flex 和 grid，
+所以布局用 `<table>`、样式一律内联。
 
 ### 按次换发件账号
 
@@ -1078,7 +1093,7 @@ from app.infra.sms import get_sms_sender
 
 receipt = await get_sms_sender().send(
     to="13800138000",
-    template_id="SMS_123456",   # 服务商那边报备过的模板号
+    template_id="SMS_123456",  # 服务商那边报备过的模板号
     params={"code": "123456"},  # 模板变量
 )
 ```

@@ -30,7 +30,7 @@ from .conftest import (
 
 
 def login_variants() -> list[type[BaseModel]]:
-    """`Annotated[A | B, Field(...)]` 里的 A、B。"""
+    """`Annotated[A | B, Body(...)]` 里的 A、B。"""
     union, *_ = get_args(LoginRequest)
     return list(get_args(union))
 
@@ -167,3 +167,22 @@ def test_the_union_is_annotated_with_a_discriminator() -> None:
 def test_login_request_is_still_an_annotated_union() -> None:
     """上面几条都建立在这个形状上，改形状时它们要一起改。"""
     assert LoginRequest.__class__ is Annotated[int, "x"].__class__
+
+
+def login_examples() -> dict[str, dict[str, object]]:
+    _, *metadata = get_args(LoginRequest)
+    (examples,) = (item.openapi_examples for item in metadata if hasattr(item, "openapi_examples"))
+    return examples
+
+
+def test_every_variant_has_a_documented_example() -> None:
+    """Swagger 只按联合的第一个成员生成示例，新方式漏了示例在文档上等于不存在。"""
+    assert {tag_of(variant) for variant in login_variants()} == set(login_examples())
+
+
+@pytest.mark.parametrize("tag", list(GrantType))
+def test_a_documented_example_really_parses_into_its_own_variant(tag: GrantType) -> None:
+    """示例是照着字段别名手写的，改了别名而没改示例的话，照着文档发的请求会 422。"""
+    parsed = TypeAdapter(LoginRequest).validate_python(login_examples()[tag]["value"])
+
+    assert parsed.grant_type == tag

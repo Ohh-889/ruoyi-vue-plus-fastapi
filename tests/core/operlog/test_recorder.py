@@ -83,6 +83,22 @@ async def test_consumer_survives_a_failing_sink() -> None:
     assert sink.calls == 2
 
 
+async def test_a_crashed_consumer_is_reported(caplog, monkeypatch) -> None:
+    """协程死了下次 emit 会重建，但中间丢的事件只有这条日志能说明。"""
+    recorder = OperLogRecorder(CollectingSink())
+
+    async def broken_get() -> OperLogEvent:
+        raise RuntimeError("队列绑在了别的事件循环上")
+
+    monkeypatch.setattr(recorder._queue, "get", broken_get)
+
+    with caplog.at_level(logging.ERROR):
+        recorder.emit(make_event())
+        await asyncio.sleep(0.01)
+
+    assert "意外退出" in caplog.text
+
+
 async def test_aclose_drains_pending_events() -> None:
     sink = CollectingSink()
     recorder = OperLogRecorder(sink)

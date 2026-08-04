@@ -128,6 +128,32 @@ async def test_http_exception_keeps_its_status_code(
     assert event.error_msg == "没有权限"
 
 
+async def test_validation_error_keeps_the_status_the_client_got(
+    client: AsyncClient, recorder: OperLogRecorder, sink: CollectingSink
+) -> None:
+    """入参校验失败客户端拿到的是 422，映射表里没有它，不能被算成 500。"""
+    response = await client.post("/users", json=["列表不是字典"])
+    await drain(recorder)
+
+    assert response.status_code == 422
+    (event,) = sink.events
+    assert event.status is OperStatus.FAIL
+    assert event.status_code == 422
+    assert "dict_type" in (event.error_msg or "")
+
+
+async def test_validation_error_does_not_record_the_submitted_value(
+    client: AsyncClient, recorder: OperLogRecorder, sink: CollectingSink
+) -> None:
+    """pydantic 的报错原文带着用户提交的原值，落进 error_msg 就绕开了 oper_param 的脱敏。"""
+    await client.post("/users", json=["列表不是字典", {"password": "hunter2"}])
+    await drain(recorder)
+
+    (event,) = sink.events
+    assert "hunter2" not in (event.error_msg or "")
+    assert MASK in (event.oper_param or "")
+
+
 async def test_undecorated_endpoint_is_not_recorded(
     client: AsyncClient, recorder: OperLogRecorder, sink: CollectingSink
 ) -> None:

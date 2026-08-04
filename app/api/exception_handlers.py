@@ -19,7 +19,6 @@ core 那边决定这类异常对外是什么状态码、什么文案、什么业
 from __future__ import annotations
 
 import logging
-from http import HTTPStatus
 from typing import Any, cast
 
 from fastapi import FastAPI
@@ -35,6 +34,7 @@ from app.core.exceptions import (
     resolve_error_mapping,
 )
 from app.core.response import R
+from app.core.validation import VALIDATION_STATUS_CODE, validation_details
 
 logger = logging.getLogger(__name__)
 
@@ -88,24 +88,15 @@ async def handle_validation_error(request: Request, exc: Exception) -> JSONRespo
     """入参校验失败转成 422 信封，字段级错误放 data 里让前端能标红。
 
     这里可以把细节返回给客户端，它描述的是调用方自己传错了哪个字段，不像 redis 的报错
-    那样带内网地址。
-
-    但只取 loc / msg / type，绝不带 input。pydantic 原始错误里的 input 是用户传来的原值，
-    请求体里躺着 password 时会被原样回显，还会进前端的错误日志。
+    那样带内网地址。细节怎么提取、为什么不能带 input，见 `app.core.validation`。
     """
-    details = [
-        {
-            "field": ".".join(str(part) for part in error["loc"]),
-            "msg": error["msg"],
-            "type": error["type"],
-        }
-        for error in cast(RequestValidationError, exc).errors()
-    ]
+    details = validation_details(cast(RequestValidationError, exc))
 
     logger.info("%s %s 参数校验失败：%s", request.method, request.url.path, details)
 
-    status = HTTPStatus.UNPROCESSABLE_ENTITY
-    return _envelope(status, str(status), VALIDATION_MESSAGE, data=details)
+    return _envelope(
+        VALIDATION_STATUS_CODE, str(VALIDATION_STATUS_CODE), VALIDATION_MESSAGE, data=details
+    )
 
 
 def _envelope(

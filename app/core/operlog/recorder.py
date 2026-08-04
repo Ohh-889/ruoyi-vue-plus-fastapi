@@ -42,6 +42,18 @@ class StdoutSink:
             self._logger.info(json.dumps(event_to_dict(event), ensure_ascii=False))
 
 
+def _report_consumer_exit(task: asyncio.Task[None]) -> None:
+    """消费协程只该被 aclose 取消，自己退出说明出了预料之外的错。
+
+    下一次 emit 会把它重建起来，但不记这一条的话，中间积压和丢掉的事件没有任何痕迹。
+    """
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.error("操作日志消费协程意外退出", exc_info=exc)
+
+
 class OperLogRecorder:
     """把 OperLogEvent 收进队列，由后台协程批量交给 sink。"""
 
@@ -73,6 +85,7 @@ class OperLogRecorder:
             logger.warning("没有运行中的事件循环，操作日志消费协程未启动")
             return
         self._task = asyncio.create_task(self._consume(), name="oper-log-recorder")
+        self._task.add_done_callback(_report_consumer_exit)
 
     async def aclose(self, drain_timeout: float = 5.0) -> None:
         """先等队列排空，别把已经采到的日志丢了；排不空就告警后放弃。"""

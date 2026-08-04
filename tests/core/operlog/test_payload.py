@@ -1,13 +1,17 @@
 import json
 
+from starlette.responses import Response
+
 from app.core.operlog.payload import (
     MASK,
     MAX_DEPTH,
     SKIPPED,
     _parse_body,
+    build_response_result,
     scrub,
     truncate,
 )
+from app.core.operlog.types import LogMeta
 
 
 def test_scrub_masks_sensitive_keys_by_substring() -> None:
@@ -66,3 +70,13 @@ def test_parse_body_skips_unparseable_content() -> None:
 
 def test_parse_body_returns_none_for_empty_body() -> None:
     assert _parse_body(b"", "application/json") is None
+
+
+def test_response_result_records_a_masked_json_body() -> None:
+    response = Response(
+        content=json.dumps({"username": "ohh", "token": "t"}), media_type="application/json"
+    )
+
+    result = build_response_result(response, LogMeta("用户管理"))
+
+    assert json.loads(result or "") == {"username": "ohh", "token": MASK}

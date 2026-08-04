@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import HTTPException
+from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from starlette.requests import Request
 from starlette.responses import Response
@@ -25,6 +26,7 @@ from app.core.operlog import payload
 from app.core.operlog.decorator import get_log_meta
 from app.core.operlog.recorder import get_recorder
 from app.core.operlog.types import LogMeta, OperLogEvent, OperStatus
+from app.core.validation import VALIDATION_STATUS_CODE, validation_details
 
 logger = logging.getLogger(__name__)
 
@@ -131,7 +133,8 @@ def _build_event(
         tenant_id=oper_tenant_id(request),
         handler=handler_name,
         request_method=request.method,
-        oper_url=payload.truncate(request.url.path, 255),
+        # 不在这里按列宽截断：列宽是落库那一侧的事，sink 自己会 _fit
+        oper_url=request.url.path,
         oper_ip=client_ip(request),
         oper_name=oper_name(request),
         dept_name=oper_dept_name(request),
@@ -153,6 +156,11 @@ def _resolve_outcome(response: Response | None, exc: Exception | None) -> tuple[
     """
     if exc is None:
         return (response.status_code if response is not None else 200), None
+    if isinstance(exc, RequestValidationError):
+        # 校验失败不走映射表，status_code_for 会把客户端拿到的 422 记成 500。
+        # error_msg 也不能用 str(exc)：它带着 pydantic 的 input，也就是用户提交的原值，
+        # 密码在里面时会绕开 oper_param 的脱敏直接落库。
+        return VALIDATION_STATUS_CODE, payload.truncate(payload.dumps(validation_details(exc)))
     if isinstance(exc, HTTPException):
         return exc.status_code, payload.truncate(str(exc.detail))
     return status_code_for(exc), payload.truncate(f"{type(exc).__name__}: {exc}")

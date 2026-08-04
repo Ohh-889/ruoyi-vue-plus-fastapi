@@ -37,17 +37,33 @@ async def test_the_code_expires(repository: EmailCodeRepository, raw: FakeAsyncR
     assert 0 < ttl <= TTL.total_seconds()
 
 
-async def test_taking_a_code_removes_it(repository: EmailCodeRepository) -> None:
+async def test_peeking_leaves_the_code_in_place(repository: EmailCodeRepository) -> None:
+    """读不作废，答错的人才能接着重输同一个码。"""
     await repository.save(EMAIL, "123456")
 
-    assert await repository.take(EMAIL) == "123456"
-    assert await repository.take(EMAIL) is None
+    assert await repository.peek(EMAIL) == "123456"
+    assert await repository.peek(EMAIL) == "123456"
 
 
-async def test_taking_a_code_that_was_never_saved_gives_none(
+async def test_peeking_a_code_that_was_never_saved_gives_none(
     repository: EmailCodeRepository,
 ) -> None:
-    assert await repository.take(EMAIL) is None
+    assert await repository.peek(EMAIL) is None
+
+
+async def test_consuming_removes_the_code(repository: EmailCodeRepository) -> None:
+    await repository.save(EMAIL, "123456")
+
+    assert await repository.consume(EMAIL) is True
+    assert await repository.peek(EMAIL) is None
+
+
+async def test_only_the_first_consumer_gets_it(repository: EmailCodeRepository) -> None:
+    """一次性就靠这个返回值：两个并发请求会双双 peek 到同一个答案，谁删到谁才算数。"""
+    await repository.save(EMAIL, "123456")
+
+    assert await repository.consume(EMAIL) is True
+    assert await repository.consume(EMAIL) is False
 
 
 async def test_the_cooldown_is_taken_once(repository: EmailCodeRepository) -> None:
@@ -66,10 +82,10 @@ async def test_the_cooldown_expires(repository: EmailCodeRepository, raw: FakeAs
 async def test_the_cooldown_key_is_not_the_code_key(
     repository: EmailCodeRepository, raw: FakeAsyncRedis
 ) -> None:
-    """两个分开存：码被 take 走之后冷却还要继续拦重发，共用一个 key 就拦不住了。"""
+    """两个分开存：码被用掉之后冷却还要继续拦重发，共用一个 key 就拦不住了。"""
     await repository.start_cooldown(EMAIL)
     await repository.save(EMAIL, "123456")
 
-    await repository.take(EMAIL)
+    await repository.consume(EMAIL)
 
     assert await repository.start_cooldown(EMAIL) is False

@@ -39,6 +39,20 @@ async def test_the_mailed_code_is_all_digits_and_fixed_length(
     assert code.isdigit()
 
 
+async def test_the_mail_carries_a_text_body_beside_the_html_one(
+    service: EmailCodeService, transport: RecordingTransport
+) -> None:
+    """只有 HTML 的信在纯文本客户端里是一片空白，反垃圾评分也会扣。"""
+    await service.send(EMAIL)
+
+    message = transport.last_message
+    html = message.get_body(preferencelist=("html",))
+
+    assert message.get_body(preferencelist=("plain",)) is not None
+    assert html is not None
+    assert code_in(transport) in str(html.get_content())
+
+
 async def test_the_mailed_code_is_what_verify_accepts(
     service: EmailCodeService, transport: RecordingTransport
 ) -> None:
@@ -82,18 +96,32 @@ async def test_a_code_only_works_once(
         await service.verify(EMAIL, code)
 
 
-async def test_a_wrong_answer_also_burns_the_code(
+async def test_a_wrong_answer_leaves_the_code_usable(
     service: EmailCodeService, transport: RecordingTransport
 ) -> None:
-    """答错也作废，否则可以拿着同一个码一直试。"""
+    """答错不作废：手滑输错一个数字不该让用户重新收一封信，还得等满冷却才发得出去。
+
+    挡暴力猜码的是登录侧的 LoginLockout，不是这里。
+    """
     await service.send(EMAIL)
     code = code_in(transport)
 
     with pytest.raises(EmailCodeMismatch):
         await service.verify(EMAIL, "000000")
 
-    with pytest.raises(EmailCodeExpired):
-        await service.verify(EMAIL, code)
+    await service.verify(EMAIL, code)
+
+
+async def test_a_wrong_answer_does_not_cost_a_new_mail(
+    service: EmailCodeService, transport: RecordingTransport
+) -> None:
+    """输错之后不必重发，所以发信条数不该跟着涨。"""
+    await service.send(EMAIL)
+
+    with pytest.raises(EmailCodeMismatch):
+        await service.verify(EMAIL, "000000")
+
+    assert len(transport.sent) == 1
 
 
 async def test_verifying_without_ever_sending_is_refused(service: EmailCodeService) -> None:

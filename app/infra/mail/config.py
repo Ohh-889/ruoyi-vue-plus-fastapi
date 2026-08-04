@@ -27,6 +27,7 @@ class MailConfig:
     use_ssl: bool = True
     use_starttls: bool = False
     timeout: float = 10.0
+    attachment_max_mb: float = 10.0
     enabled: bool = True
 
     def __post_init__(self) -> None:
@@ -42,6 +43,15 @@ class MailConfig:
             )
         if self.timeout <= 0:
             raise MailConfigError(f"MAIL_TIMEOUT 必须大于 0，当前是 {self.timeout}")
+        if self.attachment_max_mb <= 0:
+            raise MailConfigError(
+                f"MAIL_ATTACHMENT_MAX_MB 必须大于 0，当前是 {self.attachment_max_mb}。"
+                "想让附件不受限就把它调得足够大，0 会让每一封带附件的信都发不出去"
+            )
+
+    @property
+    def attachment_max_bytes(self) -> int:
+        return int(self.attachment_max_mb * 1024 * 1024)
 
     @classmethod
     def from_settings(cls, settings: Settings) -> MailConfig:
@@ -54,6 +64,7 @@ class MailConfig:
             use_ssl=settings.mail_ssl,
             use_starttls=settings.mail_starttls,
             timeout=settings.mail_timeout,
+            attachment_max_mb=settings.mail_attachment_max_mb,
             enabled=settings.mail_enabled,
         )
 

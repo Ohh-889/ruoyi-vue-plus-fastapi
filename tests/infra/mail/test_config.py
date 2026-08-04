@@ -21,6 +21,18 @@ def test_non_positive_timeout_is_rejected() -> None:
         MailConfig(host="smtp.example.com", timeout=0)
 
 
+def test_non_positive_attachment_limit_is_rejected() -> None:
+    """0 会让每一封带附件的信都发不出去，而且是发的时候才发现。"""
+    with pytest.raises(MailConfigError, match="MAIL_ATTACHMENT_MAX_MB"):
+        MailConfig(host="smtp.example.com", attachment_max_mb=0)
+
+
+def test_the_attachment_limit_is_read_in_bytes() -> None:
+    config = MailConfig(host="smtp.example.com", attachment_max_mb=2.5)
+
+    assert config.attachment_max_bytes == 2621440
+
+
 def test_disabled_config_skips_validation() -> None:
     """默认部署不配 SMTP，构造一个空配置不该让应用起不来。"""
     config = MailConfig(enabled=False, use_ssl=True, use_starttls=True)
@@ -39,6 +51,7 @@ def test_from_settings_carries_every_field() -> None:
         mail_ssl=False,
         mail_starttls=True,
         mail_timeout=3.0,
+        mail_attachment_max_mb=25.0,
     )
 
     config = MailConfig.from_settings(settings)
@@ -52,6 +65,7 @@ def test_from_settings_carries_every_field() -> None:
         use_ssl=False,
         use_starttls=True,
         timeout=3.0,
+        attachment_max_mb=25.0,
         enabled=True,
     )
 

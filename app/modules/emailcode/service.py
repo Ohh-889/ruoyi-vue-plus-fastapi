@@ -13,7 +13,8 @@ import secrets
 from datetime import timedelta
 
 from app.infra.mail import Mailer
-from app.modules.emailcode.constants import CODE_LENGTH, MAIL_SUBJECT
+from app.modules.emailcode import mail
+from app.modules.emailcode.constants import CODE_LENGTH
 from app.modules.emailcode.exceptions import (
     EmailCodeExpired,
     EmailCodeMismatch,
@@ -51,19 +52,32 @@ class EmailCodeService:
 
         code = _new_code()
         await self._repository.save(email, code)
-        await self._mailer.send(to=[email], subject=MAIL_SUBJECT, text=_body(code, self._ttl))
+        await self._mailer.send(
+            to=[email],
+            subject=mail.SUBJECT,
+            text=mail.render_text(code, self._ttl),
+            html=mail.render_html(code, self._ttl),
+        )
 
     async def verify(self, email: str, submitted: str) -> None:
         """校验用户填的码，不通过就抛异常。
 
         返回 None 而不是 bool，避免调用方写出 if verify(...) 然后忘了 else。
+
+        **答错不作废**，用户可以接着重输同一个码。作废的话，手滑输错一个数字就得重新收一封
+        信，而重发还卡着冷却。挡暴力猜码的是外面那层 `LoginLockout`：它按"租户 + 邮箱"计数，
+        错几次就锁住，6 位码在这么少的机会里猜不中。
         """
-        code = await self._repository.take(email)
+        code = await self._repository.peek(email)
         if code is None:
             raise EmailCodeExpired(email)
-        # 答错时答案也已经被 take 取走，用户必须重新获取，否则可以一直试。
+
         if not secrets.compare_digest(code, submitted.strip()):
             raise EmailCodeMismatch(email)
+
+        # 答对了才作废。删不到说明并发的另一个请求已经用掉了它，这次不能也算数。
+        if not await self._repository.consume(email):
+            raise EmailCodeExpired(email)
 
 
 def _new_code() -> str:
@@ -73,10 +87,3 @@ def _new_code() -> str:
     全部凭据。
     """
     return f"{secrets.randbelow(10**CODE_LENGTH):0{CODE_LENGTH}d}"
-
-
-def _body(code: str, ttl: timedelta) -> str:
-    minutes = max(1, int(ttl.total_seconds() // 60))
-    return (
-        f"您本次的登录验证码是 {code}，{minutes} 分钟内有效。如果不是您本人操作，请忽略这封邮件。"
-    )

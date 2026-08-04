@@ -1,6 +1,7 @@
 import pytest
 
 from app.api.deps import get_mailer_dep
+from app.config import get_settings
 from app.infra.mail import MailConfig, Mailer, get_mailer, set_mailer
 
 from .conftest import RecordingTransport
@@ -18,8 +19,15 @@ def test_singleton_is_reused() -> None:
     assert get_mailer() is get_mailer()
 
 
-def test_singleton_reads_settings() -> None:
-    """默认配置里邮件是关的，构造它不该因为没配 SMTP 而失败。"""
+def test_singleton_builds_even_when_mail_is_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """默认部署不配 SMTP，构造单例不该因此失败。
+
+    配置在这里显式塞进去，不读本机 .env：开发机上把邮件配起来之后，直接断言 get_settings()
+    的结果会跟着环境变，这条用例就成了"谁配了邮箱谁的测试红"。
+    """
+    settings = get_settings().model_copy(update={"mail_enabled": False, "mail_host": ""})
+    monkeypatch.setattr("app.infra.mail.client.get_settings", lambda: settings)
+
     assert get_mailer()._config.enabled is False
 
 

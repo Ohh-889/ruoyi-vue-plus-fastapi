@@ -85,18 +85,32 @@ async def test_a_code_only_works_once(
         await service.verify(PHONE, code)
 
 
-async def test_a_wrong_answer_also_burns_the_code(
+async def test_a_wrong_answer_leaves_the_code_usable(
     service: SmsCodeService, transport: RecordingTransport
 ) -> None:
-    """答错也作废，否则可以拿着同一个码一直试。"""
+    """答错不作废：手滑输错一个数字不该让用户重新发一条短信，还得等满冷却才发得出去。
+
+    挡暴力猜码的是登录侧的 LoginLockout，不是这里。
+    """
     await service.send(PHONE)
     code = code_in(transport)
 
     with pytest.raises(SmsCodeMismatch):
         await service.verify(PHONE, "000000")
 
-    with pytest.raises(SmsCodeExpired):
-        await service.verify(PHONE, code)
+    await service.verify(PHONE, code)
+
+
+async def test_a_wrong_answer_does_not_cost_a_new_message(
+    service: SmsCodeService, transport: RecordingTransport
+) -> None:
+    """输错之后不必重发，所以短信条数不该跟着涨——这条盯的是那笔钱。"""
+    await service.send(PHONE)
+
+    with pytest.raises(SmsCodeMismatch):
+        await service.verify(PHONE, "000000")
+
+    assert len(transport.sent) == 1
 
 
 async def test_verifying_without_ever_sending_is_refused(service: SmsCodeService) -> None:

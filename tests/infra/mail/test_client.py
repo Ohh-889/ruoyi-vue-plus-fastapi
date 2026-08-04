@@ -1,4 +1,5 @@
 import logging
+from dataclasses import replace
 
 import pytest
 from aiosmtplib import (
@@ -95,6 +96,41 @@ async def test_attachments_reach_the_transport(
     )
 
     assert [p.get_filename() for p in transport.last_message.iter_attachments()] == ["报表.xlsx"]
+
+
+async def test_attachments_over_the_limit_never_reach_the_transport(
+    config: MailConfig, transport: RecordingTransport
+) -> None:
+    """超了当场拒：等服务商退信要先把整封信传上去，那时候带宽和等待都已经花掉了。"""
+    mailer = make_mailer(replace(config, attachment_max_mb=1), transport)
+
+    with pytest.raises(MailMessageError, match="超过上限"):
+        await send(mailer, attachments=[Attachment("大.bin", b"x" * (1024 * 1024 + 1))])
+
+    assert transport.sent == []
+
+
+async def test_the_limit_counts_every_attachment_together(
+    config: MailConfig, transport: RecordingTransport
+) -> None:
+    """按总大小算：一封信拆成两个刚好合规的附件，服务商那边照样是一封超大的信。"""
+    mailer = make_mailer(replace(config, attachment_max_mb=1), transport)
+    half = Attachment("半.bin", b"x" * (600 * 1024))
+
+    with pytest.raises(MailMessageError, match="超过上限"):
+        await send(mailer, attachments=[half, half])
+
+    assert transport.sent == []
+
+
+async def test_attachments_within_the_limit_still_go_out(
+    config: MailConfig, transport: RecordingTransport
+) -> None:
+    mailer = make_mailer(replace(config, attachment_max_mb=1), transport)
+
+    await send(mailer, attachments=[Attachment("小.bin", b"x" * 1024)])
+
+    assert len(transport.sent) == 1
 
 
 @pytest.mark.parametrize(

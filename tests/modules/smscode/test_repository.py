@@ -37,17 +37,33 @@ async def test_the_code_expires(repository: SmsCodeRepository, raw: FakeAsyncRed
     assert 0 < ttl <= TTL.total_seconds()
 
 
-async def test_taking_a_code_removes_it(repository: SmsCodeRepository) -> None:
+async def test_peeking_leaves_the_code_in_place(repository: SmsCodeRepository) -> None:
+    """读不作废，答错的人才能接着重输同一个码。"""
     await repository.save(PHONE, "123456")
 
-    assert await repository.take(PHONE) == "123456"
-    assert await repository.take(PHONE) is None
+    assert await repository.peek(PHONE) == "123456"
+    assert await repository.peek(PHONE) == "123456"
 
 
-async def test_taking_a_code_that_was_never_saved_gives_none(
+async def test_peeking_a_code_that_was_never_saved_gives_none(
     repository: SmsCodeRepository,
 ) -> None:
-    assert await repository.take(PHONE) is None
+    assert await repository.peek(PHONE) is None
+
+
+async def test_consuming_removes_the_code(repository: SmsCodeRepository) -> None:
+    await repository.save(PHONE, "123456")
+
+    assert await repository.consume(PHONE) is True
+    assert await repository.peek(PHONE) is None
+
+
+async def test_only_the_first_consumer_gets_it(repository: SmsCodeRepository) -> None:
+    """一次性就靠这个返回值：两个并发请求会双双 peek 到同一个答案，谁删到谁才算数。"""
+    await repository.save(PHONE, "123456")
+
+    assert await repository.consume(PHONE) is True
+    assert await repository.consume(PHONE) is False
 
 
 async def test_the_cooldown_is_taken_once(repository: SmsCodeRepository) -> None:
@@ -66,11 +82,11 @@ async def test_the_cooldown_expires(repository: SmsCodeRepository, raw: FakeAsyn
 async def test_the_cooldown_key_is_not_the_code_key(
     repository: SmsCodeRepository, raw: FakeAsyncRedis
 ) -> None:
-    """两个分开存：码被 take 走之后冷却还要继续拦重发，共用一个 key 就拦不住了。"""
+    """两个分开存：码被用掉之后冷却还要继续拦重发，共用一个 key 就拦不住了。"""
     await repository.start_cooldown(PHONE)
     await repository.save(PHONE, "123456")
 
-    await repository.take(PHONE)
+    await repository.consume(PHONE)
 
     assert await repository.start_cooldown(PHONE) is False
 

@@ -32,13 +32,22 @@ class SmsCodeRepository:
     async def save(self, phone: str, code: str) -> None:
         await self._redis.set(self._key(phone), code, ex=self._ttl)
 
-    async def take(self, phone: str) -> str | None:
-        """取出答案并同时作废，不存在或已过期返回 None。
+    async def peek(self, phone: str) -> str | None:
+        """读出答案但不作废，不存在或已过期返回 None。
 
-        用 GETDEL 一条命令做：写成 GET + DEL 时，两个并发请求会在对方 DEL 之前双双读到
-        答案，一个码被用两次。
+        不在这里删是为了让答错的人能接着重输：删掉的话，手滑输错一个数字就得重新发一条
+        短信，而重发还卡着冷却。防暴力猜码交给 `LoginLockout`（错几次锁多久是它的事）。
         """
-        return await self._redis.getdel(self._key(phone))
+        return await self._redis.get(self._key(phone))
+
+    async def consume(self, phone: str) -> bool:
+        """作废这个码，删到了返回 True。
+
+        答对之后才调，返回值就是"这次是不是我第一个用掉它的"：两个并发请求会双双 peek
+        到同一个答案，谁的 DEL 删到那个 key 谁才算数，另一个拿到 False 当失效处理。
+        一次性因此不靠 GETDEL 也成立。
+        """
+        return bool(await self._redis.delete(self._key(phone)))
 
     def _key(self, phone: str) -> str:
         return f"{KEY_NAMESPACE}:{phone}"

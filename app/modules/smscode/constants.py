@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 # 验证码和重发冷却在 redis 里的命名空间，真实 key 还会带上客户端的全局前缀。
-# 两个分开是因为冷却要在答案被 GETDEL 取走之后继续拦重发。
+# 两个分开是因为冷却要在答案被用掉之后继续拦重发。
 KEY_NAMESPACE = "sms:code"
 COOLDOWN_NAMESPACE = "sms:cooldown"
 

@@ -1,0 +1,41 @@
+<!-- 登录验证码。变量：code / expire_minutes
+
+     邮件客户端会剥掉 <style> 标签、也不认 flex 和 grid，所以布局用 table、样式一律内联。
+     宽度写死 440px 而不是百分比：Outlook 桌面版不支持 max-width，百分比在宽屏上会把这张卡
+     拉成一条横幅。 -->
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0"
+       style="background:#f4f5f7;padding:32px 0;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+  <tr>
+    <td align="center">
+      <table role="presentation" width="440" cellpadding="0" cellspacing="0"
+             style="background:#ffffff;border-radius:12px;overflow:hidden;">
+        <tr>
+          <td style="padding:36px 40px 28px;">
+            <p style="margin:0 0 20px;font-size:18px;font-weight:600;color:#1f2329;">
+              登录验证码
+            </p>
+            <p style="margin:0 0 24px;font-size:14px;line-height:22px;color:#646a73;">
+              你正在登录，请在页面中输入下方验证码：
+            </p>
+            <div style="text-align:center;margin:0 0 24px;">
+              <span style="display:inline-block;font-size:32px;font-weight:700;
+                           letter-spacing:8px;color:#1f2329;background:#f4f5f7;
+                           border-radius:8px;padding:14px 24px;">{{ code }}</span>
+            </div>
+            <p style="margin:0;font-size:13px;line-height:20px;color:#8f959e;">
+              验证码 {{ expire_minutes }} 分钟内有效，请勿泄露给他人。<br>
+              如非本人操作，请忽略本邮件。
+            </p>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:16px 40px 28px;border-top:1px solid #eef0f2;">
+            <p style="margin:0;font-size:12px;color:#bbbfc4;">
+              此邮件由系统自动发送，请勿直接回复。
+            </p>
+          </td>
+        </tr>
+      </table>
+    </td>
+  </tr>
+</table>

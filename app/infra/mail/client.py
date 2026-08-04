@@ -98,6 +98,8 @@ class Mailer:
         if not self._config.enabled:
             raise MailConfigError("邮件服务未启用，请打开 MAIL_ENABLED 并配好 SMTP")
 
+        _check_attachment_size(attachments, self._config.attachment_max_bytes)
+
         sender = resolve_sender(self._config, account)
         message = build_message(
             sender=sender.from_addr,
@@ -137,6 +139,25 @@ class Mailer:
             _elapsed_ms(started),
         )
         return message_id
+
+
+def _check_attachment_size(attachments: Sequence[Attachment], limit_bytes: int) -> None:
+    """附件总大小超了就当场拒，不进拼信。
+
+    拦在拼信之前有两个原因：附件在信里是 base64，编完比原始字节大三分之一，拼出来的那份
+    副本和原始字节会同时占着内存；而服务商的大小限制要等整封信传上去才会以退信告知，
+    那时候带宽和等待时间都已经花掉了。
+    """
+    total = sum(len(attachment.content) for attachment in attachments)
+    if total > limit_bytes:
+        raise MailMessageError(
+            f"附件总大小 {_mb(total)}MB 超过上限 {_mb(limit_bytes)}MB，"
+            "请改用文件链接，或调大 MAIL_ATTACHMENT_MAX_MB"
+        )
+
+
+def _mb(size_bytes: int) -> float:
+    return round(size_bytes / 1024 / 1024, 2)
 
 
 def _elapsed_ms(started: float) -> int:

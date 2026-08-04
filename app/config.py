@@ -172,6 +172,10 @@ class Settings(BaseSettings):
     mail_starttls: bool = False
     # 单次发信的整体超时（秒）。发信在请求线程里同步等待，超时过长会把连接池占死。
     mail_timeout: float = 10.0
+    # 一封信里所有附件加起来的上限（MB），按原始字节算。默认 10 是对着服务商 25MB 上限
+    # 留的余量：附件在信里是 base64，编完要涨三分之一。超了当场拒，不等服务器退信 ——
+    # 那要先把整封信传上去才知道，而这期间附件的两份副本都在内存里。
+    mail_attachment_max_mb: float = 10.0
 
     # 短信发送。默认开着，因为默认通道不需要任何服务商账号。
     sms_enabled: bool = True

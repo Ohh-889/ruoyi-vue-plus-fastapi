@@ -57,13 +57,22 @@ class SmsCodeService:
         """校验用户填的码，不通过就抛异常。
 
         返回 None 而不是 bool，避免调用方写出 if verify(...) 然后忘了 else。
+
+        **答错不作废**，用户可以接着重输同一个码。作废的话，手滑输错一个数字就得重新发一条
+        短信，而重发还卡着 60 秒冷却——两条规则单独看都对，合起来就是每次手滑罚站一分钟
+        外加一条短信的钱。挡暴力猜码的是外面那层 `LoginLockout`：它按"租户 + 手机号"计数，
+        错几次就锁住，6 位码在这么少的机会里猜不中。
         """
-        code = await self._repository.take(phone)
+        code = await self._repository.peek(phone)
         if code is None:
             raise SmsCodeExpired(phone)
-        # 答错时答案也已经被 take 取走，用户必须重新获取，否则可以一直试。
+
         if not secrets.compare_digest(code, submitted.strip()):
             raise SmsCodeMismatch(phone)
+
+        # 答对了才作废。删不到说明并发的另一个请求已经用掉了它，这次不能也算数。
+        if not await self._repository.consume(phone):
+            raise SmsCodeExpired(phone)
 
 
 def _new_code() -> str:

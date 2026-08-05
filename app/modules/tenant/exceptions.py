@@ -22,6 +22,14 @@ class TenantNotFound(TenantError):
         self.tenant_id = tenant_id
 
 
+class TenantPackageNotFound(TenantError):
+    """套餐 id 在库里没有对应的行，或者那一行已经被软删除。"""
+
+    def __init__(self, package_id: int) -> None:
+        super().__init__(f"租户套餐不存在：{package_id}")
+        self.package_id = package_id
+
+
 class TenantDisabled(TenantError):
     """租户被停用，整个租户的人都不能登录。"""
 
@@ -54,6 +62,8 @@ class TenantAccountLimitReached(TenantError):
 TENANT_ERROR_MAPPINGS: dict[type[Exception], ErrorMapping] = {
     # 400 而不是 404：路径上没有这个租户，是请求里带的编号不对。404 会让前端以为接口不存在。
     TenantNotFound: ErrorMapping(HTTPStatus.BAD_REQUEST, "租户不存在"),
+    # 404：套餐 id 在路径上，指向的东西不存在。
+    TenantPackageNotFound: ErrorMapping(HTTPStatus.NOT_FOUND, "租户套餐不存在"),
     TenantDisabled: ErrorMapping(HTTPStatus.FORBIDDEN, "租户已停用，请联系管理员"),
     TenantExpired: ErrorMapping(HTTPStatus.FORBIDDEN, "租户已过期，请联系管理员续期"),
     # 409：请求本身没毛病，是和当前租户已有的用户数冲突。

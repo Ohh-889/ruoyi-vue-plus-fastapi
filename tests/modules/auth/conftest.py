@@ -37,6 +37,7 @@ from app.modules.auth.service import AuthService
 from app.modules.auth.strategies import EmailLogin, LoginStrategy, PasswordLogin, SmsLogin
 from app.modules.client.service import AuthorizedClient
 from app.modules.logininfor.service import LoginAttempt
+from app.modules.tenant.service import TenantChoices
 from app.modules.user.service import AuthenticatedUser
 from tests.infra.redis.conftest import PREFIX, FakePrefixedRedis
 
@@ -74,6 +75,7 @@ class FakeUserService:
         by_phone_error: Exception | None = None,
         has_phone: bool = True,
         super_admin_error: Exception | None = None,
+        super_admin: bool = False,
     ) -> None:
         self.user_count = user_count
         self.new_user_id = new_user_id
@@ -86,6 +88,7 @@ class FakeUserService:
         self.by_phone_error = by_phone_error
         self.has_phone = has_phone
         self.super_admin_error = super_admin_error
+        self.super_admin = super_admin
         self.admin_checks: list[int] = []
         self.counted: list[str] = []
         self.created: list[dict[str, str]] = []
@@ -145,12 +148,20 @@ class FakeUserService:
         if self.super_admin_error is not None:
             raise self.super_admin_error
 
+    async def is_super_admin(self, user_id: int) -> bool:
+        self.admin_checks.append(user_id)
+        return self.super_admin
+
 
 class FakeTenantService:
-    def __init__(self, error: Exception | None = None) -> None:
+    def __init__(
+        self, error: Exception | None = None, *, choices: TenantChoices | None = None
+    ) -> None:
         self.error = error
+        self.choices = choices if choices is not None else TenantChoices(enabled=False, options=[])
         self.calls: list[tuple[str, int]] = []
         self.checked: list[str] = []
+        self.listed: list[tuple[str | None, bool]] = []
 
     async def ensure_can_accept_new_user(self, tenant_id: str, current_user_count: int) -> None:
         self.calls.append((tenant_id, current_user_count))
@@ -161,6 +172,10 @@ class FakeTenantService:
         self.checked.append(tenant_id)
         if self.error is not None:
             raise self.error
+
+    async def list_choices(self, *, host: str | None, unrestricted: bool) -> TenantChoices:
+        self.listed.append((host, unrestricted))
+        return self.choices
 
 
 class FakeCaptchaService:

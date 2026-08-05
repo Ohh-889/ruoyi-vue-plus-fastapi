@@ -14,8 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.pool import StaticPool
 
 from app.core.operlog import BusinessType, OperatorType, OperLogEvent, OperStatus
+from app.core.tenant import DEFAULT_TENANT_ID
 from app.infra.db import Base
-from app.infra.db.tenant import DEFAULT_TENANT_ID
 from app.modules.operlog.constants import (
     BUSINESS_TYPE_CODES,
     OPERATOR_TYPE_CODES,

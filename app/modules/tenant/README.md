@@ -2,7 +2,8 @@
 
 租户上下文。对应 RuoYi 的 `sys_tenant` 和 `sys_tenant_package`。
 
-当前有表结构和用例两层，还没有自己的 HTTP 接口。
+当前有表结构和用例两层，还没有自己的 HTTP 接口。登录页那个租户下拉框
+（`GET /auth/tenant/list`）的路由在 auth 模块，挑哪几家的规则在这里。
 
 ## 对外入口
 
@@ -13,8 +14,33 @@
   账号地试出密码是对的、但进不去。
 - `ensure_can_accept_new_user(tenant_id, current_user_count)` —— 在上面那三条之外再判人数
   上限。人数由调用方数好传进来，用户表属于 user 上下文，这一层不查它。
+- `package_menu_selection(package_id)` —— 租户套餐里配了哪些菜单，外加 `menu_check_strictly`。
+  菜单模块拿它回显套餐的菜单树。套餐不存在时抛 `TenantPackageNotFound`。
+- `list_choices(host=, unrestricted=)` —— 登录页的租户下拉框，返回 `TenantChoices`。
+  `host` 是请求打在哪个域名上，由调用方从请求里取好传进来；`unrestricted=True` 时不按域名筛。
+  规则见下一节。
 
-现在的调用方是 `app/modules/auth/`（注册和登录）。租户管理的增删改查随后台管理一起做。
+现在的调用方是 `app/modules/auth/`（注册、登录，以及 `GET /auth/tenant/list`）和
+`app/modules/menu/`（套餐的菜单树）。租户管理的增删改查随后台管理一起做。
+
+## 下拉框挑哪几家
+
+`TENANT_ENABLED=false`（默认）时一次库都不查，只回 `enabled=False`，前端不显示下拉框。
+这个开关同时控制数据隔离：开着时 `app/infra/db/scoping.py` 才会给查询自动补 `tenant_id`
+条件，redis key 才带租户段。单租户部署里所有数据都在默认租户下，补了也是恒真。
+
+开着时按这个顺序：
+
+1. 超管（`unrestricted=True`）看到全部。他要在别家的域名下也进得去，否则管不了那家租户。
+2. 否则按域名筛，`sys_tenant.domain` 和请求域名不区分大小写地比。
+3. 一条都匹配不上时回全量。多数部署根本不给租户配域名，按空列表返回的话下拉框是空的，
+   谁都登不进去。
+
+停用和过期的租户也在列表里。选中它们的人会在登录时拿到"租户已停用/已过期"，比下拉框里凭空
+少一家、让人以为是自己记错了公司名要好排查。
+
+给出去的只有 `tenant_id` / `company_name` / `domain` 三个字段：这个接口不要凭据，多一个字段
+就是多一条能被匿名抓走的企业信息。
 
 ## 这两张表不带 tenant_id 隔离
 
@@ -53,7 +79,9 @@ UniqueConstraint("tenant_id", name="uq_sys_tenant_tenant_id")
 
 ## 已知缺口
 
-- **没有接口层。** 租户管理的增删改查、`/auth/tenant/list` 那个登录页下拉框都还没做。
+- **没有接口层。** 租户管理的增删改查还没做。
+- **下拉框不分页也不缓存**，每次都全表扫一遍 `sys_tenant`。行数是"这个部署有几家企业"，
+  真到了要分页的量级，前端的下拉框本身也得先换成搜索框。
 - **人数上限在并发下会超一两个**：两个请求拿到同一个当前人数一起通过。要严格卡住得锁租户行，
   代价是每次建用户都串行化。
 - **`expire_time` 是不带时区的 `DATETIME`**，和审计字段一样取数据库服务端时区。`is_expired()`

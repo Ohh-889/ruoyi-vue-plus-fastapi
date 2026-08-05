@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.infra.db.tenant import DEFAULT_TENANT_ID
+from app.core.tenant import DEFAULT_TENANT_ID
 from app.modules.auth.exceptions import RegistrationDisabled
 from app.modules.auth.registration import Registration, RegistrationService
 from app.modules.captcha.exceptions import CaptchaMismatch

@@ -26,17 +26,21 @@ from app.core.pagination import Page
 from app.core.response import R
 from app.modules.auth.api.deps import (
     AuthServiceDep,
-    BearerTokenDep,
     CallerDep,
     CurrentUserDep,
     EmailLoginDep,
+    OptionalBearerTokenDep,
     RegistrationServiceDep,
+    RequestHostDep,
     SmsLoginDep,
     SuperAdminDep,
+    SuperAdminFlagDep,
+    TenantServiceDep,
 )
 from app.modules.auth.api.v1.schemas import (
     EmailCodeRequest,
     LoginRequest,
+    LoginTenantResponse,
     LoginTokenResponse,
     OnlineQuery,
     RefreshTokenRequest,
@@ -62,6 +66,20 @@ class SecureRoute(CryptoRoute, OperLogRoute):
 
 # route_class 不从父路由继承，每个 router 都要自己声明
 router = APIRouter(prefix="/auth", tags=["auth"], route_class=SecureRoute)
+
+
+# 查询接口不标 @oper_log
+@router.get("/tenant/list", response_model=R[LoginTenantResponse], summary="登录页的租户下拉框")
+async def list_login_tenants(
+    host: RequestHostDep, super_admin: SuperAdminFlagDep, tenants: TenantServiceDep
+) -> R[LoginTenantResponse]:
+    """能选哪几家租户登录。不需要令牌，带了令牌且是超管的话看到的是全部租户。
+
+    挑哪几家的规则在 tenant 模块，这里只把请求里的两个事实（打在哪个域名上、调用方是不是
+    超管）取好传过去。
+    """
+    choices = await tenants.list_choices(host=host, unrestricted=super_admin)
+    return R.ok(LoginTenantResponse.from_choices(choices))
 
 
 @router.post("/login", response_model=R[LoginTokenResponse], summary="登录")
@@ -96,7 +114,10 @@ async def send_sms_code(body: SmsCodeRequest, sms_login: SmsLoginDep) -> R[None]
 
 
 @router.post("/logout", response_model=R[None], summary="退出登录")
-async def logout(token: BearerTokenDep, caller: CallerDep, service: AuthServiceDep) -> R[None]:
+# 令牌可选：过期或没带都照样回成功，判断在 service 里
+async def logout(
+    token: OptionalBearerTokenDep, caller: CallerDep, service: AuthServiceDep
+) -> R[None]:
     await service.logout(token, caller=caller)
     return R.ok(msg="退出成功")
 

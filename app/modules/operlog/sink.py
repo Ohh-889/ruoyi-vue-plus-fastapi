@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.operlog import OperLogEvent
-from app.infra.db.tenant import DEFAULT_TENANT_ID
+from app.core.tenant import DEFAULT_TENANT_ID
 from app.infra.ipregion import get_ip_region
 from app.modules.operlog.constants import (
     BUSINESS_TYPE_CODES,

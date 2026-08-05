@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.infra.db.tenant import DEFAULT_TENANT_ID
+from app.core.tenant import DEFAULT_TENANT_ID
 from app.modules.auth.constants import PHONE_LENGTH, PHONE_PATTERN
 
 

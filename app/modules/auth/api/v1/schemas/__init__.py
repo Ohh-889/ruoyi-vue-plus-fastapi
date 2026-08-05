@@ -22,6 +22,10 @@ from app.modules.auth.api.v1.schemas.email_code_request import EmailCodeRequest
 from app.modules.auth.api.v1.schemas.email_login_request import EmailLoginRequest
 from app.modules.auth.api.v1.schemas.login_request import LoginRequest
 from app.modules.auth.api.v1.schemas.login_request_base import LoginRequestBase
+from app.modules.auth.api.v1.schemas.login_tenant_response import (
+    LoginTenantOption,
+    LoginTenantResponse,
+)
 from app.modules.auth.api.v1.schemas.login_token_response import LoginTokenResponse
 from app.modules.auth.api.v1.schemas.online_query import OnlineQuery
 from app.modules.auth.api.v1.schemas.password_login_request import PasswordLoginRequest
@@ -38,6 +42,8 @@ __all__ = [
     "EmailLoginRequest",
     "LoginRequest",
     "LoginRequestBase",
+    "LoginTenantOption",
+    "LoginTenantResponse",
     "LoginTokenResponse",
     "OnlineQuery",
     "PasswordLoginRequest",

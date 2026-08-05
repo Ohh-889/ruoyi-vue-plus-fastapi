@@ -10,7 +10,7 @@ from typing import Annotated
 
 from fastapi import Body
 
-from app.infra.db.tenant import DEFAULT_TENANT_ID
+from app.core.tenant import DEFAULT_TENANT_ID
 from app.modules.auth.api.v1.schemas.email_login_request import EmailLoginRequest
 from app.modules.auth.api.v1.schemas.password_login_request import PasswordLoginRequest
 from app.modules.auth.api.v1.schemas.sms_login_request import SmsLoginRequest

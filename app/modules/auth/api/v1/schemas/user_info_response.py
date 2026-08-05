@@ -18,10 +18,10 @@ class UserInfoResponse(BaseModel):
     username: str = Field(alias="userName", description="账号")
     nickname: str = Field(description="昵称，给界面显示用")
     roles: list[str] = Field(
-        default_factory=list, description="角色标识列表。角色模块还没做，目前恒为空"
+        default_factory=list, description="角色标识列表。授权还没接进这个接口，目前恒为空"
     )
     buttons: list[str] = Field(
-        default_factory=list, description="按钮权限标识列表。菜单模块还没做，目前恒为空"
+        default_factory=list, description="按钮权限标识列表。同上，目前恒为空"
     )
 
     @classmethod

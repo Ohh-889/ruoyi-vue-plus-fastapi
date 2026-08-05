@@ -3,16 +3,17 @@
 认证上下文。对应 RuoYi 的 `AuthController` + `SysLoginService` + `SysRegisterService`。
 
 已经做完：账号密码登录、邮箱验证码登录、手机验证码登录、登出、令牌续签、当前用户、注册、
-多端登录和在线设备管理。第三方登录、租户下拉框还没有。
+多端登录和在线设备管理、登录页的租户下拉框。第三方登录还没有。
 
 ## 对外入口
 
 | 接口 | 说明 |
 | --- | --- |
+| `GET /auth/tenant/list` | 登录页的租户下拉框，不用带令牌。带了令牌且是超管则不按域名筛 |
 | `POST /auth/login` | 登录，按 `grantType` 分派，返回 `token` + `refreshToken` |
 | `POST /auth/email/code` | 给邮箱发登录验证码 |
 | `POST /auth/sms/code` | 给手机号发登录验证码 |
-| `POST /auth/logout` | 退出登录，两张令牌一起作废 |
+| `POST /auth/logout` | 退出登录，两张令牌一起作废。令牌过期或没带也回成功 |
 | `POST /auth/refreshToken` | 拿刷新令牌换一对新的 |
 | `GET /auth/getUserInfo` | 当前登录用户，需要带令牌 |
 | `GET /auth/online` | 我的在线设备，最近登录的在前，`isCurrent` 标出本机 |
@@ -46,6 +47,19 @@ from app.modules.auth.api.deps import CurrentUserDep
 @router.post("/orders")
 async def create_order(body: CreateOrderRequest, me: CurrentUserDep) -> R[OrderResponse]: ...
 ```
+
+匿名也能调、但登录之后多给一点内容的接口用 `OptionalUserDep`（匿名和令牌不认都给 `None`）
+和 `SuperAdminFlagDep`（是不是超管，只回真假，不挡人）。租户下拉框是目前唯一的用例。
+需要身份的接口不要用它们，那会把"令牌过期"悄悄变成"当匿名处理"。
+
+## 租户下拉框为什么在这里
+
+`GET /auth/tenant/list` 的路由在 auth，**挑哪几家的规则在 tenant 模块**
+（`TenantService.list_choices`）。这里只从请求里取两个事实传过去：打在哪个域名上
+（`get_request_host`，先看 Referer 再退回 Host，理由见那个函数），调用方是不是超管。
+
+规则拆在三个模块里："能选哪几家"归 tenant，"这次请求是谁"归 auth，"他是不是超管"归 user。
+接口层一个业务 `if` 都没有。
 
 ## 目录：哪些文件会因为发 v2 而多出一份
 
@@ -535,8 +549,8 @@ return await self._users.get_active(user_id)
 - **全站在线列表是租户内的，不跨租户。** 租户取调用者自己会话上的那个，平台级的"看所有租户"
   没做——那要先有平台管理员这个概念。
 - **强退的权限判定只认超管 id。** 见上面"管理端强退"，角色模块落地后换掉那一个依赖。
-- **不设当前租户上下文。** `infra/db/tenant.py` 的 ContextVar 没有在请求里设过，要按租户
-  过滤的查询自己从 `CurrentUserDep` 拿 `tenant_id` 传进去。
+- **登录路径上没有租户上下文。** 上下文由 `_enter_data_scope()` 在解析令牌那一步设，登录、
+  注册、发码都发生在这之前，它们的查询一个租户条件都不会被自动补，租户要自己当参数传。
 - **锁账号只按身份计数，不按 IP。** 换 IP 太容易，按 IP 数等于没数；代价是知道别人账号名
   的人可以把它锁掉（`AUTH_MAX_RETRY_COUNT` 别配太小）。要两者都防得上限流设施。
 - **没有限流，也不锁账号。** 登录接口目前只有验证码挡着，密码可以无限试。接了限流设施要

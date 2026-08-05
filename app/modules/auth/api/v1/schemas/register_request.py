@@ -9,7 +9,7 @@ from __future__ import annotations
 from pydantic import BaseModel, Field, field_validator
 
 from app.core.security import MAX_PASSWORD_BYTES
-from app.infra.db.tenant import DEFAULT_TENANT_ID
+from app.core.tenant import DEFAULT_TENANT_ID
 from app.modules.auth.constants import (
     PASSWORD_MAX_LENGTH,
     PASSWORD_MIN_LENGTH,

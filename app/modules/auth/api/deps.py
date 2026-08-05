@@ -11,18 +11,22 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from datetime import timedelta
 from typing import Annotated, Any
+from urllib.parse import urlsplit
 
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.api.deps import RedisDep
 from app.config import get_settings
-from app.core.operlog.route import client_ip
+from app.core.clientip import client_ip
+from app.core.tenant import set_current_tenant_id
+from app.infra.db.identity import Operator, set_current_operator
 from app.modules.auth.constants import GrantType
-from app.modules.auth.exceptions import NotAuthenticated
+from app.modules.auth.exceptions import AuthError, NotAuthenticated
 from app.modules.auth.journal import Caller, LoginJournal
 from app.modules.auth.lockout import LoginLockout
 from app.modules.auth.registration import RegistrationService
@@ -42,17 +46,38 @@ from app.modules.user.dependencies import UserServiceDep
 # 处理器，业务码是 "401"，而前端要看到 8888 才会跳登录页。
 _bearer = HTTPBearer(auto_error=False, description="登录接口返回的 token")
 
+logger = logging.getLogger(__name__)
+
 
 def get_caller(request: Request) -> Caller:
     """这次请求是从哪儿来的，给登录日志用。
 
-    IP 走 operlog 那个取法，X-Forwarded-For 只有开了 OPER_LOG_TRUST_PROXY 才认：一个能被
-    伪造的 IP 比没有 IP 更糟。
+    IP 走 core 那个取法，X-Forwarded-For 只有开了 TRUST_PROXY 才认：一个能被伪造的 IP
+    比没有 IP 更糟。
     """
     return Caller(ip=client_ip(request), user_agent=request.headers.get("user-agent"))
 
 
 CallerDep = Annotated[Caller, Depends(get_caller)]
+
+
+def get_request_host(request: Request) -> str | None:
+    """这次请求打在哪个域名上。登录页据此挑出该显示哪几家租户。
+
+    先看 Referer 再退回请求自己的 Host：本地开发时前端跑在 dev server 上，请求转发过来的
+    Host 是 localhost，只有 Referer 里留着 hosts 文件配的那个虚拟域名。
+
+    端口一律去掉。`sys_tenant.domain` 存的是域名，Referer 里带着 `:5173` 的话一家都匹配不上。
+    """
+    referer = request.headers.get("referer")
+    if referer:
+        host = urlsplit(referer).hostname
+        if host:
+            return host
+    return request.url.hostname
+
+
+RequestHostDep = Annotated[str | None, Depends(get_request_host)]
 
 
 def get_token_repository(redis: RedisDep) -> TokenRepository:
@@ -182,6 +207,32 @@ def get_bearer_token(
 BearerTokenDep = Annotated[str, Depends(get_bearer_token)]
 
 
+def get_optional_bearer_token(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
+) -> str | None:
+    """同上，但没带头时给 None 而不是抛错。
+
+    用它的是登出（理由见 `AuthService.logout`）和下面那个"登没登录都能调、登了多给一点"
+    的可选会话。
+    """
+    return credentials.credentials if credentials is not None else None
+
+
+OptionalBearerTokenDep = Annotated[str | None, Depends(get_optional_bearer_token)]
+
+
+def _enter_data_scope(session: AuthSession) -> None:
+    """把身份放进数据层的上下文：查询自动补租户条件，写入自动填审计列。
+
+    设在解析令牌这一步，因为这里是唯一确定"这次请求是谁"的地方。匿名接口不会走到这里，
+    它们的查询一个租户条件都不带，得自己把租户当参数传（见 `infra/db/scoping.py`）。
+
+    不用复位：每个请求跑在自己的 task 上，上下文跟着 task 一起销毁。
+    """
+    set_current_tenant_id(session.tenant_id)
+    set_current_operator(Operator(user_id=session.user_id, dept_id=session.dept_id))
+
+
 async def get_current_session(
     request: Request, token: BearerTokenDep, service: AuthServiceDep
 ) -> AuthSession:
@@ -193,10 +244,49 @@ async def get_current_session(
     """
     session = await service.resolve(token)
     request.state.user = session
+    _enter_data_scope(session)
     return session
 
 
 CurrentUserDep = Annotated[AuthSession, Depends(get_current_session)]
+
+
+async def get_optional_session(
+    token: OptionalBearerTokenDep, service: AuthServiceDep
+) -> AuthSession | None:
+    """当前请求是谁，匿名就给 None。只有对外开放、但登录后能多看到一点内容的接口用它。
+
+    令牌过期、被顶下线、伪造的，一律当成没登录：这类接口本来就不要凭据，为一张过期令牌回
+    401 会让人在登录页上先被弹去登录页。真正需要身份的接口用 `CurrentUserDep`，那边照常抛。
+    """
+    if token is None:
+        return None
+    try:
+        session = await service.resolve(token)
+    except AuthError as exc:
+        # 只在这里留一行：查"为什么这个人看到的是匿名视图"时要有据可依，而它不是故障。
+        logger.debug("匿名视图：令牌未通过校验 %s", exc)
+        return None
+
+    _enter_data_scope(session)
+    return session
+
+
+OptionalUserDep = Annotated[AuthSession | None, Depends(get_optional_session)]
+
+
+async def caller_is_super_admin(session: OptionalUserDep, users: UserServiceDep) -> bool:
+    """这次请求是不是超管发出的。匿名、令牌不认、普通账号都是 False。
+
+    和 `SuperAdminDep` 的区别是它不挡人：用在"超管能多看到一些"的接口上，那里没有"进不去"
+    这个结果。判定同样在 user 模块，同样是角色模块落地前的过渡。
+    """
+    if session is None:
+        return False
+    return await users.is_super_admin(session.user_id)
+
+
+SuperAdminFlagDep = Annotated[bool, Depends(caller_is_super_admin)]
 
 
 async def get_super_admin(session: CurrentUserDep, users: UserServiceDep) -> AuthSession:

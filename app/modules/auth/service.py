@@ -203,12 +203,19 @@ class AuthService:
                 await self._tokens.revoke(record.tenant_id, record.user_id, record.sid)
             raise
 
-    async def logout(self, token: str, *, caller: Caller = UNKNOWN_CALLER) -> None:
+    async def logout(self, token: str | None, *, caller: Caller = UNKNOWN_CALLER) -> None:
         """登出，把这次登录的两张令牌一起删掉。
 
         令牌已经失效时不报错。报错的话，"点登出 → 网络超时 → 再点一次"会弹一个红框，
         而这次登出其实是成功的。同理，那种情况下也不记日志：会话都查不到了，记不出是谁。
+
+        没带令牌（None）同样当成功：登出要的结果就是这张令牌不能再用，而没带的时候这个
+        结果本来就成立。回 401 的话，令牌过期后点退出会拿到一个 8888，前端接着又跳一次
+        登出流程。
         """
+        if token is None:
+            return
+
         session = await self._tokens.take(digest(token))
         if session is None:
             return
@@ -386,6 +393,7 @@ class AuthService:
             nickname=user.nickname,
             sid=sid,
             dept_name=user.dept_name,
+            dept_id=user.dept_id,
             client_id=client.client_id if client else None,
             client_key=client.client_key if client else None,
             device_type=client.device_type if client else None,

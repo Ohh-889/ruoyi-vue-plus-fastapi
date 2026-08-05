@@ -1,6 +1,6 @@
-"""租户表的持久化。
+"""租户表和租户套餐表的持久化。
 
-`sys_tenant` 自己不带隔离列，查询条件只有软删除那一条。
+`sys_tenant` / `sys_tenant_package` 自己不带隔离列，查询条件只有软删除那一条。
 """
 
 from __future__ import annotations
@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.infra.db.mixins import DelFlag
-from app.modules.tenant.models import Tenant
+from app.modules.tenant.models import Tenant, TenantPackage
 
 
 class TenantRepository:
@@ -26,3 +26,20 @@ class TenantRepository:
             Tenant.del_flag == DelFlag.EXISTS,
         )
         return await self._session.scalar(stmt)
+
+    async def find_package_by_id(self, package_id: int) -> TenantPackage | None:
+        """按主键取租户套餐，找不到或已软删除返回 None。"""
+        stmt = select(TenantPackage).where(
+            TenantPackage.id == package_id,
+            TenantPackage.del_flag == DelFlag.EXISTS,
+        )
+        return await self._session.scalar(stmt)
+
+    async def list_all(self) -> list[Tenant]:
+        """所有没被删掉的租户，按主键排。
+
+        不分页：这张表的行数是"这个部署有几家企业"，量级和菜单表一样，登录页要的就是全量。
+        按主键排是为了每次调用的顺序一致，否则下拉框的排列会随执行计划变。
+        """
+        stmt = select(Tenant).where(Tenant.del_flag == DelFlag.EXISTS).order_by(Tenant.id)
+        return list(await self._session.scalars(stmt))

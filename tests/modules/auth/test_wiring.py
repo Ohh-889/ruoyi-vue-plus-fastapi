@@ -22,8 +22,8 @@ from sqlalchemy.pool import NullPool
 from app.api.deps import get_mailer_dep, get_redis
 from app.config import get_settings
 from app.core.security import hash_password, verify_password
+from app.core.tenant import DEFAULT_TENANT_ID
 from app.infra.db import Base, session_scope
-from app.infra.db.tenant import DEFAULT_TENANT_ID
 from app.infra.mail import MailConfig, Mailer
 from app.main import app
 from app.modules.client.models import Client
@@ -72,6 +72,8 @@ def wired_client(
     monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[TestClient]:
     monkeypatch.setenv("REGISTER_ENABLED", "true")
+    # 开着才验得到租户下拉框那条链路，关掉时用例根本不查库
+    monkeypatch.setenv("TENANT_ENABLED", "true")
     get_settings.cache_clear()
 
     # 邮件走真正的 Mailer（拼信、异常翻译都在里面），只把 SMTP 那一段换掉
@@ -110,10 +112,10 @@ async def solved_captcha(client: TestClient, v1_prefix: str, server: FakeServer)
     uuid = client.get(f"{v1_prefix}/auth/code").json()["data"]["uuid"]
 
     raw = FakeAsyncRedis(server=server, decode_responses=True)
-    answer = await raw.get(f"{PREFIX}:captcha:{uuid}")
+    answer = await raw.get(f"{PREFIX}:global:captcha:{uuid}")
     await raw.aclose()
 
-    assert answer is not None, f"验证码答案没落在 {PREFIX}:captcha:{uuid} 上"
+    assert answer is not None, f"验证码答案没落在 {PREFIX}:global:captcha:{uuid} 上"
     return {"uuid": uuid, "code": answer}
 
 
@@ -356,3 +358,34 @@ def test_a_client_that_did_not_open_email_login_gets_no_code_accepted(
 
     assert response.status_code == 400
     assert response.json()["msg"] == "客户端认证类型异常"
+
+
+# --- 登录页的租户下拉框 -------------------------------------------------------
+
+
+def test_the_real_chain_narrows_the_tenant_list_down_to_the_domain(
+    wired_client: TestClient, v1_prefix: str, db_path: Path
+) -> None:
+    """种子数据里的 000000 没配域名，按域名筛之后只该剩下 000001。"""
+    seed(db_path, Tenant(tenant_id="000001", company_name="分公司", domain="branch.example.com"))
+
+    response = wired_client.get(
+        f"{v1_prefix}/auth/tenant/list",
+        headers={"Referer": "http://branch.example.com:5173/login"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["data"] == {
+        "tenantEnabled": True,
+        "voList": [{"tenantId": "000001", "companyName": "分公司", "domain": "branch.example.com"}],
+    }
+
+
+def test_an_unbound_domain_falls_back_to_every_tenant(
+    wired_client: TestClient, v1_prefix: str, db_path: Path
+) -> None:
+    seed(db_path, Tenant(tenant_id="000001", company_name="分公司", domain="branch.example.com"))
+
+    response = wired_client.get(f"{v1_prefix}/auth/tenant/list")
+
+    assert [row["tenantId"] for row in response.json()["data"]["voList"]] == ["000000", "000001"]

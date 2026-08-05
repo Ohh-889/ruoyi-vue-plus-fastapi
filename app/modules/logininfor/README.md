@@ -43,7 +43,7 @@ RuoYi 的监听器里要调一次 IP 归属地查询（`AddressUtils.getRealAddr
 | --- | --- |
 | `user_name` | 失败时是用户填的那个串（账号名 / 邮箱），成功时是库里的账号名 |
 | `status` / `msg` | 成功固定文案；失败记的就是发给用户的那一句，连"还可以再试 3 次"一起 |
-| `ipaddr` | `Caller.ip`，走 operlog 那个取法，`X-Forwarded-For` 只有开了 `OPER_LOG_TRUST_PROXY` 才认 |
+| `ipaddr` | `Caller.ip`，走 `core/clientip.py`，`X-Forwarded-For` 只有开了 `TRUST_PROXY` 才认 |
 | `login_location` | `app/infra/ipregion.py` 按 IP 算：非法 → `XX XX`，内网 → `内网IP`，公网查地址库 |
 | `browser` / `os` | `useragent.py` 包了一层 `user-agents`，认不出留空 |
 | `client_key` / `device_type` | `ClientService.ensure_grant_allowed()` 返回的那个端，客户端还没校验通过时留空 |

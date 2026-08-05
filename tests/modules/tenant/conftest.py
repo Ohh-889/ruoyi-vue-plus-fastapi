@@ -5,8 +5,8 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import StaticPool
 
+from app.core.tenant import DEFAULT_TENANT_ID
 from app.infra.db import Base
-from app.infra.db.tenant import DEFAULT_TENANT_ID
 from app.modules.tenant.constants import UNLIMITED_ACCOUNTS
 from app.modules.tenant.models import Tenant
 from app.modules.tenant.repository import TenantRepository
@@ -32,7 +32,8 @@ async def session() -> AsyncIterator[AsyncSession]:
 
 @pytest.fixture
 def service(session: AsyncSession) -> TenantService:
-    return TenantService(TenantRepository(session))
+    """默认开着多租户：关掉的话下拉框那几条用例还没查库就返回了。"""
+    return TenantService(TenantRepository(session), enabled=True)
 
 
 def make_tenant(

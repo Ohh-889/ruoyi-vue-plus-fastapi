@@ -23,6 +23,8 @@ from app.modules.auth.repository import TokenRepository
 from app.modules.client.exceptions import ClientDisabled, ClientNotFound
 from app.modules.emailcode.exceptions import EmailCodeTooFrequent
 from app.modules.smscode.exceptions import SmsCodeTooFrequent
+from app.modules.tenant.dependencies import get_tenant_service
+from app.modules.tenant.service import TenantChoices, TenantOption
 from app.modules.user.dependencies import get_user_service
 from app.modules.user.exceptions import BadCredentials, NotSuperAdmin
 from tests.encrypted_client import post_encrypted
@@ -279,6 +281,8 @@ def test_sending_too_often_is_a_429(client: TestClient, v1_prefix: str) -> None:
     app.dependency_overrides.clear()
     assert response.status_code == 429
     assert response.json()["code"] == "429"
+    # 还要等几秒是每次算出来的，映射表里填不了，靠异常实例带上来
+    assert response.headers["retry-after"] == "60"
 
 
 @pytest.mark.parametrize("email", ["not-an-email", "a@b"])
@@ -555,6 +559,25 @@ def test_logging_out_invalidates_the_token(auth_client: TestClient, v1_prefix: s
     assert auth_client.get(f"{v1_prefix}/auth/getUserInfo", headers=headers).status_code == 401
 
 
+def test_logging_out_without_a_token_still_succeeds(
+    auth_client: TestClient, v1_prefix: str
+) -> None:
+    """令牌过期后点退出不该拿到 401——前端会把它当成"要跳登录页"，又跑一遍登出。"""
+    response = auth_client.post(f"{v1_prefix}/auth/logout")
+
+    assert response.status_code == 200
+
+
+def test_logging_out_with_a_stale_token_still_succeeds(
+    auth_client: TestClient, v1_prefix: str
+) -> None:
+    response = auth_client.post(
+        f"{v1_prefix}/auth/logout", headers={"Authorization": "Bearer nope"}
+    )
+
+    assert response.status_code == 200
+
+
 # --- 在线设备 ---------------------------------------------------------------
 
 
@@ -788,3 +811,112 @@ def test_the_tenant_online_list_filters_by_the_camel_case_names(
     app.dependency_overrides.clear()
     assert hit.json()["data"]["total"] == 1
     assert miss.json()["data"]["total"] == 0
+
+
+# --- 登录页的租户下拉框 -------------------------------------------------------
+
+HQ = TenantOption(tenant_id="000000", company_name="总部", domain="hq.example.com")
+
+
+def get_tenants(client: TestClient, v1_prefix: str, **kwargs: Any) -> Any:
+    return client.get(f"{v1_prefix}/auth/tenant/list", **kwargs)
+
+
+def test_the_tenant_list_uses_the_field_names_the_frontend_reads(
+    client: TestClient, v1_prefix: str
+) -> None:
+    """字段名对齐 RuoYi 的 LoginTenantVo，改一个前端就取不到值了。"""
+    tenants = FakeTenantService(choices=TenantChoices(enabled=True, options=[HQ]))
+    app.dependency_overrides[get_tenant_service] = lambda: tenants
+
+    response = get_tenants(client, v1_prefix)
+
+    app.dependency_overrides.clear()
+    assert response.status_code == 200
+    assert response.json()["data"] == {
+        "tenantEnabled": True,
+        "voList": [{"tenantId": "000000", "companyName": "总部", "domain": "hq.example.com"}],
+    }
+
+
+def test_the_tenant_list_needs_no_token(client: TestClient, v1_prefix: str) -> None:
+    """登录页在拿到令牌之前就要调它，要求登录的话谁都选不了租户。"""
+    tenants = FakeTenantService(choices=TenantChoices(enabled=True, options=[HQ]))
+    app.dependency_overrides[get_tenant_service] = lambda: tenants
+
+    response = get_tenants(client, v1_prefix)
+
+    app.dependency_overrides.clear()
+    assert response.status_code == 200
+    assert tenants.listed == [("testserver", False)]
+
+
+def test_a_single_tenant_deployment_says_the_switch_is_off(
+    client: TestClient, v1_prefix: str
+) -> None:
+    tenants = FakeTenantService(choices=TenantChoices(enabled=False, options=[]))
+    app.dependency_overrides[get_tenant_service] = lambda: tenants
+
+    response = get_tenants(client, v1_prefix)
+
+    app.dependency_overrides.clear()
+    assert response.json()["data"] == {"tenantEnabled": False, "voList": []}
+
+
+def test_the_referer_decides_which_domain_the_login_page_is_on(
+    client: TestClient, v1_prefix: str
+) -> None:
+    """本地用 hosts 配虚拟域名调试时，Host 头是 dev server 的，真实域名只在 Referer 里。"""
+    tenants = FakeTenantService()
+    app.dependency_overrides[get_tenant_service] = lambda: tenants
+
+    get_tenants(client, v1_prefix, headers={"Referer": "http://branch.example.com:5173/login"})
+
+    app.dependency_overrides.clear()
+    assert tenants.listed == [("branch.example.com", False)]
+
+
+def test_a_stale_token_is_treated_as_anonymous(auth_client: TestClient, v1_prefix: str) -> None:
+    """令牌过期就跳登录页的话，登录页自己又要调这个接口，转不出去。"""
+    tenants = FakeTenantService(choices=TenantChoices(enabled=True, options=[HQ]))
+    app.dependency_overrides[get_tenant_service] = lambda: tenants
+
+    response = get_tenants(auth_client, v1_prefix, headers={"Authorization": "Bearer nope"})
+
+    assert response.status_code == 200
+    assert tenants.listed == [("testserver", False)]
+
+
+def test_a_super_admin_is_not_narrowed_down_to_one_domain(
+    client: TestClient, v1_prefix: str, tokens: TokenRepository
+) -> None:
+    """超管在别家的域名下也要看得到全部租户，否则他管不了那家。"""
+    users = FakeUserService(super_admin=True)
+    tenants = FakeTenantService(choices=TenantChoices(enabled=True, options=[HQ]))
+    service = make_service(users, FakeTenantService(), FakeCaptchaService(enabled=False), tokens)
+    app.dependency_overrides[get_auth_service] = lambda: service
+    app.dependency_overrides[get_user_service] = lambda: users
+    app.dependency_overrides[get_tenant_service] = lambda: tenants
+    admin = login(client, v1_prefix).json()["data"]["token"]
+
+    get_tenants(client, v1_prefix, headers={"Authorization": f"Bearer {admin}"})
+
+    app.dependency_overrides.clear()
+    assert tenants.listed == [("testserver", True)]
+
+
+def test_an_ordinary_account_is_still_narrowed_down_by_domain(
+    client: TestClient, v1_prefix: str, tokens: TokenRepository
+) -> None:
+    users = FakeUserService(super_admin=False)
+    tenants = FakeTenantService(choices=TenantChoices(enabled=True, options=[HQ]))
+    service = make_service(users, FakeTenantService(), FakeCaptchaService(enabled=False), tokens)
+    app.dependency_overrides[get_auth_service] = lambda: service
+    app.dependency_overrides[get_user_service] = lambda: users
+    app.dependency_overrides[get_tenant_service] = lambda: tenants
+    token = login(client, v1_prefix).json()["data"]["token"]
+
+    get_tenants(client, v1_prefix, headers={"Authorization": f"Bearer {token}"})
+
+    app.dependency_overrides.clear()
+    assert tenants.listed == [("testserver", False)]

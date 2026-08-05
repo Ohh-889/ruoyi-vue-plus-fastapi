@@ -27,6 +27,11 @@ from app.shared.enums import Status
 _EMPTY = text("''")
 
 
+def is_http_url(path: str) -> bool:
+    """路由地址是不是一个 http(s) 地址。外链菜单和内链组件都按它判断。"""
+    return path.lower().startswith(("http://", "https://"))
+
+
 class Menu(AuditedBase):
     __tablename__ = "sys_menu"
     __table_args__ = ({"comment": "菜单权限表"},)
@@ -150,9 +155,7 @@ class Menu(AuditedBase):
     @property
     def is_inner_link(self) -> bool:
         """是否为使用内链组件打开的 HTTP(S) 地址。"""
-        return self.is_frame == FrameMode.INTERNAL and self.path.lower().startswith(
-            ("http://", "https://")
-        )
+        return self.is_frame == FrameMode.INTERNAL and is_http_url(self.path)
 
     @property
     def is_parent_view(self) -> bool:

@@ -1,0 +1,358 @@
+"""菜单的查询、增删改，以及它和角色、租户套餐之间那几步。"""
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.modules.menu.constants import FrameMode, MenuType, MenuVisibility
+from app.modules.menu.exceptions import (
+    ExternalMenuNeedsUrl,
+    MenuAssignedToRole,
+    MenuHasChildren,
+    MenuNameDuplicated,
+    MenuNotFound,
+    MenuParentIsSelf,
+    MenuRouteDuplicated,
+)
+from app.modules.menu.listing import MenuCriteria
+from app.modules.menu.models import Menu
+from app.modules.menu.service import MenuDraft, MenuService
+from app.modules.role.exceptions import RoleNotFound
+from app.modules.role.models import RoleMenu
+from app.modules.tenant.exceptions import TenantPackageNotFound
+from app.shared.enums import Status
+from tests.modules.menu.conftest import a_menu, a_package, a_role, assign_role, store
+
+
+def a_draft(**overrides: object) -> MenuDraft:
+    fields: dict[str, object] = {
+        "menu_name": "用户管理",
+        "menu_type": MenuType.MENU,
+        "order_num": 1,
+        "parent_id": 0,
+        "path": "user",
+    }
+    fields.update(overrides)
+    return MenuDraft(**fields)  # type: ignore[arg-type]
+
+
+async def test_the_list_filters_on_every_condition(
+    service: MenuService, session: AsyncSession
+) -> None:
+    await store(
+        session,
+        a_menu(1, name="系统管理", menu_type=MenuType.DIRECTORY, path="system"),
+        a_menu(100, parent_id=1, name="用户管理", path="user"),
+        a_menu(101, parent_id=1, name="角色管理", path="role", status=Status.DISABLED),
+    )
+
+    menus = await service.list_menus(MenuCriteria(menu_name="管理", parent_id=1))
+
+    assert [menu.id for menu in menus] == [100, 101]
+    assert [menu.id for menu in await service.list_menus(MenuCriteria(status=Status.DISABLED))] == [
+        101
+    ]
+    assert [
+        menu.id for menu in await service.list_menus(MenuCriteria(menu_type=MenuType.DIRECTORY))
+    ] == [1]
+
+
+async def test_an_unknown_menu_cannot_be_read(service: MenuService) -> None:
+    with pytest.raises(MenuNotFound):
+        await service.get(404)
+
+
+async def test_a_super_admin_gets_every_routable_menu(
+    service: MenuService, session: AsyncSession
+) -> None:
+    await store(
+        session,
+        a_menu(1, name="系统管理", menu_type=MenuType.DIRECTORY, path="system"),
+        a_menu(100, parent_id=1, name="用户管理", path="user", component="system/user/index"),
+        a_menu(1000, parent_id=100, name="用户新增", menu_type=MenuType.BUTTON),
+        a_menu(2, name="停用的", menu_type=MenuType.DIRECTORY, path="off", status=Status.DISABLED),
+    )
+
+    routers = await service.routers_of(1, unrestricted=True)
+
+    assert [router.name for router in routers] == ["System1"]
+    assert [child.name for child in routers[0].children] == ["User100"]
+
+
+async def test_a_normal_user_only_gets_the_menus_his_roles_grant(
+    service: MenuService, session: AsyncSession
+) -> None:
+    await store(
+        session,
+        a_menu(1, name="系统管理", menu_type=MenuType.DIRECTORY, path="system"),
+        a_menu(100, parent_id=1, name="用户管理", path="user", component="system/user/index"),
+        a_menu(101, parent_id=1, name="角色管理", path="role", component="system/role/index"),
+    )
+    await a_role(session, 2, menu_ids=[1, 100])
+    await assign_role(session, user_id=7, role_id=2)
+
+    routers = await service.routers_of(7, unrestricted=False)
+
+    assert [child.name for child in routers[0].children] == ["User100"]
+
+
+async def test_a_disabled_role_grants_nothing(service: MenuService, session: AsyncSession) -> None:
+    """停用角色的绑定还留在表里，漏掉状态条件的话它照样开出菜单。"""
+    await store(session, a_menu(1, menu_type=MenuType.DIRECTORY, path="system"))
+    await a_role(session, 2, menu_ids=[1], status=Status.DISABLED)
+    await assign_role(session, user_id=7, role_id=2)
+
+    assert await service.routers_of(7, unrestricted=False) == []
+
+
+async def test_the_role_tree_only_checks_the_leaves_when_the_role_links_them(
+    service: MenuService, session: AsyncSession
+) -> None:
+    """父节点也回过去的话，前端会把它下面没授权的兄弟节点一起勾上。"""
+    await store(
+        session,
+        a_menu(1, menu_type=MenuType.DIRECTORY, path="system"),
+        a_menu(100, parent_id=1, path="user"),
+        a_menu(101, parent_id=1, path="role"),
+    )
+    await a_role(session, 2, menu_ids=[1, 100], check_strictly=True)
+
+    selection = await service.role_menu_tree(2)
+
+    assert selection.checked_keys == [100]
+    assert [node.id for node in selection.menus] == [1]
+
+
+async def test_the_role_tree_checks_everything_when_the_role_does_not_link_them(
+    service: MenuService, session: AsyncSession
+) -> None:
+    await store(
+        session,
+        a_menu(1, menu_type=MenuType.DIRECTORY, path="system"),
+        a_menu(100, parent_id=1, path="user"),
+    )
+    await a_role(session, 2, menu_ids=[1, 100], check_strictly=False)
+
+    selection = await service.role_menu_tree(2)
+
+    assert selection.checked_keys == [1, 100]
+
+
+async def test_an_unknown_role_has_no_menu_tree(service: MenuService) -> None:
+    with pytest.raises(RoleNotFound):
+        await service.role_menu_tree(404)
+
+
+async def test_the_package_tree_drops_the_tenant_management_branch(
+    service: MenuService, session: AsyncSession
+) -> None:
+    await store(
+        session,
+        a_menu(1, name="系统管理", menu_type=MenuType.DIRECTORY, path="system"),
+        a_menu(6, name="租户管理", menu_type=MenuType.DIRECTORY, path="tenant"),
+        a_menu(121, parent_id=6, name="租户管理", path="tenant"),
+    )
+    await a_package(session, 3, menu_ids="1,121")
+
+    selection = await service.package_menu_tree(3)
+
+    assert [node.id for node in selection.menus] == [1]
+    assert selection.checked_keys == [1, 121]
+
+
+async def test_a_brand_new_package_has_nothing_checked(
+    service: MenuService, session: AsyncSession
+) -> None:
+    await store(session, a_menu(1, menu_type=MenuType.DIRECTORY, path="system"))
+
+    selection = await service.package_menu_tree(0)
+
+    assert selection.checked_keys == []
+    assert [node.id for node in selection.menus] == [1]
+
+
+async def test_an_unknown_package_has_no_menu_tree(service: MenuService) -> None:
+    with pytest.raises(TenantPackageNotFound):
+        await service.package_menu_tree(404)
+
+
+async def test_a_created_menu_is_stored(service: MenuService, session: AsyncSession) -> None:
+    view = await service.create(a_draft(perms="system:user:list"))
+
+    stored = await session.get(Menu, view.id)
+    assert stored is not None
+    assert stored.menu_name == "用户管理"
+    assert stored.perms == "system:user:list"
+
+
+async def test_two_menus_under_the_same_parent_cannot_share_a_name(
+    service: MenuService, session: AsyncSession
+) -> None:
+    await store(session, a_menu(1, name="用户管理", path="user"))
+
+    with pytest.raises(MenuNameDuplicated):
+        await service.create(a_draft(path="account"))
+
+
+async def test_the_same_name_is_free_under_another_parent(
+    service: MenuService, session: AsyncSession
+) -> None:
+    await store(
+        session,
+        a_menu(1, name="系统管理", menu_type=MenuType.DIRECTORY, path="system"),
+        a_menu(100, parent_id=1, name="用户管理", path="user"),
+    )
+
+    view = await service.create(a_draft(parent_id=2, path="account"))
+
+    assert view.menu_name == "用户管理"
+
+
+async def test_an_external_menu_needs_an_http_address(service: MenuService) -> None:
+    with pytest.raises(ExternalMenuNeedsUrl):
+        await service.create(a_draft(is_frame=FrameMode.EXTERNAL, path="user"))
+
+
+async def test_two_menus_under_the_same_parent_cannot_share_a_path(
+    service: MenuService, session: AsyncSession
+) -> None:
+    await store(session, a_menu(1, name="账号管理", path="user"))
+
+    with pytest.raises(MenuRouteDuplicated):
+        await service.create(a_draft())
+
+
+async def test_the_same_route_name_is_rejected_across_the_whole_tree(
+    service: MenuService, session: AsyncSession
+) -> None:
+    """两条 name 相同的路由，注册在后的会把先注册的顶掉，点进去打开的是另一个页面。"""
+    await store(
+        session,
+        a_menu(1, name="系统管理", menu_type=MenuType.DIRECTORY, path="system"),
+        a_menu(100, parent_id=1, name="账号管理", path="user"),
+    )
+
+    with pytest.raises(MenuRouteDuplicated):
+        await service.create(a_draft(parent_id=2))
+
+
+async def test_a_button_does_not_take_a_route(service: MenuService, session: AsyncSession) -> None:
+    await store(session, a_menu(1, name="账号管理", path="user"))
+
+    view = await service.create(a_draft(menu_type=MenuType.BUTTON, path="user"))
+
+    assert view.menu_type == MenuType.BUTTON
+
+
+async def test_an_updated_menu_keeps_its_id_and_takes_the_new_values(
+    service: MenuService, session: AsyncSession
+) -> None:
+    await store(session, a_menu(1, name="用户管理", path="user"))
+
+    view = await service.update(1, a_draft(menu_name="账号管理", visible=MenuVisibility.HIDDEN))
+
+    assert view.id == 1
+    stored = await session.get(Menu, 1)
+    assert stored is not None
+    assert stored.menu_name == "账号管理"
+    assert stored.visible == MenuVisibility.HIDDEN
+
+
+async def test_updating_a_menu_does_not_collide_with_itself(
+    service: MenuService, session: AsyncSession
+) -> None:
+    await store(session, a_menu(1, name="用户管理", path="user"))
+
+    assert (await service.update(1, a_draft(order_num=9))).order_num == 9
+
+
+async def test_a_menu_cannot_be_its_own_parent(service: MenuService, session: AsyncSession) -> None:
+    await store(session, a_menu(1, name="用户管理", path="user"))
+
+    with pytest.raises(MenuParentIsSelf):
+        await service.update(1, a_draft(parent_id=1))
+
+
+async def test_an_unknown_menu_cannot_be_updated(service: MenuService) -> None:
+    with pytest.raises(MenuNotFound):
+        await service.update(404, a_draft())
+
+
+async def test_a_rejected_update_leaves_the_row_untouched(
+    service: MenuService, session: AsyncSession
+) -> None:
+    """校验语句会触发 autoflush，改动不能在校验之前就落库。"""
+    await store(
+        session,
+        a_menu(1, name="用户管理", path="user"),
+        a_menu(2, name="角色管理", path="role"),
+    )
+
+    with pytest.raises(MenuNameDuplicated):
+        await service.update(2, a_draft(menu_name="用户管理", path="role"))
+
+    session.expire_all()
+    stored = await session.get(Menu, 2)
+    assert stored is not None
+    assert stored.menu_name == "角色管理"
+
+
+async def test_a_menu_with_children_cannot_be_deleted(
+    service: MenuService, session: AsyncSession
+) -> None:
+    await store(
+        session,
+        a_menu(1, menu_type=MenuType.DIRECTORY, path="system"),
+        a_menu(100, parent_id=1, path="user"),
+    )
+
+    with pytest.raises(MenuHasChildren):
+        await service.delete(1)
+
+
+async def test_a_menu_a_role_still_uses_cannot_be_deleted(
+    service: MenuService, session: AsyncSession
+) -> None:
+    await store(session, a_menu(1, path="user"))
+    await a_role(session, 2, menu_ids=[1])
+
+    with pytest.raises(MenuAssignedToRole):
+        await service.delete(1)
+
+
+async def test_a_free_menu_is_deleted(service: MenuService, session: AsyncSession) -> None:
+    await store(session, a_menu(1, path="user"))
+
+    await service.delete(1)
+
+    assert await session.get(Menu, 1) is None
+
+
+async def test_deleting_a_batch_also_unbinds_it_from_every_role(
+    service: MenuService, session: AsyncSession
+) -> None:
+    """菜单没了而绑定还在的话，下次建出同 id 的菜单会凭空带上一批授权。"""
+    await store(
+        session,
+        a_menu(1, menu_type=MenuType.DIRECTORY, path="system"),
+        a_menu(100, parent_id=1, path="user"),
+    )
+    await a_role(session, 2, menu_ids=[1, 100])
+
+    await service.delete_cascade([1, 100])
+
+    assert (await session.scalars(select(Menu.id))).all() == []
+    assert (await session.scalars(select(RoleMenu.menu_id))).all() == []
+
+
+async def test_a_batch_that_leaves_orphans_behind_is_rejected(
+    service: MenuService, session: AsyncSession
+) -> None:
+    await store(
+        session,
+        a_menu(1, menu_type=MenuType.DIRECTORY, path="system"),
+        a_menu(100, parent_id=1, path="user"),
+    )
+
+    with pytest.raises(MenuHasChildren):
+        await service.delete_cascade([1])

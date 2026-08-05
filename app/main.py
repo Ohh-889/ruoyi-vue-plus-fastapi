@@ -23,8 +23,10 @@ from app.modules.captcha.exceptions import CAPTCHA_ERROR_MAPPINGS
 from app.modules.client.exceptions import CLIENT_ERROR_MAPPINGS
 from app.modules.dept.exceptions import DEPT_ERROR_MAPPINGS
 from app.modules.emailcode.exceptions import EMAIL_CODE_ERROR_MAPPINGS
+from app.modules.menu.exceptions import MENU_ERROR_MAPPINGS
 from app.modules.operlog.sink import DbSink
 from app.modules.order.api.errors import ORDER_ERROR_MAPPINGS
+from app.modules.role.exceptions import ROLE_ERROR_MAPPINGS
 from app.modules.smscode.exceptions import SMS_CODE_ERROR_MAPPINGS
 from app.modules.tenant.exceptions import TENANT_ERROR_MAPPINGS
 from app.modules.user.exceptions import USER_ERROR_MAPPINGS
@@ -77,6 +79,8 @@ register_error_mappings(ORDER_ERROR_MAPPINGS)
 register_error_mappings(MAIL_ERROR_MAPPINGS)
 register_error_mappings(USER_ERROR_MAPPINGS)
 register_error_mappings(DEPT_ERROR_MAPPINGS)
+register_error_mappings(MENU_ERROR_MAPPINGS)
+register_error_mappings(ROLE_ERROR_MAPPINGS)
 register_error_mappings(TENANT_ERROR_MAPPINGS)
 register_error_mappings(CLIENT_ERROR_MAPPINGS)
 register_error_mappings(EMAIL_CODE_ERROR_MAPPINGS)

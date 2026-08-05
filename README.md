@@ -34,6 +34,8 @@ app/
 │   ├── codes.py               # 与前端约定的协议码（成功码、登出/续签流程码）
 │   ├── response.py            # 统一响应信封 R[T]
 │   ├── pagination.py          # 分页入参 PageQuery / 出参 Page[T]
+│   ├── clientip.py            # 请求来自哪个 IP（信不信代理头由 TRUST_PROXY 定）
+│   ├── useragent.py           # 从 User-Agent 认出浏览器和操作系统
 │   ├── crypto/                # 接口传输加解密
 │   │   ├── envelope.py        # 算法：RSA 包 AES 密钥 + AES-GCM 包 body
 │   │   ├── messages.py        # 报文：换请求体/响应体，重算内容相关的头
@@ -47,7 +49,9 @@ app/
 │   │   ├── engine.py          # 异步引擎和连接池
 │   │   ├── session.py         # 会话工厂、请求级会话（不自动提交）
 │   │   ├── mixins.py          # 审计字段 AuditMixin / 软删除 SoftDeleteMixin
-│   │   └── tenant.py          # 租户列 TenantScoped + 当前租户上下文
+│   │   ├── tenant.py          # 租户列 TenantScoped
+│   │   ├── identity.py        # 当前操作者上下文，审计列从这里取
+│   │   └── scoping.py         # 自动补租户条件、自动填审计列
 │   ├── mail/                  # 邮件设施：发信客户端 + 拼信 + 身份解析
 │   │   ├── client.py          # 发信流程、SMTP transport、异常翻译
 │   │   ├── config.py          # SMTP 配置、按次账号、发件身份回落
@@ -60,6 +64,7 @@ app/
 │   │   ├── client.py          # key 自动加前缀的 redis 客户端
 │   │   ├── keyspec.py         # 每个命令的 key 长在第几个参数上
 │   │   ├── codec.py           # 哪些类型可以进 JSON 缓存
+│   │   ├── counter.py         # 带过期时间的原子计数器
 │   │   └── sequence.py        # 业务单号发号器
 │   ├── realtime/              # 实时推送内核：两种传输共用的一切
 │   │   ├── registry.py        # 连接注册表，一个用户允许多条连接、多种传输
@@ -178,7 +183,7 @@ async def get_captcha_code(service: CaptchaServiceDep) -> R[CaptchaResponse]: ..
 数据库、MQ、对象存储）放 `infra/`。依赖方向只能是 `api → infra → core`，反过来不行。
 
 `infra/` 里**一个设施一个子包**：`client.py` 是设施本身，建在它上面的能力各占一个模块
-（`redis/sequence.py`，以后的 `redis/lock.py`），`__init__.py` 只导出设施本身。
+（`redis/counter.py`、`redis/sequence.py`），`__init__.py` 只导出设施本身。
 能力按实现技术归包，是因为它们本来就是适配器——领域层只认自己 `domain/ports.py` 里的
 Protocol，从不 import 它们。只有一个文件的设施先平铺成 `infra/<设施>.py`，长出第二个再建包。
 
@@ -283,8 +288,9 @@ async def create_user(payload: UserCreate) -> UserOut: ...
   那张表有客户端、浏览器、操作系统、失败原因，而登录时还没有身份可填进"操作人"。
   RuoYi 也是这么分的，它的 `AuthController` 上一个 `@Log` 都没有。
 
-`OPER_LOG_TRUST_PROXY` 控制是否从 `X-Forwarded-For` 取 IP。该头客户端可伪造，只有确认前面
-挂了会覆写它的可信代理时才开——审计日志里一个能被伪造的 IP 比没有 IP 更糟。
+`TRUST_PROXY` 控制是否从 `X-Forwarded-For` 取 IP。该头客户端可伪造，只有确认前面挂了会覆写
+它的可信代理时才开——审计日志里一个能被伪造的 IP 比没有 IP 更糟。接口限流按 IP 分桶时读的
+是同一个判断，所以这一个开关关系到两件事。
 
 ## 数据库
 
@@ -326,9 +332,9 @@ class User(SoftDeleteMixin, TenantBase):
 ```
 
 - 审计字段 —— `create_dept` / `create_by` / `update_by` / `created_at` / `updated_at`。前三个
-  现在只建列不自动填，还没有"当前登录用户"上下文，接了登录再补监听器，表不用改。
+  由 `scoping.py` 的 `before_flush` 自动填，两个时间戳走数据库的 `CURRENT_TIMESTAMP`。
 - `tenant_id` —— `varchar(20)` 默认 `'000000'`（跟 RuoYi 一致，存量数据导过来不用转换）。
-  当前租户放 `ContextVar`，用 `tenant_scope()` 进出。
+  当前租户放 `ContextVar`（`app/core/tenant.py`），请求入口设，`tenant_scope()` 给后台任务用。
 - `SoftDeleteMixin` —— `del_flag`，`"0"` 存在、`"1"` 删除（对齐 RuoYi 的
   `logicNotDeleteValue` / `logicDeleteValue`）。
 
@@ -342,18 +348,26 @@ class User(SoftDeleteMixin, TenantBase):
 建，所以 `tests/infra/db/test_tenant.py` 会遍历 metadata，卡住任何 `tenant_id` 不是某个索引最左列
 的表。`sys_user` 上是 `(tenant_id, username)` 唯一索引 + `(tenant_id, del_flag)`。
 
-**这两个都没有全局过滤器，条件要查询自己写：**
+**租户条件自动补，软删除条件要自己写。** 两者的取舍不一样：
 
 ```python
-select(User).where(
-    User.tenant_id == require_current_tenant_id(),
-    User.del_flag == DelFlag.EXISTS,
-)
+# 开了 TENANT_ENABLED 且当前调用链上有租户时，tenant_id 条件由监听器补上
+select(User).where(User.del_flag == DelFlag.EXISTS)
 ```
 
-自动追加条件在 join、子查询和关系加载里行为并不一致，出问题时的表现是"某几行莫名其妙查不到"，
-排查代价远高于多写一个 where，而且导出、对账这类要看已删除数据的场景就没有口子了。要收敛就
-收敛到各模块的 repository，那里查询语句是有限的几条。
+租户走自动（`app/infra/db/scoping.py`，对应 RuoYi 的 `TenantLineInnerInterceptor`）：漏写一个
+条件就是跨租户数据泄露，模块多起来之后靠 review 一定漏。`with_loader_criteria` 覆盖 select、
+只选列、`count`、`exists`、join、关系加载，以及 ORM 的 `update` / `delete`，`session.get()` 拿
+别的租户的主键返回 `None`；不覆盖 `text()` 原生 SQL 和 Core 的 `insert()`。跨租户查询显式豁免：
+`stmt.execution_options(skip_tenant_filter=True)`。
+
+**没有租户上下文时一个条件都不补**（和 RuoYi 在租户 id 为空时忽略整张表一致）。所以登录、注册
+这些拿到身份之前的查询仍然要把租户当参数传进 repository，而漏挂认证依赖的端点会看得见所有
+租户——挡住它的是接口上的 `CurrentUserDep`。
+
+软删除保持手写：自动过滤只能作用于 select（作用于 update 会让"把 del_flag 置成 1"这次软删除
+自己把自己过滤掉），这种一半自动比全手写更容易误判；而且导出、回收站这类要看已删除数据的
+场景需要留口子。条件收敛在各模块的 `repository.py`，那里查询语句是有限的几条。
 
 **软删除和唯一索引会互相绊。** `sys_user` 的唯一约束是 `(tenant_id, username)`，软删除后行还在
 表里，名字就被永久占着——重新注册同名会撞 1062，而冲突的那一行业务查询根本看不见。MySQL 没有
@@ -449,6 +463,10 @@ pyca/bcrypt 认这个前缀，**存量用户导过来不用重置密码**。换 
 所有 key 由 `PrefixedRedis` 在 `execute_command` 一层统一加前缀（`REDIS_PREFIX`，默认 `skroc`），
 业务代码不用手拼前缀，`pipeline`、Lua 脚本、`lock()`、`scan` 都覆盖到了。
 
+pub/sub 的频道名同样加前缀。频道和 keyspace 是两套命名空间，但共用一个 redis 的两套部署必须
+互相收不到对方的消息，否则另一套的实时推送会进本部署的 websocket 连接。收到的消息里频道名会
+还原成不带前缀的，订阅方看到的始终是自己订的那个名字。
+
 ```python
 from app.api.deps import RedisDep  # 接口里用依赖
 from app.infra.redis import get_redis_client  # 定时任务 / CLI 里用单例
@@ -486,6 +504,69 @@ await redis.delete_by_pattern("user:123:*")  # 返回删除数量
 
 pattern 自动带前缀，扫不到别的项目的 key。**pattern 要收窄到具体命名空间**，要清空整个前缀
 请直接换 redis db。
+
+### 原子计数器
+
+限额、失败锁定这类"数着数着要自己过期"的计数用 `redis/counter.py`：
+
+```python
+from app.infra.redis.counter import incr_with_ttl
+
+await incr_with_ttl("quota:user:1", ttl=timedelta(minutes=1))  # 只在创建时设过期
+await incr_with_ttl("lockout:alice", ttl=timedelta(minutes=10), renew=True)  # 每次都往后推
+```
+
+自增和设置过期在同一条 Lua 里完成。分两条命令发的话，进程在中间挂掉就留下一个永不过期的
+计数器，那个 key 上的限额和锁定再也不会自己解除，只能人工进 redis 删。
+
+`renew` 选哪个看计数器在计什么：按周期归零的（发号、每日限额）用默认，"最后一次动作之后
+安静满 N 分钟才解除"的（登录失败锁定）用 `renew=True`——不续期的话，攻击者卡着窗口边缘就能
+一直试下去。业务单号发号器 `redis/sequence.py` 建在这个原语上。
+
+### 限流
+
+固定窗口，建在上面那个计数器上。接口层挂依赖，不用中间件：
+
+```python
+from app.api.ratelimit import rate_limit
+
+@router.post(
+    "/login",
+    dependencies=[Depends(rate_limit("login_ip", limit=10, window=timedelta(minutes=5)))],
+)
+async def login(...): ...
+```
+
+超了抛 `RateLimited`，异常处理器转成 429 + `Retry-After`，接口里不用写任何判断。
+**骨架自己没有把它挂到任何接口上**，阈值要按部署环境定，配多少是使用者的决定。
+
+限的维度是 IP，取自 `client_ip()`，信不信 `X-Forwarded-For` 由 `TRUST_PROXY` 一处决定——
+没挂可信代理却开着它，攻击者每次换一个伪造值就是一个"新 IP"，限流等于没开。
+身份维度（同一个账号被换着 IP 撞）不在这里做，那是登录失败锁定 `LoginLockout` 的事，
+它拿到的是解析好的凭据，key 里还带着租户。
+
+阈值写在路由声明处不做成配置项：每个场景两个配置项会让 `.env` 涨到没人看，而这些数字改一次
+就得重启，还不如跟着接口一起过 code review。配置里只有一个总开关 `RATE_LIMIT_ENABLED`
+（压测和本地开发可以关）。
+
+窗口是固定的不是滑动的，边界上最多能放过两倍的量。防爆破、防刷发码不在乎这个，按量计费的
+下游要精确整流的话别用它。**全站统一限流交给网关**（Nginx / APISIX）：在应用里做既拿不到业务
+语义，也挡不住本该在打进来之前就被挡掉的流量。
+
+不经过 HTTP 的调用方（定时任务、消息消费者）直接用底层的
+`app.infra.redis.ratelimit.check_rate_limit`，它只回答放不放行，不抛异常。
+
+### 分布式锁
+
+用 redis-py 自带的，不另外封一层：
+
+```python
+async with redis.lock("order:1", timeout=30):
+    ...
+```
+
+加锁走 `SET NX PX`、解锁走校验 token 的 Lua，都经过 `execute_command`，前缀自动生效。它没有
+Redisson 那种自动续期，`timeout` 要选得比临界区长，否则锁会中途过期而代码毫无察觉。
 
 ## WebSocket
 
@@ -804,6 +885,28 @@ CPU 活（约 1ms/张），接上限流设施后要补。细节见 `app/modules/
 还没有的：接口限流、按租户配置的注册开关。
 细节和缺口见 `app/modules/auth/README.md`。
 
+## 登录页的租户下拉框
+
+`GET /api/v1/auth/tenant/list`（对标 RuoYi 的 `AuthController.tenantList()`），不用带令牌：
+
+```json
+{ "code": "0000", "msg": "ok",
+  "data": { "tenantEnabled": true,
+            "voList": [{ "tenantId": "000001", "companyName": "分公司", "domain": "branch.example.com" }] } }
+```
+
+| 配置项 | 默认 | 说明 |
+| --- | --- | --- |
+| `TENANT_ENABLED` | `false` | 关着时只回 `tenantEnabled: false`，前端不显示下拉框，一次库都不查 |
+
+这个开关同时控制数据隔离：开着时才会给 ORM 查询自动补 `tenant_id` 条件、给 redis key 加租户段。
+**已经装过数据的部署不要从 `true` 改回 `false`** —— 按租户隔离的接口会开始返回所有租户的数据，
+而这不会有任何地方报错。
+
+开着时按域名筛：`sys_tenant.domain` 和请求域名（先看 `Referer` 再退回 `Host`，端口去掉）
+不区分大小写地比，一条都匹配不上就回全量。带着超管的令牌来则不筛，他要在别家的域名下也
+进得去。挑哪几家的规则在 `app/modules/tenant/`，路由在 `app/modules/auth/`。
+
 ## 登录
 
 `POST /api/v1/auth/login`（对标 RuoYi 的 `AuthController.login()`）：
@@ -904,7 +1007,7 @@ CPU 活（约 1ms/张），接上限流设施后要补。细节见 `app/modules/
 GET、不分页，而且 `tokenId` 返回的是 **token 明文**——看得到列表就等于拿到所有人的登录态。
 这里三样都反过来：ZSET 索引 + 两次 MGET + 分页，`tokenId` 是 sid，只能用来踢人。
 
-还没有的：`roles` / `buttons` 恒为空（角色和菜单模块未建）、强退的权限判定只认超管 id、
+还没有的：`roles` / `buttons` 恒为空（菜单和角色的授权还没接进 `getUserInfo`）、强退的权限判定只认超管 id、
 跨租户的平台级在线列表、登录限流。细节和缺口见 `app/modules/auth/README.md`。
 
 ## 接口传输加解密
@@ -1172,6 +1275,11 @@ Retry-After: 5
 | `ConnectionError`（redis 连不上，含认证失败） | 503 | 服务暂时不可用，请稍后再试 | 5 |
 | `TimeoutError` | 503 | 服务暂时不可用，请稍后再试 | 5 |
 | 其他 `RedisError`（WRONGTYPE、参数非法…） | 500 | 服务内部错误 | 无 |
+| `RateLimited`（接口限流） | 429 | 请求过于频繁，请稍后再试 | 窗口剩余秒数 |
+
+最后一行的秒数不在映射表里：还要等多久取决于这次请求打在窗口的哪个位置。这类异常自己算好
+挂在实例的 `retry_after_seconds` 上，盖掉表里的固定值（验证码冷却的两个 `TooFrequent`
+同理）。表里那个固定值适合"服务暂时不可用，5 秒后再试"这种一类异常共用一个数的场景。
 
 503 和 500 的分界是**重试有没有用**：连不上、抢不到锁是瞬时状态，值得重试并给 `Retry-After`；
 `WRONGTYPE` 这种是代码写错了，让客户端重试只会放大压力。

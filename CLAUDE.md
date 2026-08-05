@@ -357,7 +357,7 @@ await close_redis_client()
 - 注释、docstring 用中文（与现有代码一致）。
 - 每个模块顶部写模块 docstring：这个模块解决什么问题，有哪些坑。
 - 危险的开关必须在代码、配置类、`.env.example` 三处都写清风险
-  （范例：`OPER_LOG_TRUST_PROXY`）。
+  （范例：`TRUST_PROXY`）。
 
 **注释就是注释，不是设计文档。** 下面这些一律不要，它们让代码读起来像论证，而不像代码：
 
@@ -430,7 +430,7 @@ async def close_x() -> None:  # 在 lifespan 里关闭
 
 ---
 
-## 4. 三个必须遵守的既有机制
+## 4. 四个必须遵守的既有机制
 
 ### 4.1 操作日志（`app/core/operlog`）
 
@@ -458,6 +458,11 @@ async def create_user(...): ...
 `_ONE/_ALL/_PAIRS/_TWO` 的语义），**绝不能**为了绕开报错去掉前缀或直连原生客户端。
 补表不需要动 `client.py` —— 改到它说明这个命令的 key 位置切片规则表达不了，
 那时才在 `_map_args` 里加分支（`SCAN` / `EVAL` 就是这么处理的）。
+
+开了 `TENANT_ENABLED` 之后前缀里还有一段租户号，取自当前租户上下文。**新加 key 时要判断
+它属于哪一类**：在"还不知道租户是谁"的时候读写的（会话、验证码、登录失败计数、限流），
+命名空间用 `global:` 开头，不跟着租户走；登录之后才用到的业务缓存不加，默认隔离。判错的
+后果是读不到自己刚写的东西，而且只在多租户部署上复现。
 
 ### 4.3 统一响应信封（`app/core/response.py`）
 
@@ -498,6 +503,25 @@ async def get_order(serial: str, repo: OrderRepositoryDep) -> R[OrderResponse]:
   bug 藏进正常响应里，这条优先于"形状统一"。
 
 ---
+
+### 4.4 租户隔离与审计填充（`app/infra/db/scoping.py`）
+
+对应 RuoYi 的 `TenantLineInnerInterceptor` 和 `InjectionMetaObjectHandler`，监听器由
+`main.py` 的 lifespan 显式装上。
+
+- **继承 `TenantBase`（或 `TenantScoped`）就自动隔离，查询不要再写 `tenant_id ==`。**
+  覆盖 select、只选列、`count`、`exists`、join、关系加载和 ORM 的 `update` / `delete`；
+  `text()` 原生 SQL 和 Core `insert()` 不覆盖，那两种写法要自己带条件。
+- **跨租户查询用 `stmt.execution_options(skip_tenant_filter=True)`**，不要去卸监听器，
+  也不要改成原生 SQL 绕过。
+- **没有租户上下文时一个条件都不补**（和 RuoYi 在租户 id 为空时忽略整张表一致）。所以
+  登录、注册、发码这些拿到身份之前的查询仍然要把租户当参数传；也因此**需要登录的接口
+  必须挂 `CurrentUserDep`**，漏挂等于这个端点看得见所有租户。
+- 审计列 `create_by` / `update_by` / `create_dept` 自动填，取当前操作者上下文，拿不到就
+  留空 —— 定时任务和脚本写进来的数据本来就没有操作人，不要编一个假 id。
+- 上下文由请求入口设（`modules/auth/api/deps.py` 的 `_enter_data_scope`）。脱离请求的
+  场景（定时任务、CLI、消息消费者）自己用 `tenant_scope()` / `operator_scope()` 开，
+  **不要**用那两个 `set_*` 函数，它们不复位。
 
 ## 5. 测试
 

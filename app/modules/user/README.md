@@ -2,9 +2,16 @@
 
 用户上下文。对应 RuoYi 的 `sys_user`，但只承担"用户是谁"，角色、部门、菜单各自是别的上下文。
 
-当前有表结构和用例两层，还没有自己的 HTTP 接口。
+当前有表结构、用例和用户列表接口。
 
 ## 对外入口
+
+HTTP：
+
+- `GET /api/v1/system/user/list` —— 当前租户的用户分页列表。支持账号、昵称、状态、手机号、
+  创建时间、部门子树、用户 id 筛选，以及 `orderByColumn/isAsc` 白名单排序。兼容 RuoYi 的
+  `pageNum/pageSize` 和 `params[beginTime]` / `params[endTime]`，同时保留本项目前端使用的
+  `current/size`。权限点模块接入前只允许超级管理员调用。
 
 `service.py` 的 `UserService`，外部模块只调它，不要 import `models.py` / `repository.py`：
 
@@ -16,13 +23,18 @@
   的话"账号已停用"就成了一次输错密码。
 - `get_active(user_id)` —— 按 id 取一个当前可用的用户，返回 `AuthenticatedUser`。密码登录验完
   密码接着走这里，续签也走这里；停用和删号靠它生效。
+- `role_ids_of(user_id)` —— 这个人挂着哪些角色。role 模块拿它去查菜单授权，本模块不判角色
+  的状态。
 - `record_login(user_id, ip)` —— 记最后登录的 IP 和时间，自成一个事务。
+- `ensure_super_admin(user_id)` / `is_super_admin(user_id)` —— 前者是门禁，不是超管就抛
+  `NotSuperAdmin`；后者只回真假，给"超管能多看到一些"的接口用（租户下拉框就是），那种地方
+  没有"进不去"这个结果，不该靠 try/except 走正常分支。
 
 **密码的两种形式都不出这个模块**：明文只到 `verify_credentials` 为止，哈希只到 `repository`
 为止，调用方拿到的是 `AuthenticatedUser`（id / tenant_id / username / nickname）。给出去
 实体的话，调用方迟早会自己读 `user.password` 或自己判 `status`，那两条规则就散出去了。
 
-现在的调用方是 `app/modules/auth/`（注册和登录）。用户自己的增删改查接口随后台管理一起做。
+现在的调用方是 `app/modules/auth/`（注册和登录）和用户管理列表接口。
 
 ## 业务规则在哪
 
@@ -53,28 +65,25 @@
 
 ## 多租户
 
-`tenant_id` 由 `app.infra.db.tenant.TenantScoped` 提供，当前租户放 ContextVar。
+`tenant_id` 由 `app.infra.db.tenant.TenantScoped` 提供，当前租户放 ContextVar
+（`app/core/tenant.py`）。
 
-**隔离条件要查询自己写**，没有全局过滤器：
+**租户条件由 `app/infra/db/scoping.py` 自动补，软删除要自己写**，所以 `repository.py` 里的
+语句只带 `del_flag`：
 
 ```python
-select(User).where(
-    User.tenant_id == require_current_tenant_id(),
-    User.del_flag == DelFlag.EXISTS,
-)
+select(User).where(User.del_flag == DelFlag.EXISTS)
 ```
 
-自动追加条件在 join、子查询和关系加载里行为不一致，出问题时表现是"某几行莫名其妙查不到"。
-这两个条件收敛在 `repository.py`，查询语句就是那么几条。
-
-租户编号由调用方传进 `service.py`，不读 ContextVar：注册发生在登录之前，那时调用链上还没有
-租户上下文。接了租户中间件之后，接口层从上下文取值再传进来，这一层不用改。
+但这个模块的查询仍然显式带着 `tenant_id`，因为它们大多跑在**还没有租户上下文**的时候：
+认证要先按租户查到人，才谈得上"当前租户是谁"。租户编号因此由调用方传进 `service.py`，
+不读 ContextVar。自动补的那一条对它们是空转，重复的条件不影响结果。
 
 ## 已知缺口
 
-- **没有自己的接口层**，用户管理的增删改查随后台管理一起做。
-- `create_by` / `update_by` / `create_dept` 只建了列，不自动填 —— 还没有"当前登录用户"上下文。
-  接了登录之后补一个 `before_flush` 监听器，表不用改。
+- 用户管理目前只落了列表接口，新增、修改、删除、导入导出还没有接。
+- **注册出来的账号没有创建人。** `create_by` / `create_dept` 由当前操作者上下文自动填，而注册
+  发生在登录之前，那时没有操作者，这几列留空。
 - `dept_id` / `avatar` 没有外键，`sys_dept` 和文件表都还没建。
 - `tenant_id` 没有指向 `sys_tenant` 的外键，那张表还没建。默认值 `'000000'` 是 RuoYi 的默认租户。
 - `fe995a5c583b_seed_initial_users.py` 显式初始化 id=1 的超级管理员和两个数据权限测试账号；

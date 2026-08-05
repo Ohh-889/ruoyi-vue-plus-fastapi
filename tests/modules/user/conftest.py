@@ -6,8 +6,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engin
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+from app.core.tenant import DEFAULT_TENANT_ID
 from app.infra.db import Base
-from app.infra.db.tenant import DEFAULT_TENANT_ID
 from app.modules.dept.repository import DeptRepository
 from app.modules.dept.service import DeptService
 from app.modules.user.models import User

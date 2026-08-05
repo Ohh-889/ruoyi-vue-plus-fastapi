@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.pagination import PageResult
 from app.core.security import dummy_verify, hash_password, verify_password
 from app.modules.dept.service import DeptService
 from app.modules.user.exceptions import (
@@ -21,6 +22,7 @@ from app.modules.user.exceptions import (
     UsernameTaken,
     UserNotFound,
 )
+from app.modules.user.listing import UserListFilter, UserListItem
 from app.modules.user.models import User
 from app.modules.user.repository import UserRepository
 
@@ -37,9 +39,12 @@ class AuthenticatedUser:
     tenant_id: str
     username: str
     nickname: str
-    # 部门名，没有部门就是空串。存的是名字不是 id：拿到它的地方（会话、操作日志）都只用来
-    # 显示，各自再去查一次部门表就是同一份数据查三遍。
+    # 部门名，没有部门就是空串。拿到它的地方（会话、操作日志）只用来显示，各自再去查一次
+    # 部门表就是同一份数据查三遍。
     dept_name: str = ""
+    # 部门 id，没挂部门就是 None。审计列 create_dept 记的是它而不是名字：部门改名之后，
+    # 旧数据仍然要指向同一个部门。
+    dept_id: int | None = None
 
 
 def _identity(user: User, dept_name: str = "") -> AuthenticatedUser:
@@ -49,6 +54,7 @@ def _identity(user: User, dept_name: str = "") -> AuthenticatedUser:
         username=user.username,
         nickname=user.nickname,
         dept_name=dept_name,
+        dept_id=user.dept_id,
     )
 
 
@@ -149,6 +155,20 @@ class UserService:
         if not user.is_super_admin:
             raise NotSuperAdmin(user_id)
 
+    async def is_super_admin(self, user_id: int) -> bool:
+        """是不是超管，账号已经不在了也算不是。
+
+        和 `ensure_super_admin` 分成两个方法：那个是门禁，进不去就抛；这个是给"超管能多看到
+        一些东西"用的，那种地方不该靠 try/except 走正常分支。判定同样只看 id，同样是角色
+        模块落地前的过渡。
+        """
+        user = await self._repository.find_by_id(user_id)
+        return user is not None and user.is_super_admin
+
+    async def role_ids_of(self, user_id: int) -> list[int]:
+        """这个人挂着哪些角色。role 模块拿它去查授权，本模块不判角色的状态。"""
+        return await self._repository.find_role_ids(user_id)
+
     async def _with_dept(self, user: User) -> AuthenticatedUser:
         """补上部门名。多一次主键点查，只发生在登录和续签这两条路上。"""
         return _identity(user, await self._depts.name_of(user.dept_id))
@@ -161,6 +181,41 @@ class UserService:
     async def count_in_tenant(self, tenant_id: str) -> int:
         """租户下的用户数。租户模块判人数上限要用它，那边不查用户表。"""
         return await self._repository.count_by_tenant(tenant_id)
+
+    async def list_users(self, criteria: UserListFilter) -> PageResult[UserListItem]:
+        """分页查询当前租户的用户，并批量补齐部门名。"""
+        dept_ids = None
+        if criteria.dept_id is not None:
+            dept_ids = await self._depts.subtree_ids(criteria.dept_id)
+
+        page = await self._repository.page(criteria, dept_ids=dept_ids)
+        names = await self._depts.names_of(
+            {user.dept_id for user in page.records if user.dept_id is not None}
+        )
+        return PageResult(
+            records=[
+                UserListItem(
+                    id=user.id,
+                    tenant_id=user.tenant_id,
+                    dept_id=user.dept_id,
+                    username=user.username,
+                    nickname=user.nickname,
+                    user_type=user.user_type,
+                    email=user.email,
+                    phone=user.phonenumber,
+                    sex=user.sex,
+                    avatar=user.avatar,
+                    status=user.status,
+                    login_ip=user.login_ip,
+                    login_date=user.login_date,
+                    remark=user.remark,
+                    created_at=user.created_at,
+                    dept_name=names.get(user.dept_id, "") if user.dept_id is not None else "",
+                )
+                for user in page.records
+            ],
+            total=page.total,
+        )
 
     async def create(self, *, tenant_id: str, username: str, password: str) -> int:
         """建一个用户，返回落库后的用户 id。

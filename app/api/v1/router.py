@@ -5,7 +5,9 @@ from fastapi import APIRouter
 from app.api.v1.endpoints import general, health, sse, websocket
 from app.modules.auth.api.v1.routes import router as auth_router
 from app.modules.captcha.api.v1.routes import router as captcha_router
+from app.modules.dept.api.v1.routes import router as dept_router
 from app.modules.order.api.v1.routes import router as order_router
+from app.modules.user.api.v1.routes import router as user_router
 
 router = APIRouter()
 # 无主接口（不属于任何业务上下文）
@@ -16,4 +18,6 @@ router.include_router(sse.router)
 # 业务模块：路由定义在模块自己的目录里，这里只负责挂载
 router.include_router(auth_router)
 router.include_router(captcha_router)
+router.include_router(dept_router)
 router.include_router(order_router)
+router.include_router(user_router)

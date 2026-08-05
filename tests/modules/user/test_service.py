@@ -10,7 +10,10 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
+from app.core.pagination import PageWindow
 from app.core.security import verify_password
+from app.modules.dept.models import Dept
+from app.modules.user.constants import SUPER_ADMIN_ID
 from app.modules.user.exceptions import (
     BadCredentials,
     EmailNotRegistered,
@@ -19,7 +22,8 @@ from app.modules.user.exceptions import (
     UsernameTaken,
     UserNotFound,
 )
-from app.modules.user.models import User
+from app.modules.user.listing import UserListFilter
+from app.modules.user.models import User, UserRole
 from app.modules.user.repository import UserRepository
 from app.modules.user.service import UserService
 from app.shared.enums import Status
@@ -141,6 +145,41 @@ async def test_counting_delegates_to_the_repository(
     await async_session.commit()
 
     assert await service.count_in_tenant("000000") == 2
+
+
+async def test_user_list_filters_by_department_subtree_and_batches_names(
+    service: UserService, async_session: AsyncSession
+) -> None:
+    async_session.add_all(
+        [
+            Dept(id=100, tenant_id="000000", ancestors="0", dept_name="总部"),
+            Dept(id=101, tenant_id="000000", ancestors="0,100", dept_name="研发"),
+            Dept(id=200, tenant_id="000000", ancestors="0", dept_name="销售"),
+            make_user(username="alice", dept_id=100),
+            make_user(username="bob", dept_id=101),
+            make_user(username="carol", dept_id=200),
+        ]
+    )
+    await async_session.commit()
+
+    page = await service.list_users(
+        UserListFilter(page=PageWindow(current=1, size=10), dept_id=100)
+    )
+
+    assert page.total == 2
+    assert [(user.username, user.dept_name) for user in page.records] == [
+        ("alice", "总部"),
+        ("bob", "研发"),
+    ]
+
+
+async def test_an_unknown_department_returns_an_empty_user_page(service: UserService) -> None:
+    page = await service.list_users(
+        UserListFilter(page=PageWindow(current=1, size=10), dept_id=999)
+    )
+
+    assert page.total == 0
+    assert page.records == []
 
 
 # --- 登录 -------------------------------------------------------------------
@@ -424,3 +463,46 @@ async def test_a_disabled_account_still_counts_as_having_a_number(
     await with_phone(async_session, status=Status.DISABLED)
 
     assert await service.phone_exists("000000", PHONE) is True
+
+
+# --- 超管判定 -----------------------------------------------------------------
+
+
+async def test_the_first_account_is_the_super_admin(
+    service: UserService, async_session: AsyncSession
+) -> None:
+    async_session.add(make_user(username="admin", id=SUPER_ADMIN_ID))
+    await async_session.commit()
+
+    assert await service.is_super_admin(SUPER_ADMIN_ID) is True
+
+
+async def test_any_other_account_is_not_the_super_admin(
+    service: UserService, async_session: AsyncSession
+) -> None:
+    async_session.add(make_user(id=SUPER_ADMIN_ID + 1))
+    await async_session.commit()
+
+    assert await service.is_super_admin(SUPER_ADMIN_ID + 1) is False
+
+
+async def test_a_vanished_account_is_not_the_super_admin(service: UserService) -> None:
+    """会话还在但账号已经被删了。这里不抛：调用方问的是"要不要多给他看点东西"。"""
+    assert await service.is_super_admin(SUPER_ADMIN_ID) is False
+
+
+# --- 角色 ---------------------------------------------------------------------
+
+
+async def test_an_account_reports_the_roles_it_wears(
+    service: UserService, async_session: AsyncSession
+) -> None:
+    async_session.add(make_user(id=7))
+    async_session.add_all([UserRole(user_id=7, role_id=1), UserRole(user_id=7, role_id=2)])
+    await async_session.commit()
+
+    assert sorted(await service.role_ids_of(7)) == [1, 2]
+
+
+async def test_an_account_without_roles_reports_none(service: UserService) -> None:
+    assert await service.role_ids_of(7) == []

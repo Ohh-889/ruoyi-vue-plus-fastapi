@@ -4,8 +4,8 @@ import pytest
 from sqlalchemy import Engine, create_engine
 from sqlalchemy.orm import Session
 
+from app.core.tenant import DEFAULT_TENANT_ID
 from app.infra.db import Base
-from app.infra.db.tenant import DEFAULT_TENANT_ID
 from app.modules.dept.models import Dept
 
 

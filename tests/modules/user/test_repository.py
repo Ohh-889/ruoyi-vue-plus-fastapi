@@ -8,7 +8,10 @@ from __future__ import annotations
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.pagination import PageWindow, SortDirection, SortItem
+from app.modules.user.listing import UserListFilter
 from app.modules.user.repository import UserRepository
+from app.shared.enums import Status
 
 from .conftest import make_user
 
@@ -67,3 +70,70 @@ async def test_adding_hands_back_the_generated_id(repository: UserRepository) ->
     await repository.add(user)
 
     assert user.id is not None
+
+
+async def test_user_list_filters_and_pages_in_primary_key_order(
+    repository: UserRepository, async_session: AsyncSession
+) -> None:
+    async_session.add_all(
+        [
+            make_user(username="alice", nickname="研发一", status=Status.NORMAL),
+            make_user(username="alicia", nickname="研发二", status=Status.NORMAL),
+            make_user(username="bob", nickname="销售", status=Status.DISABLED),
+        ]
+    )
+    await async_session.commit()
+
+    page = await repository.page(
+        UserListFilter(
+            page=PageWindow(current=2, size=1),
+            username="ali",
+            status=Status.NORMAL,
+        )
+    )
+
+    assert page.total == 2
+    assert [user.username for user in page.records] == ["alicia"]
+
+
+async def test_user_list_respects_department_and_excluded_ids(
+    repository: UserRepository, async_session: AsyncSession
+) -> None:
+    first = make_user(username="alice", dept_id=100)
+    second = make_user(username="bob", dept_id=101)
+    outsider = make_user(username="carol", dept_id=200)
+    async_session.add_all([first, second, outsider])
+    await async_session.commit()
+
+    page = await repository.page(
+        UserListFilter(
+            page=PageWindow(current=1, size=10),
+            exclude_user_ids=(first.id,),
+        ),
+        dept_ids=[100, 101],
+    )
+
+    assert page.total == 1
+    assert [user.username for user in page.records] == ["bob"]
+
+
+async def test_user_list_applies_whitelisted_dynamic_sorting(
+    repository: UserRepository, async_session: AsyncSession
+) -> None:
+    async_session.add_all(
+        [
+            make_user(username="alice"),
+            make_user(username="carol"),
+            make_user(username="bob"),
+        ]
+    )
+    await async_session.commit()
+
+    page = await repository.page(
+        UserListFilter(
+            page=PageWindow(current=1, size=10),
+            sort=(SortItem(field="userName", direction=SortDirection.DESC),),
+        )
+    )
+
+    assert [user.username for user in page.records] == ["carol", "bob", "alice"]

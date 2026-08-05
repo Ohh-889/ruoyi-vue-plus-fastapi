@@ -1,18 +1,36 @@
 """用户表的持久化。
 
-租户隔离和软删除这两个条件没有全局过滤器，每条查询都要自己带上，所以它们只收敛在这个
-文件里，语句就是下面这几条。
+软删除条件没有全局过滤器，每条查询都要自己带上，所以语句只收敛在这个文件里。
 
-租户从参数传进来，不读 ContextVar：注册发生在登录之前，那时调用链上还没有租户上下文。
+租户条件本来是自动补的，这里仍然显式写着并且从参数传进来：认证要先按租户查到人，才谈得上
+"当前租户是谁"，这些语句跑的时候调用链上还没有租户上下文。重复的条件不影响结果。
 """
 
 from __future__ import annotations
 
+from collections.abc import Collection
+
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.pagination import PageResult, SortDirection
 from app.infra.db.mixins import DelFlag
-from app.modules.user.models import User
+from app.infra.db.pagination import paginate_scalars
+from app.modules.user.listing import UserListFilter
+from app.modules.user.models import User, UserRole
+
+_SORT_COLUMNS = {
+    "userId": User.id,
+    "deptId": User.dept_id,
+    "userName": User.username,
+    "nickName": User.nickname,
+    "email": User.email,
+    "phonenumber": User.phonenumber,
+    "sex": User.sex,
+    "status": User.status,
+    "loginDate": User.login_date,
+    "createTime": User.created_at,
+}
 
 
 class UserRepository:
@@ -74,6 +92,11 @@ class UserRepository:
         stmt = select(User).where(User.id == user_id, User.del_flag == DelFlag.EXISTS)
         return await self._session.scalar(stmt)
 
+    async def find_role_ids(self, user_id: int) -> list[int]:
+        """这个人挂着哪些角色。角色停没停用不在这里判，那是 role 上下文的规则。"""
+        stmt = select(UserRole.role_id).where(UserRole.user_id == user_id)
+        return list((await self._session.scalars(stmt)).all())
+
     async def touch_login(self, user_id: int, ip: str | None) -> None:
         """记一次最后登录的 IP 和时间，不提交。
 
@@ -104,6 +127,52 @@ class UserRepository:
             .where(User.tenant_id == tenant_id, User.del_flag == DelFlag.EXISTS)
         )
         return await self._session.scalar(stmt) or 0
+
+    async def page(
+        self,
+        criteria: UserListFilter,
+        *,
+        dept_ids: Collection[int] | None = None,
+    ) -> PageResult[User]:
+        """按管理端条件分页查询当前租户的未删除用户。"""
+        if dept_ids is not None and not dept_ids:
+            return PageResult(records=[], total=0)
+
+        stmt = select(User).where(User.del_flag == DelFlag.EXISTS)
+        if criteria.user_id is not None:
+            stmt = stmt.where(User.id == criteria.user_id)
+        if criteria.user_ids:
+            stmt = stmt.where(User.id.in_(criteria.user_ids))
+        if criteria.exclude_user_ids:
+            stmt = stmt.where(User.id.not_in(criteria.exclude_user_ids))
+        if criteria.username:
+            stmt = stmt.where(User.username.contains(criteria.username, autoescape=True))
+        if criteria.nickname:
+            stmt = stmt.where(User.nickname.contains(criteria.nickname, autoescape=True))
+        if criteria.phone:
+            stmt = stmt.where(User.phonenumber.contains(criteria.phone, autoescape=True))
+        if criteria.status is not None:
+            stmt = stmt.where(User.status == criteria.status)
+        if criteria.created_from is not None:
+            stmt = stmt.where(User.created_at >= criteria.created_from)
+        if criteria.created_to is not None:
+            stmt = stmt.where(User.created_at <= criteria.created_to)
+        if dept_ids is not None:
+            stmt = stmt.where(User.dept_id.in_(dept_ids))
+
+        if criteria.sort:
+            for item in criteria.sort:
+                column = _SORT_COLUMNS[item.field]
+                stmt = stmt.order_by(
+                    column.asc() if item.direction is SortDirection.ASC else column.desc()
+                )
+            # 排序值相同的记录再按主键排，避免翻页时重复或漏行。
+            if all(item.field != "userId" for item in criteria.sort):
+                stmt = stmt.order_by(User.id)
+        else:
+            # 默认行为和 RuoYi 用户列表一致。
+            stmt = stmt.order_by(User.id)
+        return await paginate_scalars(self._session, stmt, criteria.page)
 
     async def add(self, user: User) -> None:
         """写进当前事务，不提交。

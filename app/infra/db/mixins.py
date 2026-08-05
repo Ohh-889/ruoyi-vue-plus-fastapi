@@ -36,9 +36,10 @@ class DelFlag(StrEnum):
 class SoftDeleteMixin:
     """删除标志。
 
-    没有全局过滤器，查询要自己带上 where(X.del_flag == DelFlag.EXISTS)。自动追加条件在
-    join、子查询和关系加载里行为不一致，出问题时的表现是某几行莫名其妙查不到。要收敛就收敛
-    到各模块的 repository，那里还留得住导出、对账这些要看已删除数据的口子。
+    没有全局过滤器，查询要自己带上 where(X.del_flag == DelFlag.EXISTS)。租户条件是自动补的
+    （scoping.py），软删除不跟着走：自动过滤只能作用于 select，作用于 update 会让"把 del_flag
+    置成 1"这次软删除自己把自己过滤掉，而这种一半自动比全手写更容易误判。收敛到各模块的
+    repository，那里还留得住导出、对账这些要看已删除数据的口子。
     """
 
     # 不建单列索引，只有两个值优化器不会走。要索引就在 __table_args__ 里建成复合的。
@@ -57,8 +58,11 @@ class SoftDeleteMixin:
 class AuditMixin:
     """谁在什么时候建的、改的。
 
-    create_dept / create_by / update_by 只建列不自动填，还没有"当前登录用户"这个上下文。
-    等接了登录再补 before_flush 监听器，那时列已经在库里，不用改表。
+    create_dept / create_by / update_by 由 `scoping.py` 的 before_flush 自动填，取的是当前
+    操作者上下文。拿不到操作者时留空，脚本和定时任务写进来的数据就是没有操作人。
+
+    两个时间戳不走那条路，交给数据库的 CURRENT_TIMESTAMP：应用侧算好再写的话，多个节点的
+    时钟差会直接落进这两列。
     """
 
     create_dept: Mapped[int | None] = mapped_column(BigInteger, comment="创建部门")

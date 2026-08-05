@@ -21,6 +21,10 @@ def test_abstract_bases_do_not_create_tables() -> None:
         "sys_user_post",
         "sys_user_role",
         "sys_dept",
+        "sys_menu",
+        "sys_role",
+        "sys_role_dept",
+        "sys_role_menu",
         "sys_tenant",
         "sys_tenant_package",
     }

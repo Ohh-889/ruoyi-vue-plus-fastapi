@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app.api.exception_handlers import register_exception_handlers
+from app.api.ratelimit import RATE_LIMIT_ERROR_MAPPINGS
 from app.api.router import router
 from app.api.sse import router as sse_router
 from app.api.websocket import router as websocket_router
@@ -12,6 +13,7 @@ from app.config import get_settings
 from app.core.exceptions import register_error_mappings
 from app.core.operlog import OperLogRecorder, close_recorder, set_recorder
 from app.infra.db import close_engine, get_engine, get_session_factory
+from app.infra.db.scoping import install_audit_filling, install_tenant_scoping
 from app.infra.mail import MAIL_ERROR_MAPPINGS, get_mailer
 from app.infra.realtime import close_realtime, start_realtime
 from app.infra.redis import close_redis_client, get_redis_client
@@ -42,6 +44,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     get_sms_sender()  # 同理：认不出的 SMS_PROVIDER 要在启动时炸而不是等第一条验证码
     # 只能暴露连接串本身的语法错误：建引擎不连接，连不上要等第一条 SQL
     get_engine()
+    # ORM 的自动拼接。审计列什么部署都要填；租户条件只有多租户部署才补，单租户装了也是
+    # 每条语句多补一个恒真的 tenant_id = '000000'。
+    install_audit_filling()
+    if settings.tenant_enabled:
+        install_tenant_scoping()
     # 操作日志落库。放在这里而不是 import 期：sink 要拿会话工厂，而工厂要先有引擎。
     set_recorder(OperLogRecorder(DbSink(get_session_factory())))
     await start_realtime(redis)
@@ -75,6 +82,7 @@ register_error_mappings(CLIENT_ERROR_MAPPINGS)
 register_error_mappings(EMAIL_CODE_ERROR_MAPPINGS)
 register_error_mappings(SMS_ERROR_MAPPINGS)
 register_error_mappings(SMS_CODE_ERROR_MAPPINGS)
+register_error_mappings(RATE_LIMIT_ERROR_MAPPINGS)
 register_exception_handlers(app)
 
 

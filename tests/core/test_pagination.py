@@ -1,7 +1,17 @@
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from app.core.pagination import Page, PageQuery
+from app.core.pagination import (
+    Page,
+    PageQuery,
+    PageResult,
+    PageWindow,
+    RuoYiBaseQuery,
+    RuoYiPageQuery,
+    SortablePageQuery,
+    SortDirection,
+    SortItem,
+)
 
 
 class Item(BaseModel):
@@ -44,3 +54,91 @@ def test_defaults_are_usable_without_any_query_string() -> None:
     query = PageQuery()
 
     assert (query.current, query.size, query.offset) == (1, 10, 0)
+
+
+def test_query_converts_to_an_internal_window() -> None:
+    window = PageQuery(current=3, size=20).to_window()
+
+    assert window == PageWindow(current=3, size=20)
+    assert window.offset == 40
+
+
+@pytest.mark.parametrize(("current", "size"), [(0, 10), (1, 0)])
+def test_internal_windows_reject_non_positive_values(current: int, size: int) -> None:
+    with pytest.raises(ValueError):
+        PageWindow(current=current, size=size)
+
+
+def test_page_result_maps_records_without_changing_the_total() -> None:
+    result = PageResult(records=[1, 2], total=7)
+
+    mapped = result.map(lambda value: str(value))
+
+    assert mapped == PageResult(records=["1", "2"], total=7)
+
+
+def test_page_builds_from_an_internal_result() -> None:
+    query = PageQuery(current=2, size=5)
+
+    page = Page.from_result(PageResult(records=[Item(name="书")], total=8), query=query)
+
+    assert (page.current, page.size, page.total) == (2, 5, 8)
+
+
+def test_one_sort_direction_applies_to_every_field() -> None:
+    query = SortablePageQuery(orderByColumn="userName,createTime", isAsc="desc")
+
+    assert query.to_sort() == (
+        SortItem(field="userName", direction=SortDirection.DESC),
+        SortItem(field="createTime", direction=SortDirection.DESC),
+    )
+
+
+def test_frontend_sort_direction_names_are_accepted() -> None:
+    query = SortablePageQuery(
+        orderByColumn="userName,createTime",
+        isAsc="ascending,descending",
+    )
+
+    assert [item.direction for item in query.to_sort()] == [
+        SortDirection.ASC,
+        SortDirection.DESC,
+    ]
+
+
+def test_ruoyi_page_names_are_normalized_to_the_shared_window() -> None:
+    query = RuoYiPageQuery(pageNum=3, pageSize=20)
+
+    assert (query.current, query.size, query.offset) == (3, 20, 40)
+
+
+def test_ruoyi_base_entity_date_params_are_supported() -> None:
+    query = RuoYiBaseQuery(
+        **{
+            "params[beginTime]": "2026-08-01T00:00:00Z",
+            "params[endTime]": "2026-08-31T23:59:59Z",
+        }
+    )
+
+    assert query.range_begin is not None
+    assert query.range_end is not None
+
+
+def test_conflicting_native_and_ruoyi_page_names_are_rejected() -> None:
+    with pytest.raises(ValidationError, match="current 和 pageNum 不能冲突"):
+        RuoYiPageQuery(current=2, pageNum=3)
+
+
+@pytest.mark.parametrize(
+    ("order_by", "direction"),
+    [
+        ("userName", None),
+        (None, "asc"),
+        ("userName,createTime", "asc,desc,asc"),
+        ("userName", "sideways"),
+        ("userName desc", "asc"),
+    ],
+)
+def test_invalid_sort_protocol_is_rejected(order_by: str | None, direction: str | None) -> None:
+    with pytest.raises(ValidationError):
+        SortablePageQuery(orderByColumn=order_by, isAsc=direction)

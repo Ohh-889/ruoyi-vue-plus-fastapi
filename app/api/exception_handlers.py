@@ -32,6 +32,7 @@ from app.core.exceptions import (
     ErrorMapping,
     public_message_for,
     resolve_error_mapping,
+    retry_after_for,
 )
 from app.core.response import R
 from app.core.validation import VALIDATION_STATUS_CODE, validation_details
@@ -54,7 +55,7 @@ async def handle_mapped_error(request: Request, exc: Exception) -> JSONResponse:
         mapping.status_code,
         mapping.business_code,
         public_message_for(exc, mapping),
-        headers=_headers(mapping),
+        headers=_headers(exc, mapping),
     )
 
 
@@ -130,10 +131,11 @@ def _log(request: Request, exc: Exception, mapping: ErrorMapping) -> None:
         )
 
 
-def _headers(mapping: ErrorMapping) -> dict[str, str] | None:
-    if mapping.retry_after is None:
+def _headers(exc: Exception, mapping: ErrorMapping) -> dict[str, str] | None:
+    retry_after = retry_after_for(exc, mapping)
+    if retry_after is None:
         return None
-    return {"Retry-After": str(mapping.retry_after)}
+    return {"Retry-After": str(retry_after)}
 
 
 def register_exception_handlers(app: FastAPI) -> None:

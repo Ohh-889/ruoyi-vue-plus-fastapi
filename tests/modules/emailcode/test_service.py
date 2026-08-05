@@ -6,7 +6,7 @@ import pytest
 from aiosmtplib import SMTPConnectError
 
 from app.infra.mail import MailDeliveryError
-from app.modules.emailcode.constants import CODE_LENGTH
+from app.modules.emailcode.constants import CODE_LENGTH, COOLDOWN_NAMESPACE
 from app.modules.emailcode.exceptions import (
     EmailCodeExpired,
     EmailCodeMismatch,
@@ -14,6 +14,7 @@ from app.modules.emailcode.exceptions import (
 )
 from app.modules.emailcode.service import EmailCodeService
 from tests.infra.mail.conftest import RecordingTransport
+from tests.infra.redis.conftest import FakePrefixedRedis
 
 from .conftest import EMAIL, RESEND_INTERVAL, code_in
 
@@ -159,6 +160,19 @@ async def test_the_refusal_says_how_long_to_wait(service: EmailCodeService) -> N
         await service.send(EMAIL)
 
     assert caught.value.retry_after_seconds == int(RESEND_INTERVAL.total_seconds())
+
+
+async def test_the_refusal_counts_down_instead_of_repeating_the_interval(
+    service: EmailCodeService, redis: FakePrefixedRedis
+) -> None:
+    """回归：报的是这次还要等多久，不是一个周期有多长。前端拿它做倒计时按钮。"""
+    await service.send(EMAIL)
+    await redis.expire(f"{COOLDOWN_NAMESPACE}:{EMAIL}", 10)
+
+    with pytest.raises(EmailCodeTooFrequent) as caught:
+        await service.send(EMAIL)
+
+    assert caught.value.retry_after_seconds == 10
 
 
 async def test_the_cooldown_is_per_address(

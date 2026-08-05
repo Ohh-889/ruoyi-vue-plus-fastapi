@@ -74,9 +74,15 @@ class Settings(BaseSettings):
     realtime_redis_enabled: bool = True
     realtime_redis_channel: str = "global:websocket"
 
-    # 操作日志的 IP 是否信任 X-Forwarded-For。该头客户端可伪造，只有确认前面挂了会覆写它的
-    # 可信代理时才打开，否则审计日志里的 IP 不可信。
-    oper_log_trust_proxy: bool = False
+    # 取客户端 IP 时是否信任 X-Forwarded-For。该头客户端可伪造，只有确认前面挂了会覆写它的
+    # 可信代理时才打开，否则审计日志里的 IP 不可信，按 IP 的限流也能被换个头绕开。
+    # 操作日志和接口限流共用这一个判断，两处必须一致：一处信一处不信的话，日志记下的 IP
+    # 和限流拦的 IP 不是同一个东西，出事时对不上。
+    trust_proxy: bool = False
+
+    # 接口限流总开关。关掉后挂了 rate_limit 依赖的接口不再计数，直接放行。压测和本地开发
+    # 可以关，生产环境关掉等于登录、发码、注册这些接口失去次数限制。
+    rate_limit_enabled: bool = True
 
     # 接口传输加解密。只有标了 @api_encrypt 的接口参与，标了就必须配好密钥，否则启动失败。
     # 这个头名是和前端约定的契约，两边要一起改。
@@ -97,6 +103,15 @@ class Settings(BaseSettings):
     # sys_config 的 sys.account.registerUser，可以按租户配；这里是全局的，配置模块落地后
     # 再细化。
     register_enabled: bool = False
+
+    # 这个部署是不是多租户。默认关闭：关着时 GET /auth/tenant/list 只回一个
+    # tenant_enabled=false，前端不显示租户下拉框，所有人都登默认租户。
+    #
+    # 它同时控制数据隔离：开着时 app/infra/db/scoping.py 会给每条 ORM 查询自动补
+    # tenant_id 条件，关着时不补——单租户部署里所有数据都落在默认租户下，补了也是恒真。
+    # 已经装过数据的部署不要从开改成关：关掉之后按租户隔离的接口会把所有租户的数据一起
+    # 返回，而这不会有任何地方报错。
+    tenant_enabled: bool = False
 
     # 图形验证码。关掉后 GET /auth/code 只回一个 captcha_enabled=false，不出图也不写 redis，
     # 前端据此不显示验证码输入框。关掉等于登录接口失去了唯一的机器人防线，只在内网部署

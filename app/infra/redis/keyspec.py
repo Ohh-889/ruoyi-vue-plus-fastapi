@@ -5,6 +5,9 @@
 
 未登记的命令一律抛 UnmappedCommandError，不原样放行。放行会把 key 静默写到没有前缀的
 地方，等发现时数据已经脏了。报错很吵，但错在开发期，不会带到线上。
+
+pub/sub 的频道名走同一张表。频道和 keyspace 是两套命名空间，但共用一个 redis 的两套部署
+必须互相收不到对方的消息，所以它也得带前缀。
 """
 
 from __future__ import annotations
@@ -42,13 +45,19 @@ _MULTI_KEY_COMMANDS = """
     SINTER SUNION SDIFF SINTERCARD PFCOUNT
 """
 
+# pub/sub：频道名（PSUBSCRIBE 是频道模式）从 args[1] 起变长排列。
+# 不带参数的 UNSUBSCRIBE / PUNSUBSCRIBE 表示退订全部，切片为空，天然不受影响。
+_CHANNEL_COMMANDS = """
+    SUBSCRIBE UNSUBSCRIBE PSUBSCRIBE PUNSUBSCRIBE
+"""
+# 没登记 SSUBSCRIBE / SPUBLISH：那是 redis 集群的分片 pub/sub，本项目还没用到。
+
 # 不带 key 的命令：连接握手（AUTH/HELLO/SELECT）走的是 connection.send_command，
 # 不经过这里，所以不必登记；这里只列业务代码会直接调到的。
 _NO_KEY_COMMANDS = """
     PING ECHO INFO DBSIZE TIME LASTSAVE
     FLUSHDB FLUSHALL
     MULTI EXEC DISCARD UNWATCH
-    PUBLISH
 """
 
 # 多词命令，redis-py 会把 "SCRIPT LOAD" 这样整串作为 args[0] 传进来。
@@ -69,6 +78,8 @@ _NO_KEY_MULTIWORD = [
 KEY_SPEC: dict[str, KeySpec | None] = {
     **dict.fromkeys(_SINGLE_KEY_COMMANDS.split(), _ONE),
     **dict.fromkeys(_MULTI_KEY_COMMANDS.split(), _ALL),
+    **dict.fromkeys(_CHANNEL_COMMANDS.split(), _ALL),
+    "PUBLISH": _ONE,
     **dict.fromkeys(("MSET", "MSETNX"), _PAIRS),
     **dict.fromkeys(("RENAME", "RENAMENX", "SMOVE", "COPY", "LMOVE", "RPOPLPUSH"), _TWO),
     **dict.fromkeys(_NO_KEY_COMMANDS.split(), None),

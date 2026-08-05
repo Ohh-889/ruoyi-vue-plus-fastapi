@@ -24,9 +24,12 @@ class GrantType(StrEnum):
 
 
 # 令牌在 redis 里的命名空间，真实 key 还会带上客户端的全局前缀。
-KEY_NAMESPACE = "auth"
+# global 开头表示不按租户隔离：这些 key 在登录之前就要写（那时还不知道租户是谁），而强退、
+# 在线列表这些管理接口是带着租户上下文来读它们的，跟着租户走就会读不到。
+KEY_NAMESPACE = "global:auth"
 # 登录失败计数的命名空间，和令牌分开：一个按摘要存、一个按身份存，混在一起扫不出来。
-LOCKOUT_KEY_NAMESPACE = "auth:login-fail"
+# 租户已经拼在 key 里（见 lockout.py），不需要再按租户隔离一次。
+LOCKOUT_KEY_NAMESPACE = "global:auth:login-fail"
 
 # 注册表单的账号名长度，和 RuoYi RegisterBody 一致。sys_user.username 列宽 64，比这里宽
 # 得多，软删除归档要往名字后面接 `#<id>`，得留出余量。

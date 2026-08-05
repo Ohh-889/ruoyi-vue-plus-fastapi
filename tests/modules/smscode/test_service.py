@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import pytest
 
-from app.modules.smscode.constants import CODE_LENGTH
+from app.modules.smscode.constants import CODE_LENGTH, COOLDOWN_NAMESPACE
 from app.modules.smscode.exceptions import SmsCodeExpired, SmsCodeMismatch, SmsCodeTooFrequent
 from app.modules.smscode.service import SmsCodeService
+from tests.infra.redis.conftest import FakePrefixedRedis
 from tests.infra.sms.conftest import RecordingTransport
 
 from .conftest import OTHER_PHONE, PHONE, RESEND_INTERVAL, TEMPLATE_ID, code_in
@@ -149,6 +150,19 @@ async def test_the_refusal_says_how_long_to_wait(service: SmsCodeService) -> Non
         await service.send(PHONE)
 
     assert caught.value.retry_after_seconds == int(RESEND_INTERVAL.total_seconds())
+
+
+async def test_the_refusal_counts_down_instead_of_repeating_the_interval(
+    service: SmsCodeService, redis: FakePrefixedRedis
+) -> None:
+    """回归：报的是这次还要等多久，不是一个周期有多长。前端拿它做倒计时按钮。"""
+    await service.send(PHONE)
+    await redis.expire(f"{COOLDOWN_NAMESPACE}:{PHONE}", 10)
+
+    with pytest.raises(SmsCodeTooFrequent) as caught:
+        await service.send(PHONE)
+
+    assert caught.value.retry_after_seconds == 10
 
 
 async def test_the_cooldown_is_per_number(

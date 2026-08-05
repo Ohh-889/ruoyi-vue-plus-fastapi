@@ -26,7 +26,8 @@ import logging
 from datetime import datetime, time, timedelta
 from enum import StrEnum
 
-from app.infra.redis.client import PrefixedRedis, get_redis_client
+from app.infra.redis.client import PrefixedRedis
+from app.infra.redis.counter import incr_with_ttl
 
 logger = logging.getLogger(__name__)
 
@@ -37,20 +38,6 @@ _KEY_NAMESPACE = "seq"
 # 否则它会从 1 重新开始，发出重复单号。一小时远超正常 NTP 误差，代价只是每个周期多留一个
 # 几十字节的 key 一小时。
 _TTL_MARGIN = timedelta(hours=1)
-
-# INCR 和 PEXPIRE 必须原子：分两条命令发，进程在中间挂掉就留下一个永不过期的计数器。
-# 只在计数器刚创建（value == 1）时设置过期时间，避免把 TTL 变成滑动的；PTTL < 0 是兜底，
-# 防止有人手工建了个没有 TTL 的同名 key 导致它永远漏在那里。
-_INCR_WITH_TTL = """
-local ttl = tonumber(ARGV[1])
-local value = redis.call('INCR', KEYS[1])
-if ttl > 0 and (value == 1 or redis.call('PTTL', KEYS[1]) < 0) then
-    redis.call('PEXPIRE', KEYS[1], ttl)
-end
-return value
-"""
-# 用 EVAL 而不是 EVALSHA：脚本两百来字节，发号又不是热点路径，为省这点带宽引一层脚本缓存
-# 不划算。真成瓶颈了再换 register_script。
 
 
 class Period(StrEnum):
@@ -96,20 +83,18 @@ async def next_value(
     ttl: timedelta | None,
     client: PrefixedRedis | None = None,
 ) -> int:
-    """把 key 上的计数器加一并返回，从 1 开始。
+    """把 seq: 命名空间下 key 上的计数器加一并返回，从 1 开始。
 
     ttl 只在计数器创建时生效，后续发号不会续期。想要固定活多久就传 timedelta，
     想要永不过期传 None（那样 key 会一直留在 redis 里，请自己想清楚谁来清理）。
 
     这是 `next_serial` 的底层原语，也可以直接用来做"每日下单次数"一类的限额计数。
+    不想落在 seq: 下面、或者要滑动过期的计数，直接用 `app.infra.redis.counter`。
     """
     if not key:
         raise ValueError("key 不能为空，空 key 会让所有调用方共用 seq: 这一个计数器")
 
-    redis = client or get_redis_client()
-    ttl_ms = int(ttl.total_seconds() * 1000) if ttl is not None else -1
-    value = await redis.eval(_INCR_WITH_TTL, 1, f"{_KEY_NAMESPACE}:{key}", ttl_ms)
-    return int(value)
+    return await incr_with_ttl(f"{_KEY_NAMESPACE}:{key}", ttl=ttl, client=client)
 
 
 async def next_serial(

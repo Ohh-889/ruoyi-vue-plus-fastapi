@@ -4,6 +4,9 @@
 API，key 散落在各命令的不同参数位置上，没有统一的 "name" 概念，所以需要一张表显式登记
 每个命令的 key 位置。那张表在 keyspec.py，这里只负责按它改写参数。
 
+开了 TENANT_ENABLED 的话前缀里还有一段租户号，取自当前租户上下文，对齐 RuoYi 的
+TenantKeyPrefixHandler。`global:` 开头的 key 不跟着租户走，判据见 GLOBAL_KEY_PREFIX。
+
 另外提供两个 redis-py 没有、但业务反复要写的能力：
 
 - `set_json` / `get_json` / `get_model`：redis 只认 str/bytes/int，存结构化数据得自己
@@ -13,9 +16,9 @@ API，key 散落在各命令的不同参数位置上，没有统一的 "name" �
 - `delete_by_pattern`：按模式批量删。必须用 SCAN 分批 UNLINK，不能图省事用 KEYS + DEL，
   原因见该方法的 docstring。
 
-这三个类没有拆到各自的文件里：它们是同一个机制的三块（`PrefixedRedis.pipeline()` 直接
-构造 `PrefixedPipeline`，两者共用 `_KeyPrefixMixin`），拆开只会让"key 怎么加前缀"这一件
-事散在三个文件里，还要为循环 import 绕路。
+这几个类没有拆到各自的文件里：它们是同一个机制的几块（`PrefixedRedis` 直接构造
+`PrefixedPipeline` 和 `PrefixedPubSub`，都共用 `_KeyPrefixMixin`），拆开只会让"key 怎么
+加前缀"这一件事散在几个文件里，还要为循环 import 绕路。
 """
 
 from __future__ import annotations
@@ -26,10 +29,12 @@ from typing import Any
 
 from pydantic import BaseModel
 from redis.asyncio import Redis
-from redis.asyncio.client import Pipeline
+from redis.asyncio.client import Pipeline, PubSub
 from redis.typing import EncodableT
+from redis.utils import str_if_bytes
 
 from app.config import get_settings
+from app.core.tenant import get_current_tenant_id
 from app.infra.redis.codec import json_default
 from app.infra.redis.keyspec import (
     KEY_SPEC,
@@ -38,6 +43,28 @@ from app.infra.redis.keyspec import (
     SCRIPT_COMMANDS,
     UnmappedCommandError,
 )
+
+# 不做租户隔离的 key 用它开头，对齐 RuoYi 的 GlobalConstants.GLOBAL_REDIS_KEY。
+# 判据是这个 key 会不会在"还不知道租户是谁"的时候被读写：会话、验证码、登录失败计数都在
+# 登录前就要用，跟着租户走会让登录后的管理接口找不到登录前写下的东西。
+GLOBAL_KEY_PREFIX = "global:"
+
+
+def _is_global(key: Any) -> bool:
+    if isinstance(key, memoryview):
+        key = key.tobytes()
+    if isinstance(key, bytes):
+        return key.startswith(GLOBAL_KEY_PREFIX.encode())
+    return str(key).startswith(GLOBAL_KEY_PREFIX)
+
+
+def _lstrip(key: Any, prefix: str) -> Any:
+    if not prefix:
+        return key
+    marker: Any = prefix.encode() if isinstance(key, bytes) else prefix
+    if isinstance(key, str | bytes) and key.startswith(marker):
+        return key[len(marker) :]
+    return key
 
 
 class _KeyPrefixMixin:
@@ -48,19 +75,41 @@ class _KeyPrefixMixin:
     """
 
     _prefix: str = ""
+    _tenant_aware: bool = False
+
+    def _full_prefix(self) -> str:
+        """这次调用要加的前缀，多租户部署下带上租户段。
+
+        对齐 RuoYi 的 TenantKeyPrefixHandler：没有租户上下文就退回只加项目前缀，登录、发码
+        这些拿到身份之前的操作因此读写的是同一批 key。GLOBAL_KEY_PREFIX 开头的 key 一律不
+        隔离，会话和验证码走这条路——它们在登录前写入、在登录后（强退、在线列表）被读到，
+        跟着上下文变前缀就会读不到自己刚写的东西。
+        """
+        if not self._tenant_aware:
+            return self._prefix
+        tenant_id = get_current_tenant_id()
+        if tenant_id is None:
+            return self._prefix
+        return f"{self._prefix}{tenant_id}:"
 
     def _map(self, key: EncodableT) -> EncodableT:
+        prefix = self._prefix if _is_global(key) else self._full_prefix()
         if isinstance(key, bytes):
-            return self._prefix.encode() + key
+            return prefix.encode() + key
         if isinstance(key, memoryview):
-            return self._prefix.encode() + key.tobytes()
-        return f"{self._prefix}{key}"
+            return prefix.encode() + key.tobytes()
+        return f"{prefix}{key}"
 
     def _unmap(self, key: Any) -> Any:
-        prefix: Any = self._prefix.encode() if isinstance(key, bytes) else self._prefix
-        if isinstance(key, str | bytes) and key.startswith(prefix):
-            return key[len(prefix) :]
-        return key
+        # 先剥项目前缀再剥租户段：SCAN 回来的 key 带着写进去时的那一层，而那一层未必是本次
+        # 调用会加的（扫全局 key 时就不带租户段）。
+        stripped = _lstrip(key, self._prefix)
+        if not self._tenant_aware:
+            return stripped
+        tenant_id = get_current_tenant_id()
+        if tenant_id is None or _is_global(stripped):
+            return stripped
+        return _lstrip(stripped, f"{tenant_id}:")
 
     def _map_args(self, args: tuple[Any, ...]) -> tuple[list[Any], bool]:
         """返回改写后的 args，以及返回值是否需要 unmap。"""
@@ -122,22 +171,63 @@ class PrefixedPipeline(_KeyPrefixMixin, Pipeline):
         return super().execute_command(*pieces, **kwargs)
 
 
+class PrefixedPubSub(_KeyPrefixMixin, PubSub):
+    """PubSub 自己持有连接、自己发命令，不经过 Redis.execute_command，必须单独包一层。
+
+    收到的消息要先把频道名还原成不带前缀的，再交给 redis-py 的原逻辑。除了让调用方看到
+    自己订阅时用的那个名字，更要紧的是 redis-py 拿它在 `self.channels` 里查回调、在退订时
+    销账：对不上会让退订销不掉，重连后又把已经退订的频道订回来。
+    """
+
+    async def execute_command(self, *args: Any) -> Any:
+        if not self._prefix:
+            return await super().execute_command(*args)
+        pieces, _ = self._map_args(args)
+        return await super().execute_command(*pieces)
+
+    async def handle_message(self, response: Any, ignore_subscribe_messages: bool = False) -> Any:
+        if self._prefix and isinstance(response, list) and len(response) >= 2:
+            response = self._unmap_message(response)
+        return await super().handle_message(response, ignore_subscribe_messages)
+
+    def _unmap_message(self, response: list[Any]) -> list[Any]:
+        message_type = str_if_bytes(response[0])
+        if message_type == "pong":
+            # pong 的第二个元素是 PING 带的那段 payload，不是频道名
+            return response
+        pieces = list(response)
+        pieces[1] = self._unmap(pieces[1])
+        if message_type == "pmessage":
+            # pmessage 是 [类型, 匹配上的频道模式, 真实频道, 数据]，两个都要还原
+            pieces[2] = self._unmap(pieces[2])
+        return pieces
+
+
 class PrefixedRedis(_KeyPrefixMixin, Redis):
     """key 自动带前缀的 Redis 客户端。
 
     >>> redis = PrefixedRedis.from_url("redis://localhost", key_prefix="skroc")
     >>> await redis.set("sess:abc", "v")   # 实际写入 skroc:sess:abc
+
+    开了 tenant_aware 且当前租户是 000007 时，同一句写的是 skroc:000007:sess:abc；
+    key 换成 global:sess:abc 则不带租户段。
     """
 
-    def __init__(self, *args: Any, key_prefix: str = "", **kwargs: Any) -> None:
+    def __init__(
+        self, *args: Any, key_prefix: str = "", tenant_aware: bool = False, **kwargs: Any
+    ) -> None:
         super().__init__(*args, **kwargs)
         self._prefix = f"{key_prefix.rstrip(':')}:" if key_prefix else ""
+        self._tenant_aware = tenant_aware
 
     @classmethod
-    def from_url(cls, url: str, key_prefix: str = "", **kwargs: Any) -> PrefixedRedis:
-        # 父类的 from_url 会把 **kwargs 原样转给 ConnectionPool，key_prefix 得先摘出来。
+    def from_url(
+        cls, url: str, key_prefix: str = "", tenant_aware: bool = False, **kwargs: Any
+    ) -> PrefixedRedis:
+        # 父类的 from_url 会把 **kwargs 原样转给 ConnectionPool，这两个得先摘出来。
         client = super().from_url(url, **kwargs)
         client._prefix = f"{key_prefix.rstrip(':')}:" if key_prefix else ""
+        client._tenant_aware = tenant_aware
         return client
 
     async def execute_command(self, *args: Any, **options: Any) -> Any:
@@ -154,7 +244,16 @@ class PrefixedRedis(_KeyPrefixMixin, Redis):
             self.connection_pool, self.response_callbacks, transaction, shard_hint
         )
         pipe._prefix = self._prefix
+        pipe._tenant_aware = self._tenant_aware
         return pipe
+
+    def pubsub(self, **kwargs: Any) -> PrefixedPubSub:
+        pubsub = PrefixedPubSub(
+            self.connection_pool, event_dispatcher=self._event_dispatcher, **kwargs
+        )
+        pubsub._prefix = self._prefix
+        pubsub._tenant_aware = self._tenant_aware
+        return pubsub
 
     # --- JSON 存取 ---------------------------------------------------------
 
@@ -255,6 +354,8 @@ def get_redis_client() -> PrefixedRedis:
         _client = PrefixedRedis.from_url(
             settings.redis_url,
             key_prefix=settings.redis_prefix,
+            # 单租户部署不加租户段：所有数据都在默认租户下，加了只是让每个 key 长 7 个字节。
+            tenant_aware=settings.tenant_enabled,
             decode_responses=settings.redis_decode_responses,
         )
     return _client

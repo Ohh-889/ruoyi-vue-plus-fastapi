@@ -16,6 +16,7 @@ from datetime import timedelta
 
 from app.core.exceptions import resolve_error_mapping
 from app.infra.redis import PrefixedRedis
+from app.infra.redis.counter import incr_with_ttl
 from app.modules.auth.constants import LOCKOUT_KEY_NAMESPACE
 from app.modules.auth.exceptions import AccountLocked
 
@@ -53,12 +54,18 @@ class LoginLockout:
         每次失败都重设 TTL，所以"最后一次错误之后安静满 lockTime"才解锁，而不是"第一次错误
         之后满 lockTime"。后者会让攻击者卡着窗口边缘一直试下去。RuoYi 也是每次重设。
 
+        计数和续期走同一条命令：分两条发的话，进程在中间挂掉就留下一个没有 TTL 的计数器，
+        那个账号会被永久锁死，只能人工进 redis 删 key。
+
         达到上限时立刻抛，不等下一次请求：让攻击者用完最后一次机会还得到一个"密码错误"的
         回答，等于白送一次试探。
         """
-        key = self._key(tenant_id, identity)
-        failures = await self._redis.incr(key)
-        await self._redis.expire(key, self._lock_ttl)
+        failures = await incr_with_ttl(
+            self._key(tenant_id, identity),
+            ttl=self._lock_ttl,
+            renew=True,
+            client=self._redis,
+        )
         if failures >= self._max_attempts:
             raise AccountLocked(identity, self._lock_minutes)
 

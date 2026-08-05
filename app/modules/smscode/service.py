@@ -26,13 +26,11 @@ class SmsCodeService:
         *,
         template_id: str,
         ttl: timedelta,
-        resend_interval: timedelta,
     ) -> None:
         self._repository = repository
         self._sender = sender
         self._template_id = template_id
         self._ttl = ttl
-        self._resend_interval = resend_interval
 
     async def send(self, phone: str) -> None:
         """出一个码，存进 redis 再发出去。
@@ -47,7 +45,7 @@ class SmsCodeService:
         号码就成了不限速的重试入口。
         """
         if not await self._repository.start_cooldown(phone):
-            raise SmsCodeTooFrequent(phone, int(self._resend_interval.total_seconds()))
+            raise SmsCodeTooFrequent(phone, await self._repository.cooldown_left(phone))
 
         code = _new_code()
         await self._repository.save(phone, code)

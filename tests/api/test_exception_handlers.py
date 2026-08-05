@@ -41,6 +41,13 @@ def app() -> FastAPI:
     async def wrong_type() -> dict[str, str]:
         raise ResponseError("WRONGTYPE Operation against a key holding the wrong kind of value")
 
+    @application.get("/cooling-down")
+    async def cooling_down() -> dict[str, str]:
+        # 冷却和限流的等待时间按每次请求算，映射表里那个固定值填不出来
+        exc = LockNotOwnedError("还要等一会儿")
+        exc.retry_after_seconds = 30  # type: ignore[attr-defined]
+        raise exc
+
     @application.get("/unmapped")
     async def unmapped() -> dict[str, str]:
         raise ValueError("跟 redis 无关")
@@ -92,6 +99,13 @@ async def test_retryable_failures_send_retry_after(client: AsyncClient) -> None:
 
 async def test_non_retryable_failure_sends_no_retry_after(client: AsyncClient) -> None:
     assert "retry-after" not in (await client.get("/wrong-type")).headers
+
+
+async def test_an_exception_can_compute_its_own_retry_after(client: AsyncClient) -> None:
+    """回归：算好的秒数挂在异常实例上就该盖掉映射表里那个固定值（这里是 1）。"""
+    response = await client.get("/cooling-down")
+
+    assert response.headers["retry-after"] == "30"
 
 
 async def test_response_never_leaks_the_internal_address(client: AsyncClient) -> None:

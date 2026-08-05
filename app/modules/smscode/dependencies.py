@@ -34,7 +34,6 @@ def get_sms_code_service(
         sender,
         template_id=get_settings().sms_login_template_id,
         ttl=_ttl(),
-        resend_interval=_resend_interval(),
     )
 
 

@@ -48,8 +48,8 @@ EMAIL_CODE_ERROR_MAPPINGS: dict[type[Exception], ErrorMapping] = {
     EmailCodeExpired: ErrorMapping(HTTPStatus.BAD_REQUEST, "验证码已失效，请重新获取"),
     EmailCodeMismatch: ErrorMapping(HTTPStatus.BAD_REQUEST, "验证码错误，请重新获取"),
     # 429 而不是 400：请求本身没毛病，是发得太密了，等一会儿同样的请求就能成功。
-    # 不给 Retry-After：这张表是静态的，而重发间隔是配置项，写死会和实际配置对不上。
-    # 秒数记在异常里，等异常处理器支持按实例算 Retry-After 时接上。
+    # 表里不填 Retry-After：还要等几秒取决于上一封发出去多久，异常实例上的
+    # retry_after_seconds 会盖掉这里，见 core.exceptions.retry_after_for。
     EmailCodeTooFrequent: ErrorMapping(
         HTTPStatus.TOO_MANY_REQUESTS, "验证码发送过于频繁，请稍后再试"
     ),

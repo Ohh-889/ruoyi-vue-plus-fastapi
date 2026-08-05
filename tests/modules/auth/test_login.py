@@ -885,7 +885,7 @@ async def test_refreshing_a_device_that_is_gone_is_refused(
     """刷新令牌还在、设备却没了，只可能是踢人正好落在续签中间。这时候不许把设备签回来。"""
     token = await service.login(a_login())
     sid = (await service.resolve(token.access_token)).sid
-    await raw.delete(f"{PREFIX}:auth:device:{sid}")
+    await raw.delete(f"{PREFIX}:global:auth:device:{sid}")
 
     with pytest.raises(DeviceKicked):
         await service.refresh(token.refresh_token)
@@ -1069,7 +1069,7 @@ async def test_a_kicked_device_does_not_come_back_through_last_seen(
 
     await service.kick_device(me, phone_sid)
 
-    assert await raw.exists(f"{PREFIX}:auth:seen:{phone_sid}") == 0
+    assert await raw.exists(f"{PREFIX}:global:auth:seen:{phone_sid}") == 0
     assert [d.sid for d in await service.list_devices(me)] == [me.sid]
 
 

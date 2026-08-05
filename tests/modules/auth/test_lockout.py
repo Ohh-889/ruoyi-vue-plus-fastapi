@@ -1,7 +1,8 @@
 """连错锁定：什么算一次"输错"，什么不算。
 
-跑的是整条登录路径而不是 `LoginLockout` 自己，因为这块唯一容易错的地方是 `guard()` 圈住了
-哪几步——单独测计数器不会发现"账号停用被算成一次输错密码"。
+"什么算一次输错"跑的是整条登录路径而不是 `LoginLockout` 自己，因为这块唯一容易错的地方是
+`guard()` 圈住了哪几步——单独测计数器不会发现"账号停用被算成一次输错密码"。文件末尾那几条
+测的是计数器怎么落地（有没有过期时间、窗口怎么滑），走 `guard()` 就够。
 
 计数器是真的（fakeredis），用户模块是替身。
 """
@@ -10,12 +11,15 @@ from __future__ import annotations
 
 import pytest
 
+from app.modules.auth.constants import LOCKOUT_KEY_NAMESPACE
 from app.modules.auth.exceptions import AccountLocked
 from app.modules.auth.journal import failure_message
+from app.modules.auth.lockout import LoginLockout
 from app.modules.auth.repository import TokenRepository
 from app.modules.auth.service import AuthService
 from app.modules.captcha.exceptions import CaptchaMismatch
 from app.modules.user.exceptions import BadCredentials, EmailNotRegistered, UserDisabled
+from tests.infra.redis.conftest import FakePrefixedRedis
 
 from .conftest import (
     MAX_LOGIN_ATTEMPTS,
@@ -25,6 +29,17 @@ from .conftest import (
     make_service,
 )
 from .test_login import a_login, an_email_login
+
+A_TENANT = "000000"
+AN_IDENTITY = "alice"
+COUNTER_KEY = f"{LOCKOUT_KEY_NAMESPACE}:{A_TENANT}:{AN_IDENTITY}"
+
+
+async def fail_once(lockout: LoginLockout) -> None:
+    """直接过一次 guard，不绕整条登录路径——这几条测的是计数器本身怎么落地。"""
+    with pytest.raises(BadCredentials):
+        async with lockout.guard(A_TENANT, AN_IDENTITY):
+            raise BadCredentials(AN_IDENTITY)
 
 
 async def test_a_wrong_password_counts_until_the_account_is_locked(
@@ -110,3 +125,44 @@ async def test_an_unregistered_email_is_not_counted(
     for _ in range(MAX_LOGIN_ATTEMPTS + 1):
         with pytest.raises(EmailNotRegistered):
             await service.login(an_email_login())
+
+
+async def test_the_counter_expires_on_its_own(
+    lockout: LoginLockout, redis: FakePrefixedRedis
+) -> None:
+    """锁定必须能自己解除，不需要人来清 key。"""
+    await fail_once(lockout)
+
+    assert await redis.ttl(COUNTER_KEY) > 0
+
+
+async def test_a_failure_never_leaves_a_counter_without_an_expiry(
+    lockout: LoginLockout, redis: FakePrefixedRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """回归：计数和续期是一条命令，不是 INCR 完再补一条 EXPIRE。
+
+    分两条发的话，进程在两条之间挂掉、或者 EXPIRE 那次抖动失败，就留下一个没有 TTL 的
+    计数器——那个账号会被永久锁死，只能人工进 redis 删 key。这里用"让 EXPIRE 发不出去"
+    代替进程崩溃。
+    """
+
+    async def refuse(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("EXPIRE 没发出去")
+
+    monkeypatch.setattr(redis, "expire", refuse)
+
+    await fail_once(lockout)
+
+    assert await redis.ttl(COUNTER_KEY) > 0
+
+
+async def test_a_new_failure_pushes_the_lockout_window_back(
+    lockout: LoginLockout, redis: FakePrefixedRedis
+) -> None:
+    """锁定从"最后一次输错"起算。从第一次起算的话，攻击者卡着窗口边缘就能一直试下去。"""
+    await fail_once(lockout)
+    await redis.pexpire(COUNTER_KEY, 5_000)
+
+    await fail_once(lockout)
+
+    assert await redis.pttl(COUNTER_KEY) > 5_000

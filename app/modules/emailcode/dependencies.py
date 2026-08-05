@@ -29,7 +29,7 @@ def get_email_code_service(
     repository: Annotated[EmailCodeRepository, Depends(get_email_code_repository)],
     mailer: MailerDep,
 ) -> EmailCodeService:
-    return EmailCodeService(repository, mailer, ttl=_ttl(), resend_interval=_resend_interval())
+    return EmailCodeService(repository, mailer, ttl=_ttl())
 
 
 EmailCodeServiceDep = Annotated[EmailCodeService, Depends(get_email_code_service)]

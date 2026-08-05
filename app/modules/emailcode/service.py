@@ -30,12 +30,10 @@ class EmailCodeService:
         mailer: Mailer,
         *,
         ttl: timedelta,
-        resend_interval: timedelta,
     ) -> None:
         self._repository = repository
         self._mailer = mailer
         self._ttl = ttl
-        self._resend_interval = resend_interval
 
     async def send(self, email: str) -> None:
         """出一个码，存进 redis 再发出去。
@@ -48,7 +46,7 @@ class EmailCodeService:
         就成了不限速的重试入口。
         """
         if not await self._repository.start_cooldown(email):
-            raise EmailCodeTooFrequent(email, int(self._resend_interval.total_seconds()))
+            raise EmailCodeTooFrequent(email, await self._repository.cooldown_left(email))
 
         code = _new_code()
         await self._repository.save(email, code)

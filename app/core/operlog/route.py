@@ -20,7 +20,7 @@ from fastapi.routing import APIRoute
 from starlette.requests import Request
 from starlette.responses import Response
 
-from app.config import get_settings
+from app.core.clientip import client_ip
 from app.core.exceptions import status_code_for
 from app.core.operlog import payload
 from app.core.operlog.decorator import get_log_meta
@@ -164,19 +164,6 @@ def _resolve_outcome(response: Response | None, exc: Exception | None) -> tuple[
     if isinstance(exc, HTTPException):
         return exc.status_code, payload.truncate(str(exc.detail))
     return status_code_for(exc), payload.truncate(f"{type(exc).__name__}: {exc}")
-
-
-def client_ip(request: Request) -> str | None:
-    """默认取直连地址。
-
-    X-Forwarded-For 是客户端可以随便伪造的，只有确认前面挂了可信代理（并由它覆写该头）时，
-    才应该把 OPER_LOG_TRUST_PROXY 打开。审计日志里一个能被伪造的 IP 比没有 IP 更糟。
-    """
-    if get_settings().oper_log_trust_proxy:
-        forwarded = request.headers.get("x-forwarded-for")
-        if forwarded:
-            return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else None
 
 
 def oper_name(request: Request) -> str | None:

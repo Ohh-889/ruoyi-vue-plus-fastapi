@@ -26,13 +26,13 @@ async def test_the_code_lands_under_the_prefixed_namespace(
 ) -> None:
     await repository.save(PHONE, "123456")
 
-    assert await raw.get(f"{PREFIX}:sms:code:{PHONE}") == "123456"
+    assert await raw.get(f"{PREFIX}:global:sms:code:{PHONE}") == "123456"
 
 
 async def test_the_code_expires(repository: SmsCodeRepository, raw: FakeAsyncRedis) -> None:
     await repository.save(PHONE, "123456")
 
-    ttl = await raw.ttl(f"{PREFIX}:sms:code:{PHONE}")
+    ttl = await raw.ttl(f"{PREFIX}:global:sms:code:{PHONE}")
 
     assert 0 < ttl <= TTL.total_seconds()
 
@@ -74,7 +74,7 @@ async def test_the_cooldown_is_taken_once(repository: SmsCodeRepository) -> None
 async def test_the_cooldown_expires(repository: SmsCodeRepository, raw: FakeAsyncRedis) -> None:
     await repository.start_cooldown(PHONE)
 
-    ttl = await raw.ttl(f"{PREFIX}:sms:cooldown:{PHONE}")
+    ttl = await raw.ttl(f"{PREFIX}:global:sms:cooldown:{PHONE}")
 
     assert 0 < ttl <= RESEND_INTERVAL.total_seconds()
 
@@ -97,4 +97,4 @@ async def test_the_sms_namespace_does_not_collide_with_the_email_one(
     """两个模块各占一个前缀。撞了的话，同一个人的邮箱码和短信码会互相覆盖。"""
     await repository.save(PHONE, "123456")
 
-    assert await raw.keys(f"{PREFIX}:email:*") == []
+    assert await raw.keys(f"{PREFIX}:global:email:*") == []

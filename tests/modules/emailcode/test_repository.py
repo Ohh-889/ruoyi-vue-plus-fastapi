@@ -26,13 +26,13 @@ async def test_the_code_lands_under_the_prefixed_namespace(
 ) -> None:
     await repository.save(EMAIL, "123456")
 
-    assert await raw.get(f"{PREFIX}:email:code:{EMAIL}") == "123456"
+    assert await raw.get(f"{PREFIX}:global:email:code:{EMAIL}") == "123456"
 
 
 async def test_the_code_expires(repository: EmailCodeRepository, raw: FakeAsyncRedis) -> None:
     await repository.save(EMAIL, "123456")
 
-    ttl = await raw.ttl(f"{PREFIX}:email:code:{EMAIL}")
+    ttl = await raw.ttl(f"{PREFIX}:global:email:code:{EMAIL}")
 
     assert 0 < ttl <= TTL.total_seconds()
 
@@ -74,7 +74,7 @@ async def test_the_cooldown_is_taken_once(repository: EmailCodeRepository) -> No
 async def test_the_cooldown_expires(repository: EmailCodeRepository, raw: FakeAsyncRedis) -> None:
     await repository.start_cooldown(EMAIL)
 
-    ttl = await raw.ttl(f"{PREFIX}:email:cooldown:{EMAIL}")
+    ttl = await raw.ttl(f"{PREFIX}:global:email:cooldown:{EMAIL}")
 
     assert 0 < ttl <= RESEND_INTERVAL.total_seconds()
 

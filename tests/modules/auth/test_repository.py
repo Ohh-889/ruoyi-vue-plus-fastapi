@@ -114,12 +114,12 @@ async def test_the_keys_carry_the_global_prefix(
     keys = sorted(await raw.keys("*"))
 
     assert keys == [
-        f"{PREFIX}:auth:device:{SID}",
-        f"{PREFIX}:auth:online:tenant:{TENANT_ID}",
-        f"{PREFIX}:auth:online:user:{TENANT_ID}:{USER_ID}",
-        f"{PREFIX}:auth:refresh:{REFRESH_DIGEST}",
-        f"{PREFIX}:auth:seen:{SID}",
-        f"{PREFIX}:auth:token:{ACCESS_DIGEST}",
+        f"{PREFIX}:global:auth:device:{SID}",
+        f"{PREFIX}:global:auth:online:tenant:{TENANT_ID}",
+        f"{PREFIX}:global:auth:online:user:{TENANT_ID}:{USER_ID}",
+        f"{PREFIX}:global:auth:refresh:{REFRESH_DIGEST}",
+        f"{PREFIX}:global:auth:seen:{SID}",
+        f"{PREFIX}:global:auth:token:{ACCESS_DIGEST}",
     ]
 
 
@@ -131,7 +131,7 @@ async def test_the_access_key_outlives_its_own_validity(
     """
     await save(tokens, a_session(expires_in=timedelta(minutes=30)))
 
-    ttl = await raw.ttl(f"{PREFIX}:auth:token:{ACCESS_DIGEST}")
+    ttl = await raw.ttl(f"{PREFIX}:global:auth:token:{ACCESS_DIGEST}")
 
     assert ttl > timedelta(days=6).total_seconds()
 
@@ -233,7 +233,7 @@ async def test_revoking_takes_the_device_out_of_both_indexes(
 
     assert await tokens.list_devices(TENANT_ID, USER_ID) == []
     assert await tokens.list_tenant_devices(TENANT_ID) == []
-    assert await raw.zscore(f"{PREFIX}:auth:online:tenant:{TENANT_ID}", SID) is None
+    assert await raw.zscore(f"{PREFIX}:global:auth:online:tenant:{TENANT_ID}", SID) is None
 
 
 async def test_revoking_a_whole_account_leaves_the_others_online(
@@ -253,12 +253,12 @@ async def test_the_tenant_index_heals_itself_too(
 ) -> None:
     await save_device(tokens, "alive")
     await save_device(tokens, "expired")
-    await raw.delete(f"{PREFIX}:auth:device:expired")
+    await raw.delete(f"{PREFIX}:global:auth:device:expired")
 
     devices = await tokens.list_tenant_devices(TENANT_ID)
 
     assert [online.sid for online in devices] == ["alive"]
-    assert await raw.zscore(f"{PREFIX}:auth:online:tenant:{TENANT_ID}", "expired") is None
+    assert await raw.zscore(f"{PREFIX}:global:auth:online:tenant:{TENANT_ID}", "expired") is None
 
 
 async def test_a_device_whose_keys_expired_drops_out_of_the_index(
@@ -267,12 +267,12 @@ async def test_a_device_whose_keys_expired_drops_out_of_the_index(
     """设备 key 到点自己过期，sid 却还留在有序集合里。读到空值就顺手摘掉，不需要清理任务。"""
     await save_device(tokens, "phone")
     await save_device(tokens, "pad")
-    await raw.delete(f"{PREFIX}:auth:device:phone")
+    await raw.delete(f"{PREFIX}:global:auth:device:phone")
 
     devices = await tokens.list_devices(TENANT_ID, USER_ID)
 
     assert [online.sid for online in devices] == ["pad"]
-    assert await raw.zscore(f"{PREFIX}:auth:online:{TENANT_ID}:{USER_ID}", "phone") is None
+    assert await raw.zscore(f"{PREFIX}:global:auth:online:{TENANT_ID}:{USER_ID}", "phone") is None
 
 
 async def test_revoking_a_device_kills_both_of_its_tokens(tokens: TokenRepository) -> None:

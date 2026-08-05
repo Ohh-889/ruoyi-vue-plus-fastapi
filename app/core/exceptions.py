@@ -35,7 +35,9 @@ class ErrorMapping:
     status_code: int
     # 返回给客户端的文案，必须是与具体异常无关的通用句子
     message: str
-    # 503 时告诉客户端多久后可以重试（秒），None 表示不下发 Retry-After
+    # 告诉客户端多久后可以重试（秒），None 表示不下发 Retry-After。
+    # 这里只填一类异常共用的固定值。每次请求算出来的秒数（冷却期还剩多久、限流窗口还剩多久）
+    # 挂在异常实例上，见 retry_after_for。
     retry_after: int | None = None
     # 响应信封里的业务码。None 表示用 HTTP 状态码的字符串形式，绝大多数情况都够用。
     # 只有前端要按码走特殊流程时才显式指定：一个 401 分不出"续签一下就能过"和"必须重新
@@ -115,6 +117,23 @@ def public_message_for(exc: Exception, mapping: ErrorMapping) -> str:
     """
     override = getattr(exc, PUBLIC_MESSAGE_ATTR, None)
     return override if isinstance(override, str) and override else mapping.message
+
+
+# 异常想自己算重试秒数时挂在这个属性上。
+RETRY_AFTER_ATTR = "retry_after_seconds"
+
+
+def retry_after_for(exc: Exception, mapping: ErrorMapping) -> int | None:
+    """这个异常要不要下发 Retry-After，下发几秒。None 表示不下发。
+
+    映射表是静态的，一类异常只能配一个固定值，"服务暂时不可用，5 秒后再试"这种够用。
+    冷却期和限流不够用：还要等多久取决于这次请求打在窗口的哪个位置，而且窗口长度本身是
+    配置项，写死在表里迟早和实际配置对不上。这类异常自己算好秒数挂在实例上。
+    """
+    override = getattr(exc, RETRY_AFTER_ATTR, None)
+    if isinstance(override, int) and override >= 0:
+        return override
+    return mapping.retry_after
 
 
 def status_code_for(exc: Exception) -> int:

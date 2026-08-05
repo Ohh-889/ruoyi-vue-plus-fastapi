@@ -57,7 +57,7 @@ def mailer(transport: RecordingTransport) -> Mailer:
 
 @pytest.fixture
 def service(repository: EmailCodeRepository, mailer: Mailer) -> EmailCodeService:
-    return EmailCodeService(repository, mailer, ttl=TTL, resend_interval=RESEND_INTERVAL)
+    return EmailCodeService(repository, mailer, ttl=TTL)
 
 
 def code_in(transport: RecordingTransport) -> str:

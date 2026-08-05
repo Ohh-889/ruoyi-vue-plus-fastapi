@@ -63,7 +63,6 @@ def service(repository: SmsCodeRepository, sender: SmsSender) -> SmsCodeService:
         sender,
         template_id=TEMPLATE_ID,
         ttl=TTL,
-        resend_interval=RESEND_INTERVAL,
     )
 
 

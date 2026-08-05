@@ -56,7 +56,7 @@ async def test_an_issued_captcha_can_be_verified_through_the_real_repository(
     uuid = client.get(f"{v1_prefix}/auth/code").json()["data"]["uuid"]
 
     raw = FakeAsyncRedis(server=server, decode_responses=True)
-    answer = await raw.get(f"{PREFIX}:captcha:{uuid}")
+    answer = await raw.get(f"{PREFIX}:global:captcha:{uuid}")
     await raw.aclose()
     assert answer is not None
 

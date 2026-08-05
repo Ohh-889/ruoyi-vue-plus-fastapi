@@ -42,7 +42,7 @@ async def test_the_answer_expires_on_its_own(
     # 过期交给 redis，所以要确认 TTL 真的设上了
     await repository.save("abc", "AB12")
 
-    assert 0 < await raw.ttl(f"{PREFIX}:captcha:abc") <= TTL.total_seconds()
+    assert 0 < await raw.ttl(f"{PREFIX}:global:captcha:abc") <= TTL.total_seconds()
 
 
 async def test_answers_live_under_their_own_namespace(
@@ -51,4 +51,4 @@ async def test_answers_live_under_their_own_namespace(
     # 全局前缀 + captcha 命名空间，运维才能单独看到/清掉这批 key
     await repository.save("abc", "AB12")
 
-    assert await raw.keys("*") == [f"{PREFIX}:captcha:abc"]
+    assert await raw.keys("*") == [f"{PREFIX}:global:captcha:abc"]

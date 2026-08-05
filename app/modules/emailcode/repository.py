@@ -29,6 +29,16 @@ class EmailCodeRepository:
         )
         return bool(acquired)
 
+    async def cooldown_left(self, email: str) -> int:
+        """冷却位还剩几秒，至少 1。占位失败之后才有意义。
+
+        不用配置的间隔值回答这个问题：那是"一个完整周期有多长"，不是"这次还要等多久"，
+        用它去驱动前端的倒计时按钮会一直多等大半个周期。
+
+        TTL 返回负数说明冷却位刚好在这两条命令之间过期，回 1 秒即可。
+        """
+        return max(1, await self._redis.ttl(self._cooldown_key(email)))
+
     async def save(self, email: str, code: str) -> None:
         await self._redis.set(self._key(email), code, ex=self._ttl)
 

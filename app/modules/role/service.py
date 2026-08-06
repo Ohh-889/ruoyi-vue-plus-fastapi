@@ -1,17 +1,45 @@
 """角色模块的用例入口。外部模块只调这里的方法，不碰 models.py 和 repository.py。
 
-这一层回答的都是"谁被授予了什么"：用户有哪些角色由 user 模块管，菜单长什么样由 menu
-模块管，两者之间的绑定关系在这里。
+读和写分成两个类：
+
+- `RoleService` —— 查询。menu 模块在用它（"谁有哪些菜单"），构造不需要会话。
+- `RoleAdminService` —— 角色管理的增删改和用户授权。
+
+分开的理由和 dept 那边一样：写用例要问 user 模块"这个角色下还有没有人"，而查询这一路被 menu
+模块依赖着，两件事塞进同一个类会让 menu 的对象图连带拖上一堆写侧的依赖。
+
+"这个人挂着哪些角色"、"把人挂到角色上"都不在这里查和写：`sys_user_role` 属于 user 上下文，
+本模块只经过它的用例入口。
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 
-from app.modules.role.exceptions import RoleNotFound
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.pagination import PageResult, PageWindow
+from app.modules.dept.listing import DeptCriteria
+from app.modules.dept.service import DeptService, DeptTreeNode
+from app.modules.role.constants import BUILTIN_ROLE_KEYS, SUPER_ADMIN_ROLE_ID, DataScope
+from app.modules.role.exceptions import (
+    BuiltinRoleKeyReserved,
+    RoleAssignedToUser,
+    RoleDisableRejected,
+    RoleKeyDuplicated,
+    RoleNameDuplicated,
+    RoleNotFound,
+    SelfRoleChangeRejected,
+    SuperAdminRoleNotAssignable,
+    SuperAdminRoleProtected,
+)
+from app.modules.role.listing import RoleCriteria
+from app.modules.role.models import Role
 from app.modules.role.repository import RoleRepository
 from app.modules.user.service import UserService
+from app.shared.enums import Status
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,10 +51,111 @@ class RoleMenuSelection:
     check_strictly: bool
 
 
+@dataclass(frozen=True, slots=True)
+class RoleDeptTree:
+    """分配数据权限的界面要的两样：整棵部门树 + 这个角色已经勾中的节点。"""
+
+    checked_keys: list[int]
+    depts: list[DeptTreeNode]
+
+
+@dataclass(frozen=True, slots=True)
+class RoleDraft:
+    """新增和修改共用的入参。默认值和建表时的默认值一致。
+
+    `menu_ids` 是这次要授予的菜单。每次保存提交的是一整棵树的勾选状态，不是增量。
+    """
+
+    role_name: str
+    role_key: str
+    role_sort: int
+    data_scope: DataScope = DataScope.ALL
+    menu_check_strictly: bool = True
+    dept_check_strictly: bool = True
+    status: Status = Status.NORMAL
+    remark: str | None = None
+    menu_ids: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class DataScopeDraft:
+    """分配数据权限的入参。
+
+    只有这三样。RuoYi 的 `authDataScope` 收的是整个 SysRoleBo，但 MyBatis-Plus 的
+    `updateById` 跳过 null 字段，前端那张表单又只填这几项，实际改动的就是它们。让名称、排序
+    跟着一起改的话，一次"改数据权限"会把别人同时改的名称覆盖回去。
+    """
+
+    data_scope: DataScope
+    dept_check_strictly: bool = True
+    dept_ids: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class RoleView:
+    """一个角色的对外视图。"""
+
+    id: int
+    role_name: str
+    role_key: str
+    role_sort: int
+    data_scope: str
+    menu_check_strictly: bool
+    dept_check_strictly: bool
+    status: str
+    remark: str | None
+    created_at: datetime | None
+
+    @property
+    def is_super_admin(self) -> bool:
+        return self.id == SUPER_ADMIN_ROLE_ID
+
+
+@dataclass(frozen=True, slots=True)
+class AssignableRole:
+    """能挂到某个用户身上的一个角色，以及他现在挂没挂着。"""
+
+    role: RoleView
+    assigned: bool
+
+
+def _view(role: Role) -> RoleView:
+    return RoleView(
+        id=role.id,
+        role_name=role.role_name,
+        role_key=role.role_key,
+        role_sort=role.role_sort,
+        data_scope=role.data_scope,
+        menu_check_strictly=role.menu_check_strictly,
+        dept_check_strictly=role.dept_check_strictly,
+        status=role.status,
+        remark=role.remark,
+        created_at=role.created_at,
+    )
+
+
+def _apply(role: Role, draft: RoleDraft) -> Role:
+    """把入参写到角色行上。新增和修改共用，漏字段的话两边会各漏各的。
+
+    不碰 data_scope 和 dept_check_strictly：那两列由分配数据权限那条路单独改，跟着这里一起
+    写的话，保存一次角色就把已经配好的数据范围重置回默认值了。
+    """
+    role.role_name = draft.role_name
+    role.role_key = draft.role_key
+    role.role_sort = draft.role_sort
+    role.menu_check_strictly = draft.menu_check_strictly
+    role.status = draft.status
+    role.remark = draft.remark
+    return role
+
+
 class RoleService:
-    def __init__(self, repository: RoleRepository, users: UserService) -> None:
+    """角色查询。别的模块拿到的就是这个类。"""
+
+    def __init__(self, repository: RoleRepository, users: UserService, depts: DeptService) -> None:
         self._repository = repository
         self._users = users
+        self._depts = depts
 
     async def menu_ids_of_user(self, user_id: int) -> list[int]:
         """这个人通过角色拿到了哪些菜单。没有角色、角色全被停用都给空列表。
@@ -39,14 +168,24 @@ class RoleService:
 
     async def menu_selection(self, role_id: int) -> RoleMenuSelection:
         """角色被授予的菜单，给菜单树回显用。角色不存在时抛 `RoleNotFound`。"""
-        role = await self._repository.find_by_id(role_id)
-        if role is None:
-            raise RoleNotFound(role_id)
+        role = await self._require(role_id)
 
         return RoleMenuSelection(
             menu_ids=await self._repository.find_menu_ids([role_id]),
             check_strictly=role.menu_check_strictly,
         )
+
+    async def dept_tree(self, role_id: int) -> RoleDeptTree:
+        """分配数据权限的界面要的两样：整棵部门树 + 这个角色已经勾中的部门。
+
+        树由部门模块算，勾中的那批也交给它筛：授权数据里存的是原始 id，指向的部门可能已经
+        删掉了，父子节点关不关联显示还要看角色自己的 `dept_check_strictly`。
+        """
+        role = await self._require(role_id)
+        checked = await self._depts.checked_ids(
+            await self._repository.find_dept_ids(role_id), leaf_only=role.dept_check_strictly
+        )
+        return RoleDeptTree(checked_keys=checked, depts=await self._depts.tree(DeptCriteria()))
 
     async def menu_in_use(self, menu_id: int) -> bool:
         """有没有角色还绑着这个菜单。删菜单之前问一次。"""
@@ -60,3 +199,212 @@ class RoleService:
         提交。
         """
         await self._repository.delete_menu_bindings(menu_ids)
+
+    async def list_roles(self, criteria: RoleCriteria, page: PageWindow) -> PageResult[RoleView]:
+        """分页查角色。"""
+        result = await self._repository.page(criteria, page)
+        return result.map(_view)
+
+    async def options(self, role_ids: Collection[int] | None) -> list[RoleView]:
+        """角色下拉框。只回没停用的，不传 id 就是全部。"""
+        return [_view(role) for role in await self._repository.find_selectable(role_ids)]
+
+    async def get(self, role_id: int) -> RoleView:
+        """按 id 取一个角色，没有就抛 `RoleNotFound`。"""
+        return _view(await self._require(role_id))
+
+    async def ensure_assignable_to(self, role_ids: Collection[int], *, user_id: int | None) -> None:
+        """这批角色能不能挂到这个人身上。user 模块建号和授权前走这里。
+
+        `user_id` 为 None 表示还没有具体的人（新增用户），此时按普通账号算。
+
+        超管角色只有超管本人能挂。RuoYi 是把它从提交的列表里静默剔掉，剔完为空才报错；这里
+        直接拒：操作者在界面上勾了它、保存又提示成功，他没有任何办法知道那一项其实没生效。
+        """
+        if not role_ids:
+            return
+
+        if SUPER_ADMIN_ROLE_ID in role_ids:
+            if user_id is None or not await self._users.is_super_admin(user_id):
+                raise SuperAdminRoleNotAssignable(SUPER_ADMIN_ROLE_ID)
+
+        existing = await self._repository.find_existing_ids(role_ids)
+        missing = [role_id for role_id in role_ids if role_id not in existing]
+        if missing:
+            raise RoleNotFound(missing[0])
+
+    async def keys_of_user(self, user_id: int) -> list[str]:
+        """这个人拿到了哪些角色标识，前端的 `hasRole` 判断用它。
+
+        和 `menu_ids_of_user` 一样分两步查：`sys_user_role` 属于 user 上下文。
+        """
+        return await self._repository.find_keys(await self._users.role_ids_of(user_id))
+
+    async def assignable_to(
+        self, user_id: int | None, *, only_enabled: bool
+    ) -> list[AssignableRole]:
+        """建号 / 授权表单的角色候选，顺带标出这个人已经挂着哪几个。
+
+        `user_id` 为 None 表示还没有具体的人（新增用户的表单），此时一个都不标。
+
+        超管角色只对超管本人可见。留在候选里的话，一次保存就能把它挂到普通账号上，那个账号
+        随即拿到全部权限——而这条接口本身只需要"能编辑用户"的权限。
+        """
+        target_is_super_admin = user_id is not None and await self._users.is_super_admin(user_id)
+        assigned = set(await self._users.role_ids_of(user_id)) if user_id is not None else set()
+
+        return [
+            AssignableRole(role=_view(role), assigned=role.id in assigned)
+            for role in await self._repository.find_assignable(only_enabled=only_enabled)
+            if target_is_super_admin or role.id != SUPER_ADMIN_ROLE_ID
+        ]
+
+    async def _require(self, role_id: int) -> Role:
+        role = await self._repository.find_by_id(role_id)
+        if role is None:
+            raise RoleNotFound(role_id)
+        return role
+
+
+class RoleAdminService:
+    """角色管理的增删改和用户授权。一次调用一个事务。"""
+
+    def __init__(
+        self, session: AsyncSession, repository: RoleRepository, users: UserService
+    ) -> None:
+        self._session = session
+        self._repository = repository
+        self._users = users
+
+    async def create(self, draft: RoleDraft) -> RoleView:
+        """新增角色，连同它的菜单授权。"""
+        _ensure_key_not_builtin(draft.role_key)
+        await self._ensure_unique(draft, role_id=None)
+
+        role = _apply(Role(), draft)
+        role.data_scope = draft.data_scope
+        role.dept_check_strictly = draft.dept_check_strictly
+        await self._repository.add(role)
+        await self._repository.replace_menu_bindings(role.id, draft.menu_ids)
+
+        await self._session.commit()
+        # 回读一次才有 created_at：它是数据库的 CURRENT_TIMESTAMP，MySQL 又不支持
+        # INSERT ... RETURNING，写完这一列在实例上仍是空的。不显式取，读它的时候会触发一次
+        # 惰性加载，异步下直接抛 MissingGreenlet —— 而那时行已经提交了，客户端看到 500 但
+        # 角色其实建成功了。
+        await self._session.refresh(role)
+        return _view(role)
+
+    async def update(self, role_id: int, draft: RoleDraft) -> RoleView:
+        """修改角色，菜单授权整体覆盖。"""
+        role = await self._require_editable(role_id)
+        if draft.role_key != role.role_key:
+            # 内置角色的标识不能改走，别的角色也不能改成内置的那两个。
+            _ensure_key_not_builtin(role.role_key)
+            _ensure_key_not_builtin(draft.role_key)
+        await self._ensure_unique(draft, role_id=role_id)
+        if draft.status == Status.DISABLED:
+            await self._ensure_can_disable(role)
+
+        _apply(role, draft)
+        await self._repository.replace_menu_bindings(role_id, draft.menu_ids)
+
+        await self._session.commit()
+        return _view(role)
+
+    async def set_data_scope(self, role_id: int, draft: DataScopeDraft) -> RoleView:
+        """分配数据权限：改数据范围，并把自定义部门整体覆盖。"""
+        role = await self._require_editable(role_id)
+
+        role.data_scope = draft.data_scope
+        role.dept_check_strictly = draft.dept_check_strictly
+        await self._repository.replace_dept_bindings(role_id, draft.dept_ids)
+
+        await self._session.commit()
+        return _view(role)
+
+    async def change_status(self, role_id: int, status: Status) -> RoleView:
+        """只改状态。停用之前要确认这个角色下没人挂着。"""
+        role = await self._require_editable(role_id)
+        if status == Status.DISABLED:
+            await self._ensure_can_disable(role)
+
+        role.status = status
+        await self._session.commit()
+        return _view(role)
+
+    async def delete(self, role_ids: Sequence[int]) -> None:
+        """软删一批角色，连它们的菜单和部门绑定一起清掉。有一条过不了就整批都不删。
+
+        RuoYi 会把不存在的 id 静默跳过，这里抛 404：批量删是从列表页勾出来的，勾中的角色已经
+        不在库里说明这一页的数据过期了，静默成功会让操作者以为自己删掉了别的东西。
+        """
+        roles = await self._repository.find_by_ids(role_ids)
+        found = {role.id for role in roles}
+        missing = [role_id for role_id in role_ids if role_id not in found]
+        if missing:
+            raise RoleNotFound(missing[0])
+
+        # 先把整批都校验完再动手。边查边改的话，第 3 条不合格时前两条已经被标成删除，那两个
+        # 实体留在会话里，下一条查询触发的 autoflush 就把它们写进去了。
+        for role in roles:
+            _ensure_not_super_admin(role.id)
+            if await self._users.count_with_role(role.id) > 0:
+                raise RoleAssignedToUser(role.id, role.role_name)
+
+        for role in roles:
+            role.mark_deleted()
+        await self._repository.delete_bindings_of(found)
+        await self._session.commit()
+
+    async def assign_users(
+        self, role_id: int, user_ids: Sequence[int], *, operator_id: int
+    ) -> None:
+        """把一批人挂到这个角色上。"""
+        await self._require_editable(role_id)
+        _ensure_not_self(user_ids, operator_id)
+        await self._users.assign_role(role_id, user_ids)
+
+    async def unassign_users(
+        self, role_id: int, user_ids: Sequence[int], *, operator_id: int
+    ) -> None:
+        """把一批人从这个角色上摘下来。"""
+        await self._require_editable(role_id)
+        _ensure_not_self(user_ids, operator_id)
+        await self._users.unassign_role(role_id, user_ids)
+
+    async def _require_editable(self, role_id: int) -> Role:
+        """取一个能改的角色行。超级管理员角色一律拦掉。"""
+        _ensure_not_super_admin(role_id)
+        role = await self._repository.find_by_id(role_id)
+        if role is None:
+            raise RoleNotFound(role_id)
+        return role
+
+    async def _ensure_unique(self, draft: RoleDraft, *, role_id: int | None) -> None:
+        """新增和修改共用的两条查重。`role_id` 为 None 表示这是新增。"""
+        if await self._repository.exists_name(role_name=draft.role_name, exclude_id=role_id):
+            raise RoleNameDuplicated(draft.role_name)
+        if await self._repository.exists_key(role_key=draft.role_key, exclude_id=role_id):
+            raise RoleKeyDuplicated(draft.role_key)
+
+    async def _ensure_can_disable(self, role: Role) -> None:
+        """停用等于把这个角色的权限全收走，可挂着它的人还在。先把人摘下来再停用。"""
+        if await self._users.count_with_role(role.id) > 0:
+            raise RoleDisableRejected(role.id, role.role_name)
+
+
+def _ensure_not_super_admin(role_id: int) -> None:
+    if role_id == SUPER_ADMIN_ROLE_ID:
+        raise SuperAdminRoleProtected(role_id)
+
+
+def _ensure_key_not_builtin(role_key: str) -> None:
+    if role_key in BUILTIN_ROLE_KEYS:
+        raise BuiltinRoleKeyReserved(role_key)
+
+
+def _ensure_not_self(user_ids: Collection[int], operator_id: int) -> None:
+    """不让操作者给自己加减角色：这次请求是靠改之前的权限放行的，改完他可能就进不来了。"""
+    if operator_id in user_ids:
+        raise SelfRoleChangeRejected(operator_id)

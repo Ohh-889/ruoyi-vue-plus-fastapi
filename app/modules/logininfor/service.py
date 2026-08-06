@@ -1,8 +1,11 @@
 """登录日志的用例入口。外部模块只调这里，不碰 models.py 和 repository.py。
 
-对应 RuoYi 的 `SysLoginService.recordLogininfor()` + `SysLogininforServiceImpl` 那个监听器。
-RuoYi 把它做成异步事件（`@Async` + `@EventListener`），是因为它的监听器里要调一次 IP 归属地
-查询（一个外部 HTTP 请求）；这里没有那一步，一次登录就一条 INSERT，同步写完更简单，也不用
+写入对应 RuoYi 的 `SysLoginService.recordLogininfor()` + `SysLogininforServiceImpl` 那个监听器，
+查询和清理对应同一个 Service 里的 `selectPageLogininforList` / `deleteLogininforByIds` /
+`cleanLogininfor`。
+
+写入这一路，RuoYi 把它做成异步事件（`@Async` + `@EventListener`），是因为它的监听器里要调一次
+IP 归属地查询（一个外部 HTTP 请求）；这里没有那一步，一次登录就一条 INSERT，同步写完更简单，也不用
 担心进程退出时队列里还压着没落库的记录。量级也不同：操作日志每个写接口都记，所以那边有队列
 （`app/core/operlog`）。
 
@@ -12,11 +15,15 @@ RuoYi 把它做成异步事件（`@Async` + `@EventListener`），是因为它�
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 
 from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.pagination import PageResult, PageWindow
 from app.core.useragent import parse
 from app.infra.ipregion import get_ip_region
 from app.modules.logininfor.constants import (
@@ -30,8 +37,12 @@ from app.modules.logininfor.constants import (
     USERNAME_MAX_LENGTH,
     LoginStatus,
 )
+from app.modules.logininfor.exceptions import LoginInfoNotFound
+from app.modules.logininfor.listing import LoginInfoCriteria
 from app.modules.logininfor.models import LoginInfo
 from app.modules.logininfor.repository import LoginInfoRepository
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,10 +63,75 @@ class LoginAttempt:
     device_type: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class LoginInfoView:
+    """一条登录日志的对外视图。字段和表结构一一对应，这张表本来就是流水，没有要算的东西。"""
+
+    id: int
+    user_name: str
+    client_key: str
+    device_type: str
+    status: str
+    ipaddr: str
+    login_location: str
+    browser: str
+    os: str
+    msg: str
+    login_time: datetime | None
+
+
+def _view(entry: LoginInfo) -> LoginInfoView:
+    return LoginInfoView(
+        id=entry.id,
+        user_name=entry.user_name,
+        client_key=entry.client_key,
+        device_type=entry.device_type,
+        status=entry.status,
+        ipaddr=entry.ipaddr,
+        login_location=entry.login_location,
+        browser=entry.browser,
+        os=entry.os,
+        msg=entry.msg,
+        login_time=entry.login_time,
+    )
+
+
 class LoginInfoService:
     def __init__(self, session: AsyncSession, repository: LoginInfoRepository) -> None:
         self._session = session
         self._repository = repository
+
+    async def list_logins(
+        self, criteria: LoginInfoCriteria, page: PageWindow
+    ) -> PageResult[LoginInfoView]:
+        """分页查登录日志。"""
+        result = await self._repository.page(criteria, page)
+        return result.map(_view)
+
+    async def delete(self, info_ids: Sequence[int]) -> None:
+        """删一批登录日志。一次调用一个事务，有一条不存在就整批都不删。
+
+        RuoYi 会把不存在的 id 静默跳过，这里抛 404：批量删是从列表页勾出来的，勾中的记录已经
+        不在库里说明这一页的数据过期了（多半是别人刚清空过），静默成功会让操作者以为自己删掉
+        了别的东西。
+        """
+        existing = await self._repository.existing_ids(info_ids)
+        missing = [info_id for info_id in info_ids if info_id not in existing]
+        if missing:
+            raise LoginInfoNotFound(missing[0])
+
+        await self._repository.delete_by_ids(info_ids)
+        await self._session.commit()
+
+    async def clean(self) -> None:
+        """清空当前租户的登录日志。一次调用一个事务。
+
+        删了多少条只进日志：这是一次不可逆的操作，出问题时要能对上"谁在什么时候清掉了多少"，
+        而接口只回一句"清空成功"。
+        """
+        removed = await self._repository.delete_all()
+        await self._session.commit()
+        logger.info("清空登录日志：%s 条", removed)
 
     async def record(self, attempt: LoginAttempt) -> None:
         """记一条登录日志，自成一个事务。

@@ -1,21 +1,40 @@
 # logininfor
 
-登录日志上下文。对应 RuoYi 的 `sys_logininfor`、`SysLoginService.recordLogininfor()` 和
-`SysLogininforServiceImpl` 那个事件监听器。
+登录日志上下文。对应 RuoYi 的 `sys_logininfor`、`SysLoginService.recordLogininfor()`、
+`SysLogininforServiceImpl` 和 `SysLogininforController`。
 
 记的是**认证事件**：谁在什么时候、从哪个 IP、用什么设备，登录成功还是失败、登出、注册。
 和操作日志（`sys_oper_log`）分开：那张表记的是"登录之后干了什么"，而且它的"操作人"来自
 已解析的令牌——登录的时候还没有令牌，那一列只会是空的。所以认证接口一个都不标 `@oper_log`。
-
-当前有表结构和用例两层，还没有自己的 HTTP 接口。
 
 ## 对外入口
 
 `service.py` 的 `LoginInfoService`，外部模块只调它，不要 import `models.py` / `repository.py`：
 
 - `record(attempt)` —— 记一条，自成一个事务。入参是 `LoginAttempt`（同样在 `service.py`）。
+  调用方只有 `app/modules/auth/`。
+- `list_logins(criteria, page)` / `delete(info_ids)` / `clean()` —— 后台管理用，接口层调。
 
-现在的调用方只有 `app/modules/auth/`。查询和清理随后台管理一起做。
+`api/v1/routes.py` 挂着三条接口，路径沿用 RuoYi：
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /monitor/logininfor/list` | 分页查，条件和 RuoYi `selectPageLogininforList` 一致 |
+| `DELETE /monitor/logininfor/{infoIds}` | 批量删，逗号分隔 |
+| `DELETE /monitor/logininfor/clean` | 清空当前租户的记录 |
+
+**没有新增和修改**：这张表由认证流程写，能手工补一条或者改一条的审计记录不叫审计记录。
+
+## 解锁接口在 auth，不在这里
+
+RuoYi 把 `GET /monitor/logininfor/unlock/{userName}` 挂在同一个 Controller 上，本项目挪成了
+`DELETE /auth/lockout/{identity}`：
+
+- 它删的是登录失败计数，那个 key、它的格式和有效期都归 `modules/auth/lockout.py`。放这里的话
+  logininfor 要反过来 import auth，而 auth 已经 import 了 logininfor（写日志那条路）。
+- `identity` 是"登录时填的那个串"。三种登录方式各按自己的身份计数（账号名 / 邮箱 / 手机号），
+  只认账号名的话另外两种锁上了没有解法。
+- 改成 DELETE 是因为它会改状态，GET 不该。
 
 ## 为什么是同步写，不像 RuoYi 那样发异步事件
 
@@ -54,11 +73,15 @@ RuoYi 的监听器里要调一次 IP 归属地查询（`AddressUtils.getRealAddr
 
 ## 已知缺口
 
-- **没有接口层。** 查不了、导不出、清不掉。RuoYi 有列表、导出、清空、按 id 删四个接口。
+- **没有导出接口。** RuoYi 的 `POST /export` 回一个 Excel 文件流，本项目还没有 Excel 设施，也
+  没有别的模块开了这个头。要做的话先在 `infra/` 里加导出能力，再在这里挂一条。
 - **公网 IP 的归属地是"未知"。** 内网和非法 IP 判得出来（`内网IP` / `XX XX`），公网地址要接
   一个地址库才有城市名，见 `app/infra/ipregion.py`。
 - **登录、登出、注册三种事件只能靠 `msg` 分辨。** `status` 只有成功/失败两个值，跟着 RuoYi
   的表结构走。要按事件类型筛选得加一列。
-- **没有清理策略。** 这张表只增不减，登录频繁的部署要自己加定时清理或分区。
+- **没有自动清理策略。** 除了管理端手工点"清空"，这张表只增不减，登录频繁的部署要自己加定时
+  清理或分区。
+- **清空没有分布式锁。** RuoYi 在那条接口上挂了 `@Lock4j`，本项目还没有锁设施。并发点两次的
+  后果是白删一遍，删不掉别人的东西，所以先不挡。
 - **注册只记成功的那次。** 账号名被占、验证码错这类失败不进表：它记的是"谁进了系统"，
   一次没建成账号的尝试没有"谁"可记。RuoYi 记了，代价是表里混进一批指向不存在账号的行。

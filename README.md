@@ -150,8 +150,10 @@ app/modules/order/              # 一个限界上下文
 
 `app/modules/user/`、`app/modules/tenant/`、`app/modules/client/` 有模型和用例那两层，对外只
 暴露 `service.py`，还没有自己的接口；`app/modules/emailcode/`（邮箱验证码）和
-`app/modules/smscode/`（手机验证码）没有模型，发码的接口挂在 auth 那边；`app/modules/logininfor/`（登录日志）有模型和用例，由 auth 写入；
+`app/modules/smscode/`（手机验证码）没有模型，发码的接口挂在 auth 那边；
 `app/modules/dept/` 也是这两层（登录时拿它把部门名填进会话）。缺口列在各自的 `README.md` 里。
+`app/modules/logininfor/`（登录日志）由 auth 写入，自己挂着 `/monitor/logininfor` 那几条查、
+删、清空的管理接口。
 `app/modules/auth/` 做了注册和登录（见下文），它额外暴露一个 `CurrentUserDep`：别的模块要
 "当前登录的是谁"就声明它，不要自己去解 `Authorization` 头。
 
@@ -885,7 +887,8 @@ CPU 活（约 1ms/张），接上限流设施后要补。细节见 `app/modules/
 连错 `AUTH_MAX_RETRY_COUNT` 次锁 `AUTH_LOCK_MINUTES` 分钟（对齐 RuoYi 的
 `SysLoginService.checkLogin`），计数在 redis 里按"租户 + 这次填的身份"走，锁前会告诉用户
 还剩几次、锁上会告诉他等几分钟。**图形验证码错不计数** —— 不知道密码的人也能触发它，
-算进去等于给了任何人一个锁死别人账号的开关。
+算进去等于给了任何人一个锁死别人账号的开关。等不及的可以让超管调
+`DELETE /api/v1/auth/lockout/{identity}` 手工解，`identity` 传登录时填的那个串。
 
 还没有的：接口限流、按租户配置的注册开关。
 细节和缺口见 `app/modules/auth/README.md`。

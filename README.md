@@ -40,6 +40,11 @@ app/
 │   │   ├── envelope.py        # 算法：RSA 包 AES 密钥 + AES-GCM 包 body
 │   │   ├── messages.py        # 报文：换请求体/响应体，重算内容相关的头
 │   │   └── route.py           # 策略：CryptoRoute + @api_encrypt
+│   ├── excel/                 # Excel 导入导出（只做编解码，不认识业务）
+│   │   ├── columns.py         # 列声明，挂在行模型的字段上
+│   │   ├── writer.py          # 导出：分批写、落磁盘临时文件
+│   │   ├── reader.py          # 导入：分批读、逐行校验、错误带行号
+│   │   └── response.py        # xlsx 下载响应，发完删临时文件
 │   └── operlog/               # 操作日志
 ├── shared/                    # 跨模块共享、且不属于任何上下文的东西
 │   └── enums.py               # Status（启用/停用），对齐前端字典 sys_normal_disable
@@ -1265,6 +1270,89 @@ WARNING app.infra.sms.client 短信未真实发送（SMS_PROVIDER=log）receipt=
 
 手机号只校验国内 11 位格式；失败不重试；不查发送状态回执；不支持群发；没有发送记录表
 （出账单纠纷时只能翻日志）。
+
+## Excel 导入导出
+
+`app/core/excel/` 只做表格的编解码，不认识任何业务概念。列声明挂在 Pydantic 行模型的字段上，
+导出和导入读同一份：
+
+```python
+class UserRow(BaseModel):
+    user_id: Annotated[int, Column("用户序号", width=10)]
+    username: Annotated[str, Column("登录名称")]
+    created_at: Annotated[datetime, Column("创建时间", fmt="yyyy-mm-dd hh:mm:ss")]
+```
+
+表头文案就是契约。用户手上填好的老模板按它匹配列，改一个字这些文件全部报缺列，所以行模型
+跟着接口版本走，放模块的 `api/v1/schemas/`。
+
+### 导出：一次一页，整张表不进内存
+
+```python
+async with open_workbook(UserRow, sheet_name="用户数据") as writer:
+    async for page in service.iter_pages(query):
+        await writer.add(page)
+return xlsx_response(writer.path, "用户数据.xlsx")
+```
+
+xlsxwriter 开着 `constant_memory`，写完一行就刷进磁盘上的临时文件，内存不随行数涨。每批写入
+丢进工作线程，几万行的序列化不会把事件循环卡住。上下文管理器正常退出收尾，出异常删掉临时
+文件；文件本身活到响应发完，由 `xlsx_response` 的后台任务删。
+
+数据行超过 1048575 自动滚到下一个 sheet（`用户数据(2)`），表头重写一遍。撞上 Excel 这个硬上限
+写出来的文件是坏的。
+
+值一律按类型写（`write_string` / `write_number`），不用泛型的 `write()`：后者见到 `=` 开头的
+字符串会当公式写进去，用户昵称叫 `=cmd|'/c calc'!A1` 就是一次公式注入，中招的是打开这个导出
+文件的人。
+
+### 导入：逐行校验，错一行不影响其余
+
+```python
+async for batch in read_batches(path, UserRow):
+    await service.save(batch.rows)  # Row.number 是 Excel 里的真实行号
+    failures.extend(batch.errors)  # RowError(number, message)
+```
+
+单行校验失败收进 `batch.errors` 不抛异常。一个格子填错就中断整批导入，用户得反复上传才能找齐
+所有错。只有整文件级的问题才抛：读不出来、缺列、超行数上限。
+
+按表头文案匹配列而不是列序号，用户挪了一列的位置不会把数据导错。表头之前和数据中间的空行都
+跳过。错误信息里报的是表头文案不是字段名，用户才知道去看哪一列。
+
+读侧用 python-calamine，顺带认 `.xls` / `.xlsb` / `.ods`，老版本 Office 存出来的文件不用先让
+用户另存。
+
+要拿运行期数据才能判对错的列（字典文案这类）靠 `context=` 传进 Pydantic 的校验上下文，
+行模型的 validator 用 `info.context` 取。现成的例子是 `app/modules/user/`：性别和状态在文件里
+是"男 / 正常"，在校验阶段就翻回 `0` / `1`，翻不出来的当场变成这一行的错误。
+
+### 两个依赖各管一头
+
+| 依赖 | 干什么 |
+| --- | --- |
+| XlsxWriter | 所有写：导出、导入模板、列宽和日期格式 |
+| python-calamine | 所有读：导入解析、`.xls` 系列兼容、惰性逐行 |
+
+职责零重叠，同一件事不会有两种做法。不引 openpyxl（读写都被这两个覆盖）、不引 pandas /
+fastexcel（出口是 DataFrame，拿不到逐行原始值，做不了"第 37 行 手机号格式不对"）。
+
+### 配置与已知缺口
+
+| 配置项 | 默认 | 说明 |
+| --- | --- | --- |
+| `EXCEL_EXPORT_MAX_ROWS` | `100000` | 超了抛 `ExcelTooManyRows`，不静默截断 |
+| `EXCEL_IMPORT_MAX_ROWS` | `10000` | 导入要逐行落库，行数决定这个请求占着连接多久 |
+| `EXCEL_IMPORT_MAX_MB` | `10` | 上传文件大小上限，在解析之前拦 |
+| `EXCEL_TMP_DIR` | 空 | 导出临时文件放哪。容器里 `/tmp` 常是很小的 tmpfs |
+
+- **超大导出（几十万行以上）没有通道。** 撞到 `EXCEL_EXPORT_MAX_ROWS` 只会报错并提示改用
+  CSV，而 CSV 导出还没写。真需要时加 `core/excel/csv.py`，标准库 `csv` + 异步生成器，不用新依赖。
+- **导入模板没有下拉框。** `Column` 只有表头、列宽、格式三样，做数据验证要先给它加 `options`。
+- **上传文件的大小限制在接口层卡**（`EXCEL_IMPORT_MAX_MB`），这一层只管解析。没有
+  `content-length` 的分块上传拦不住，那种只能靠行数上限兜。
+- 字典值的翻译（`0` → `男`）不在这层做，行模型组装出来时就该是成文的字符串。core 反查字典等于
+  让它依赖业务模块。
 
 ## 异常映射
 

@@ -15,10 +15,13 @@ dependencies = [
   "fastapi>=0.116.0",
   "jinja2>=3.1",
   "pydantic-settings>=2.10.0",
+  "python-calamine>=0.8.2",
+  "python-multipart>=0.0.32",
   "redis>=6.0.0",
   "sqlalchemy[asyncio]>=2.0.36",
   "user-agents>=2.2.0",
   "uvicorn[standard]>=0.35.0",
+  "xlsxwriter>=3.2.9",
 ]
 
 [dependency-groups]

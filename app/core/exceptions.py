@@ -21,6 +21,7 @@ from redis.exceptions import LockError, RedisError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from app.core.crypto.envelope import EncryptedPayloadRequired, MalformedEncryptedPayload
+from app.core.excel.exceptions import ExcelFileTooLarge, ExcelFormatError, ExcelTooManyRows
 
 DEFAULT_STATUS_CODE = HTTPStatus.INTERNAL_SERVER_ERROR
 
@@ -71,6 +72,11 @@ ERROR_MAPPINGS: dict[type[Exception], ErrorMapping] = {
     EncryptedPayloadRequired: ErrorMapping(HTTPStatus.BAD_REQUEST, "该接口要求加密传输"),
     # 不区分是密钥解不开还是 GCM 校验没过，那属于服务端的算法细节
     MalformedEncryptedPayload: ErrorMapping(HTTPStatus.BAD_REQUEST, "请求内容解密失败"),
+    # 传错文件、缺列、格式不对都是调用方能改的，文案由异常自己拼（缺哪几列要说出来）
+    ExcelFormatError: ErrorMapping(HTTPStatus.BAD_REQUEST, "文件无法解析"),
+    # 用 413 而不是 400：这是"东西太大"，网关和 APM 按这个码统计才对得上
+    ExcelTooManyRows: ErrorMapping(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "数据行数超过上限"),
+    ExcelFileTooLarge: ErrorMapping(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "文件大小超过上限"),
 }
 
 

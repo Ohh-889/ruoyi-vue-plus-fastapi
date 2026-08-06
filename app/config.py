@@ -202,6 +202,24 @@ class Settings(BaseSettings):
     # 短信签名，国内每条短信必须带一个已报备的签名，如"某某科技"。log 通道用不上。
     sms_sign_name: str = ""
 
+    # 导入用户时给新账号设的初始密码，对应 RuoYi 的 sys.user.initPassword。
+    # **生产环境必须改掉**：这一批账号共用同一个密码，拿到导入表就等于拿到全部账号。
+    # 改完还应该通知本人立即修改 —— 项目暂时没有"首次登录强制改密"，见 user 模块 README。
+    # 留空表示不设密码，导进来的账号登不进去，要管理员一个个重置。
+    user_import_default_password: str = "123456"
+
+    # 单次导出的行数上限。超了当场报错而不是静默截断 —— 少了几行的报表比报错难发现得多。
+    # 10 万行的 xlsx 用 Excel 打开已经很勉强，真要更多应该走 CSV 导出。
+    excel_export_max_rows: int = Field(default=100_000, ge=1)
+    # 单次导入的行数上限。导入要逐行落库，行数直接决定这个请求占着连接多久。
+    excel_import_max_rows: int = Field(default=10_000, ge=1)
+    # 上传文件的大小上限（MB）。在解析之前拦：文件多大都得先整个收下来，等读到行数上限时
+    # 带宽和磁盘已经花掉了。
+    excel_import_max_mb: float = Field(default=10.0, gt=0)
+    # 导出临时文件放哪，留空用系统临时目录。容器里的 /tmp 常常是很小的 tmpfs，
+    # 大导出要能挪到挂载卷上。
+    excel_tmp_dir: str = ""
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

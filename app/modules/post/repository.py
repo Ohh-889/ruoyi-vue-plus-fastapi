@@ -14,8 +14,9 @@ from collections.abc import Collection
 from sqlalchemy import Select, delete, exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.pagination import PageResult, PageWindow, SortDirection, SortItem
+from app.core.pagination import PageResult, PageWindow, SortItem
 from app.infra.db.pagination import paginate_scalars
+from app.infra.db.sorting import apply_sort
 from app.modules.post.listing import PostCriteria
 from app.modules.post.models import Post
 from app.shared.enums import Status
@@ -58,16 +59,14 @@ def _filtered(criteria: PostCriteria, dept_ids: Collection[int] | None) -> Selec
 
 
 def _ordered(stmt: Select[tuple[Post]], sort: tuple[SortItem, ...]) -> Select[tuple[Post]]:
-    """按前端要求排序，没要求就按显示顺序。字段名不在白名单里的在接口层已经被拦下了。"""
-    if not sort:
-        return stmt.order_by(Post.post_sort, Post.id)
-
-    for item in sort:
-        column = _SORT_COLUMNS[item.field]
-        stmt = stmt.order_by(column.asc() if item.direction is SortDirection.ASC else column.desc())
-    if all(item.field != "postId" for item in sort):
-        stmt = stmt.order_by(Post.id)
-    return stmt
+    """按前端要求排序，没要求就按显示顺序。主键兜底由 `apply_sort` 补。"""
+    return apply_sort(
+        stmt,
+        sort,
+        columns=_SORT_COLUMNS,
+        tiebreak_field="postId",
+        default=(Post.post_sort,),
+    )
 
 
 class PostRepository:

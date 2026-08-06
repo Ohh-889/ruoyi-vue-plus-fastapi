@@ -13,8 +13,9 @@ from collections.abc import Collection
 from sqlalchemy import Select, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.pagination import PageResult, PageWindow, SortDirection, SortItem
+from app.core.pagination import PageResult, PageWindow, SortItem
 from app.infra.db.pagination import paginate_scalars
+from app.infra.db.sorting import apply_sort
 from app.modules.notice.listing import NoticeCriteria
 from app.modules.notice.models import Notice
 
@@ -49,17 +50,8 @@ def _filtered(criteria: NoticeCriteria, create_by: int | None) -> Select[tuple[N
 
 
 def _ordered(stmt: Select[tuple[Notice]], sort: tuple[SortItem, ...]) -> Select[tuple[Notice]]:
-    """按前端要求排序，没要求就按主键。字段名不在白名单里的在接口层已经被拦下了。"""
-    if not sort:
-        return stmt.order_by(Notice.id)
-
-    for item in sort:
-        column = _SORT_COLUMNS[item.field]
-        stmt = stmt.order_by(column.asc() if item.direction is SortDirection.ASC else column.desc())
-    if all(item.field != "noticeId" for item in sort):
-        # 排序列允许重复，再按主键兜一层，否则同一个排序值的几条翻页时会重复出现或者整条漏掉
-        stmt = stmt.order_by(Notice.id)
-    return stmt
+    """按前端要求排序，没要求就按主键。"""
+    return apply_sort(stmt, sort, columns=_SORT_COLUMNS, tiebreak_field="noticeId")
 
 
 class NoticeRepository:

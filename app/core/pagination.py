@@ -8,7 +8,7 @@ records / current / size / total。前端所有表格组件都按这四个字段
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Container
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -112,6 +112,16 @@ class SortablePageQuery(PageQuery):
         """解析排序协议；业务查询还必须把字段映射到自己的白名单列。"""
         return _parse_sort_items(self.order_by_column, self.is_asc)
 
+    def check_sort_fields(self, allowed: Container[str]) -> None:
+        """按本查询支持的字段名过一遍，不认识的直接拒。
+
+        这道闸不能省：仓储是拿字段名下标去取列的，放进去就是 KeyError 500，而且字段名会原样
+        进 ORDER BY。各查询在自己的 `model_validator` 里调它。
+        """
+        unsupported = [item.field for item in self.to_sort() if item.field not in allowed]
+        if unsupported:
+            raise ValueError(f"不支持按 {','.join(unsupported)} 排序")
+
 
 class RuoYiBaseQuery(BaseModel):
     """RuoYi BaseEntity 中可复用的列表查询字段。"""
@@ -125,17 +135,19 @@ class RuoYiBaseQuery(BaseModel):
     params_end_time: datetime | None = Field(None, alias="params[endTime]")
 
     @model_validator(mode="after")
-    def _validate_compatible_ranges(self) -> RuoYiBaseQuery:
-        _resolve_compatible_value(
+    def _validate_ranges(self) -> RuoYiBaseQuery:
+        begin = _resolve_compatible_value(
             self.begin_time,
             self.params_begin_time,
             field_name="beginTime",
         )
-        _resolve_compatible_value(
+        end = _resolve_compatible_value(
             self.end_time,
             self.params_end_time,
             field_name="endTime",
         )
+        if begin is not None and end is not None and begin > end:
+            raise ValueError("开始时间不能晚于结束时间")
         return self
 
     @property

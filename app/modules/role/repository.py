@@ -16,9 +16,10 @@ from collections.abc import Collection
 from sqlalchemy import Select, delete, exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.pagination import PageResult, PageWindow, SortDirection, SortItem
+from app.core.pagination import PageResult, PageWindow, SortItem
 from app.infra.db.mixins import DelFlag
 from app.infra.db.pagination import paginate_scalars
+from app.infra.db.sorting import apply_sort
 from app.modules.role.listing import RoleCriteria
 from app.modules.role.models import Role, RoleDept, RoleMenu
 from app.shared.enums import Status
@@ -55,16 +56,14 @@ def _filtered(criteria: RoleCriteria) -> Select[tuple[Role]]:
 
 
 def _ordered(stmt: Select[tuple[Role]], sort: tuple[SortItem, ...]) -> Select[tuple[Role]]:
-    """按前端要求排序，没要求就按显示顺序。字段名不在白名单里的在接口层已经被拦下了。"""
-    if not sort:
-        return stmt.order_by(Role.role_sort, Role.created_at, Role.id)
-
-    for item in sort:
-        column = _SORT_COLUMNS[item.field]
-        stmt = stmt.order_by(column.asc() if item.direction is SortDirection.ASC else column.desc())
-    if all(item.field != "roleId" for item in sort):
-        stmt = stmt.order_by(Role.id)
-    return stmt
+    """按前端要求排序，没要求就按显示顺序。主键兜底由 `apply_sort` 补。"""
+    return apply_sort(
+        stmt,
+        sort,
+        columns=_SORT_COLUMNS,
+        tiebreak_field="roleId",
+        default=(Role.role_sort, Role.created_at),
+    )
 
 
 class RoleRepository:

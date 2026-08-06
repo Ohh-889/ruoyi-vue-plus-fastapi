@@ -129,6 +129,34 @@ def test_conflicting_native_and_ruoyi_page_names_are_rejected() -> None:
         RuoYiPageQuery(current=2, pageNum=3)
 
 
+def test_a_reversed_time_range_is_rejected() -> None:
+    with pytest.raises(ValidationError, match="开始时间不能晚于结束时间"):
+        RuoYiBaseQuery(beginTime="2026-08-31T00:00:00Z", endTime="2026-08-01T00:00:00Z")
+
+
+def test_a_reversed_ruoyi_time_range_is_rejected() -> None:
+    with pytest.raises(ValidationError, match="开始时间不能晚于结束时间"):
+        RuoYiBaseQuery(
+            **{
+                "params[beginTime]": "2026-08-31T00:00:00Z",
+                "params[endTime]": "2026-08-01T00:00:00Z",
+            }
+        )
+
+
+def test_sort_fields_outside_the_whitelist_are_rejected() -> None:
+    query = SortablePageQuery(orderByColumn="userName,password", isAsc="asc")
+
+    with pytest.raises(ValueError, match="不支持按 password 排序"):
+        query.check_sort_fields({"userName", "createTime"})
+
+
+def test_whitelisted_sort_fields_pass() -> None:
+    query = SortablePageQuery(orderByColumn="userName", isAsc="asc")
+
+    query.check_sort_fields({"userName", "createTime"})
+
+
 @pytest.mark.parametrize(
     ("order_by", "direction"),
     [

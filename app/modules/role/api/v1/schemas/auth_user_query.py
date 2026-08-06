@@ -34,9 +34,7 @@ class AuthUserQuery(RuoYiPageQuery):
 
     @model_validator(mode="after")
     def _validate_sort(self) -> AuthUserQuery:
-        unsupported = [item.field for item in self.to_sort() if item.field not in _SORT_FIELDS]
-        if unsupported:
-            raise ValueError(f"不支持按 {','.join(unsupported)} 排序")
+        self.check_sort_fields(_SORT_FIELDS)
         return self
 
     def to_allocated_filter(self) -> UserListFilter:

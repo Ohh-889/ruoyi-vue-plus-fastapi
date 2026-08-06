@@ -51,16 +51,8 @@ class UserListQuery(RuoYiPageQuery, RuoYiBaseQuery):
         return ",".join(parts)
 
     @model_validator(mode="after")
-    def _validate_time_range(self) -> UserListQuery:
-        if (
-            self.range_begin is not None
-            and self.range_end is not None
-            and self.range_begin > self.range_end
-        ):
-            raise ValueError("开始时间不能晚于结束时间")
-        unsupported = [item.field for item in self.to_sort() if item.field not in _SORT_FIELDS]
-        if unsupported:
-            raise ValueError(f"不支持按 {','.join(unsupported)} 排序")
+    def _validate_sort_fields(self) -> UserListQuery:
+        self.check_sort_fields(_SORT_FIELDS)
         return self
 
     def to_filter(self) -> UserListFilter:

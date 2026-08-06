@@ -120,6 +120,13 @@ class PostService:
             return await self._views(await self._repository.find_selectable(post_ids))
         return []
 
+    async def views_of(self, post_ids: Collection[int]) -> list[PostView]:
+        """按 id 取岗位。停用的也回：这是回显某个人身上挂着什么，不是给他挑新的。
+
+        挂着的停用岗位在界面上凭空消失的话，操作者会以为那个人没有它。
+        """
+        return await self._views(await self._repository.find_by_ids(post_ids))
+
     async def existing_ids(self, post_ids: Collection[int]) -> set[int]:
         """这批 id 里哪些是还在的岗位。user 模块给人挂岗位前要问它。"""
         return await self._repository.find_existing_ids(post_ids)

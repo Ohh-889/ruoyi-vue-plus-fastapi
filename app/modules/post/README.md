@@ -6,7 +6,12 @@
 
 ## 对外入口
 
-`service.py` 的 `PostService`，外部模块只调它，不碰 `models.py` / `repository.py`。
+`service.py` 的 `PostService`，外部模块只调它，不碰 `models.py` / `repository.py`。跨模块用得
+最多的两条：
+
+- `views_of(post_ids)` —— 按 id 取岗位，停用的也回。user 模块拿它给响应里的 `user.posts` 补
+  名字，那是回显某个人挂着什么，不是给他挑新的，所以不能像 `options` 那样滤掉停用的。
+- `existing_ids(post_ids)` —— 这批 id 里哪些是还在的岗位。user 模块给人挂岗位前问它。
 
 另外还有一个窄入口 `occupancy.py` 的 `PostDeptOccupancy`：
 

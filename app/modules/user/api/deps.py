@@ -20,6 +20,7 @@ from app.modules.dept.dependencies import DeptServiceDep
 from app.modules.post.api.deps import PostServiceDep
 from app.modules.role.dependencies import RoleServiceDep
 from app.modules.tenant.dependencies import TenantServiceDep
+from app.modules.user.api.binding import UserBindingLoader
 from app.modules.user.dependencies import UserServiceDep
 from app.modules.user.repository import UserRepository
 from app.modules.user.service import UserAdminService
@@ -37,6 +38,15 @@ def get_user_admin_service(
 
 
 UserAdminServiceDep = Annotated[UserAdminService, Depends(get_user_admin_service)]
+
+
+def get_user_binding_loader(
+    users: UserServiceDep, roles: RoleServiceDep, posts: PostServiceDep
+) -> UserBindingLoader:
+    return UserBindingLoader(users, roles, posts)
+
+
+UserBindingLoaderDep = Annotated[UserBindingLoader, Depends(get_user_binding_loader)]
 
 
 @dataclass(frozen=True, slots=True)

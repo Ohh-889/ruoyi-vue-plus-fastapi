@@ -68,6 +68,14 @@ class UserDetail:
 
 
 @dataclass(frozen=True, slots=True)
+class UserBindings:
+    """一个人挂着的角色和岗位，只有 id。名字要各自去问 role 和 post 模块。"""
+
+    role_ids: list[int]
+    post_ids: list[int]
+
+
+@dataclass(frozen=True, slots=True)
 class UserDraft:
     """建号和改号共用的入参。默认值和建表时的默认值一致。
 
@@ -229,6 +237,18 @@ class UserService:
     async def role_ids_of(self, user_id: int) -> list[int]:
         """这个人挂着哪些角色。role 模块拿它去查授权，本模块不判角色的状态。"""
         return await self._repository.find_role_ids(user_id)
+
+    async def bindings_of(self, user_ids: Collection[int]) -> dict[int, UserBindings]:
+        """一批人各自挂着的角色和岗位。两条查询，不随人数增长。
+
+        一个关联都没有的人也给一条空的：调用方拿到的是"查过了，没有"，不用自己补默认值。
+        """
+        roles = await self._repository.find_role_ids_of(user_ids)
+        posts = await self._repository.find_post_ids_of(user_ids)
+        return {
+            user_id: UserBindings(role_ids=roles.get(user_id, []), post_ids=posts.get(user_id, []))
+            for user_id in user_ids
+        }
 
     async def count_with_role(self, role_id: int) -> int:
         """挂着这个角色的人数。角色模块停用、删除角色前要问它，那边不查 `sys_user_role`。"""

@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.core.serialization import serialize_long
 from app.modules.post.service import PostView
 from app.modules.role.service import AssignableRole
+from app.modules.user.api.binding import UserBinding
 from app.modules.user.api.v1.schemas.post_response import PostResponse
 from app.modules.user.api.v1.schemas.role_response import RoleResponse
 from app.modules.user.api.v1.schemas.user_response import UserResponse
@@ -40,15 +41,16 @@ class UserDetailResponse(BaseModel):
         cls,
         *,
         detail: UserDetail | None,
+        binding: UserBinding | None,
         roles: Sequence[AssignableRole],
         posts: Sequence[PostView],
     ) -> UserDetailResponse:
         role_options = [RoleResponse.from_assignable(role) for role in roles]
-        if detail is None:
+        if detail is None or binding is None:
             return cls(roles=role_options)
 
         return cls(
-            user=UserResponse.from_item(detail.user),
+            user=UserResponse.from_item(detail.user, binding),
             role_ids=[serialize_long(role_id) for role_id in detail.role_ids],
             roles=role_options,
             post_ids=[serialize_long(post_id) for post_id in detail.post_ids],
@@ -57,13 +59,15 @@ class UserDetailResponse(BaseModel):
 
     @classmethod
     def of_authorization(
-        cls, item: UserListItem, roles: Sequence[AssignableRole]
+        cls, item: UserListItem, binding: UserBinding, roles: Sequence[AssignableRole]
     ) -> UserDetailResponse:
         """授权界面要的两样：这个人，以及全部角色（他挂着的那几个 `flag` 为 true）。
 
-        岗位那三个字段留 null，和 RuoYi 的 `authRole` 一致：那个界面只管角色。
+        岗位的两个顶层字段留 null，和 RuoYi 的 `authRole` 一致：那个界面只管角色。`user`
+        里的岗位照常给，那是"这个人是什么样"的一部分，和界面无关。
         """
         return cls(
-            user=UserResponse.from_item(item),
+            user=UserResponse.from_item(item, binding),
+            role_ids=[serialize_long(role_id) for role_id in binding.role_ids],
             roles=[RoleResponse.from_assignable(role) for role in roles],
         )

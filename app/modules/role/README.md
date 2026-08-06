@@ -21,6 +21,8 @@
   可见**：留在候选里的话，一次保存就能把它挂到普通账号上，而做这件事只需要"能编辑用户"。
   `only_enabled` 为假时连停用的角色一起回，授权回显要它——某个人身上挂着的停用角色在界面上
   凭空消失的话，保存一次就被摘掉了。
+- `views_of(role_ids)` —— 按 id 取角色，停用的也回。user 模块拿它给响应里的 `user.roles` 补
+  名字，那是回显某个人挂着什么，不是给他挑新的，所以不能像 `options` 那样滤掉停用的。
 - `ensure_assignable_to(role_ids, user_id=)` —— 上面那条规则的写侧版本，user 模块建号和授权前
   走它。不存在的 id 抛 `RoleNotFound`，超管角色抛 `SuperAdminRoleNotAssignable`。判断留在本
   模块而不是 user 那边：超管角色归谁管是角色上下文的规则，user 不该知道 1 号角色特殊。

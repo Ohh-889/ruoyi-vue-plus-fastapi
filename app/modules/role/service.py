@@ -209,6 +209,13 @@ class RoleService:
         """角色下拉框。只回没停用的，不传 id 就是全部。"""
         return [_view(role) for role in await self._repository.find_selectable(role_ids)]
 
+    async def views_of(self, role_ids: Collection[int]) -> list[RoleView]:
+        """按 id 取角色。停用的也回：这是回显某个人身上挂着什么，不是给他挑新的。
+
+        挂着的停用角色在界面上凭空消失的话，操作者会以为那个人没有它。
+        """
+        return [_view(role) for role in await self._repository.find_by_ids(role_ids)]
+
     async def get(self, role_id: int) -> RoleView:
         """按 id 取一个角色，没有就抛 `RoleNotFound`。"""
         return _view(await self._require(role_id))

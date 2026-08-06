@@ -9,7 +9,7 @@ from __future__ import annotations
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.serialization import format_datetime, serialize_long
-from app.modules.role.service import AssignableRole
+from app.modules.role.service import AssignableRole, RoleView
 
 
 class RoleResponse(BaseModel):
@@ -36,7 +36,14 @@ class RoleResponse(BaseModel):
 
     @classmethod
     def from_assignable(cls, assignable: AssignableRole) -> RoleResponse:
-        view = assignable.role
+        return cls.from_view(assignable.role, flag=assignable.assigned)
+
+    @classmethod
+    def from_view(cls, view: RoleView, *, flag: bool = True) -> RoleResponse:
+        """`user.roles` 里的每一条都是他挂着的，所以 `flag` 默认真。
+
+        候选列表那条路走 `from_assignable`，那里 `flag` 才有"勾没勾上"的意思。
+        """
         return cls(
             role_id=serialize_long(view.id),
             role_name=view.role_name,
@@ -48,6 +55,6 @@ class RoleResponse(BaseModel):
             status=view.status,
             remark=view.remark,
             create_time=format_datetime(view.created_at),
-            flag=assignable.assigned,
+            flag=flag,
             super_admin=view.is_super_admin,
         )

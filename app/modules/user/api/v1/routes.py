@@ -1,7 +1,7 @@
 """用户管理 v1 路由。
 
 路径沿用 RuoYi 的驼峰写法（`getInfo`、`optionselect`、`resetPwd`、`changeStatus`、
-`authRole`、`deptTree`），改成别的写法要两个仓库一起发版。
+`authRole`），改成别的写法要两个仓库一起发版。
 
 带固定路径的几条都声明在 `/{user_id}` 前面。FastAPI 按声明顺序匹配，反过来的话 `list`、
 `getInfo` 会被当成用户 id 传进去，然后一律 422。
@@ -20,14 +20,15 @@ from app.core.operlog import BusinessType, OperLogRoute, oper_log
 from app.core.pagination import Page
 from app.core.response import R
 from app.modules.auth.api.deps import SuperAdminDep
-from app.modules.dept.dependencies import DeptServiceDep
 from app.modules.menu.api.deps import MenuServiceDep
 from app.modules.post.api.deps import PostServiceDep
 from app.modules.role.dependencies import RoleServiceDep
-from app.modules.user.api.deps import InfoCallerDep, UserAdminServiceDep
+from app.modules.user.api.deps import (
+    InfoCallerDep,
+    UserAdminServiceDep,
+    UserBindingLoaderDep,
+)
 from app.modules.user.api.v1.schemas import (
-    DeptTreeQuery,
-    DeptTreeResponse,
     UserAuthRoleQuery,
     UserDetailResponse,
     UserInfoResponse,
@@ -60,10 +61,16 @@ async def list_users(
     query: Annotated[UserListQuery, Query()],
     _admin: SuperAdminDep,
     service: UserServiceDep,
+    loader: UserBindingLoaderDep,
 ) -> R[Page[UserResponse]]:
     """查询当前租户的用户；权限点模块接入前由超级管理员门禁代管。"""
     result = await service.list_users(query.to_filter())
-    return R.ok(Page.from_result(result.map(UserResponse.from_item), query=query))
+    bindings = await loader.load(result.records)
+    return R.ok(
+        Page.from_result(
+            result.map(lambda item: UserResponse.from_item(item, bindings[item.id])), query=query
+        )
+    )
 
 
 # 查询接口不标 @oper_log
@@ -73,14 +80,17 @@ async def get_current_user_info(
     users: UserServiceDep,
     menus: MenuServiceDep,
     roles: RoleServiceDep,
+    loader: UserBindingLoaderDep,
 ) -> R[UserInfoResponse]:
     """登录后前端第一条要的接口：本人、他的权限标识和角色标识。
 
     不挂超管门禁——这是每个登录用户都要打的接口，挡了谁都进不去。
     """
+    item = await users.get_profile(caller.user_id)
     return R.ok(
         UserInfoResponse.of(
-            await users.get_profile(caller.user_id),
+            item,
+            await loader.of(item),
             permissions=await menus.perms_of(caller.user_id, unrestricted=caller.is_super_admin),
             roles=await roles.keys_of_user(caller.user_id),
         )
@@ -93,27 +103,12 @@ async def option_select(
     query: Annotated[UserOptionQuery, Query()],
     _admin: SuperAdminDep,
     service: UserServiceDep,
+    loader: UserBindingLoaderDep,
 ) -> R[list[UserResponse]]:
     """用户下拉框。只回没停用的，两个条件都不传就是本租户全部。"""
     users = await service.list_selectable(user_ids=query.to_user_ids(), dept_id=query.dept_id)
-    return R.ok([UserResponse.from_item(item) for item in users])
-
-
-# 查询接口不标 @oper_log
-@router.get(
-    "/deptTree",
-    response_model=R[list[DeptTreeResponse]],
-    response_model_exclude_none=True,
-    summary="获取部门树列表",
-)
-async def dept_tree(
-    query: Annotated[DeptTreeQuery, Query()],
-    _admin: SuperAdminDep,
-    depts: DeptServiceDep,
-) -> R[list[DeptTreeResponse]]:
-    """用户归属部门的下拉树。树本身由部门模块的用例算，这里只是用户管理页要的那个入口。"""
-    nodes = await depts.tree(query.to_criteria())
-    return R.ok([DeptTreeResponse.from_node(node) for node in nodes])
+    bindings = await loader.load(users)
+    return R.ok([UserResponse.from_item(item, bindings[item.id]) for item in users])
 
 
 # 查询接口不标 @oper_log
@@ -124,9 +119,12 @@ async def list_by_dept(
     dept_id: Annotated[int, Path(gt=0, description="部门ID")],
     _admin: SuperAdminDep,
     service: UserServiceDep,
+    loader: UserBindingLoaderDep,
 ) -> R[list[UserResponse]]:
     """只看这个部门本身，不含下级部门。停用的也回。"""
-    return R.ok([UserResponse.from_item(item) for item in await service.list_by_dept(dept_id)])
+    users = await service.list_by_dept(dept_id)
+    bindings = await loader.load(users)
+    return R.ok([UserResponse.from_item(item, bindings[item.id]) for item in users])
 
 
 # 查询接口不标 @oper_log
@@ -136,14 +134,17 @@ async def get_auth_role(
     _admin: SuperAdminDep,
     users: UserServiceDep,
     roles: RoleServiceDep,
+    loader: UserBindingLoaderDep,
 ) -> R[UserDetailResponse]:
     """授权界面要的两样：这个人，以及全部角色（他挂着的那几个 `flag` 为 true）。
 
     停用的角色也回：某个人身上挂着的停用角色在界面上凭空消失的话，保存一次就被摘掉了。
     """
+    item = await users.get_profile(user_id)
     return R.ok(
         UserDetailResponse.of_authorization(
-            await users.get_profile(user_id),
+            item,
+            await loader.of(item),
             await roles.assignable_to(user_id, only_enabled=False),
         )
     )
@@ -182,21 +183,27 @@ async def change_status(
 @router.post("", response_model=R[UserResponse], status_code=HTTPStatus.CREATED, summary="新增用户")
 @oper_log("用户管理", business_type=BusinessType.INSERT, exclude_params=["password"])
 async def create_user(
-    body: UserSaveRequest, admin: SuperAdminDep, service: UserAdminServiceDep
+    body: UserSaveRequest,
+    admin: SuperAdminDep,
+    service: UserAdminServiceDep,
+    loader: UserBindingLoaderDep,
 ) -> R[UserResponse]:
     """在当前租户下建号。租户人数上限由用例去问 tenant 模块。"""
     item = await service.create(admin.tenant_id, body.to_draft())
-    return R.ok(UserResponse.from_item(item), msg="新增成功")
+    return R.ok(UserResponse.from_item(item, await loader.of(item)), msg="新增成功")
 
 
 @router.put("", response_model=R[UserResponse], summary="修改用户")
 @oper_log("用户管理", business_type=BusinessType.UPDATE, exclude_params=["password"])
 async def update_user(
-    body: UserUpdateRequest, _admin: SuperAdminDep, service: UserAdminServiceDep
+    body: UserUpdateRequest,
+    _admin: SuperAdminDep,
+    service: UserAdminServiceDep,
+    loader: UserBindingLoaderDep,
 ) -> R[UserResponse]:
     """改号。角色和岗位整体覆盖，提交的是勾选后的完整状态。"""
     item = await service.update(body.user_id, body.to_draft())
-    return R.ok(UserResponse.from_item(item), msg="修改成功")
+    return R.ok(UserResponse.from_item(item, await loader.of(item)), msg="修改成功")
 
 
 @router.delete("/{user_ids}", response_model=R[None], summary="删除用户")
@@ -219,7 +226,10 @@ async def get_blank_form(_admin: SuperAdminDep, roles: RoleServiceDep) -> R[User
     """
     return R.ok(
         UserDetailResponse.of(
-            detail=None, roles=await roles.assignable_to(None, only_enabled=True), posts=()
+            detail=None,
+            binding=None,
+            roles=await roles.assignable_to(None, only_enabled=True),
+            posts=(),
         )
     )
 
@@ -232,6 +242,7 @@ async def get_user(
     users: UserServiceDep,
     roles: RoleServiceDep,
     posts: PostServiceDep,
+    loader: UserBindingLoaderDep,
 ) -> R[UserDetailResponse]:
     """编辑用户的表单：这个人、他挂着的角色和岗位，以及两份候选。
 
@@ -241,6 +252,7 @@ async def get_user(
     return R.ok(
         UserDetailResponse.of(
             detail=detail,
+            binding=await loader.of(detail.user),
             roles=await roles.assignable_to(user_id, only_enabled=True),
             posts=await posts.options(dept_id=detail.user.dept_id, post_ids=()),
         )

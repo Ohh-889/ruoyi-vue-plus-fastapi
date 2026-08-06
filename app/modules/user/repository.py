@@ -8,14 +8,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 
-from sqlalchemy import ColumnElement, Select, delete, func, select, update
+from sqlalchemy import ColumnElement, Row, Select, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.pagination import PageResult, SortDirection
+from app.core.pagination import PageResult
 from app.infra.db.mixins import DelFlag
 from app.infra.db.pagination import paginate_scalars
+from app.infra.db.sorting import apply_sort
 from app.modules.user.listing import UserListFilter
 from app.modules.user.models import User, UserPost, UserRole
 from app.shared.enums import Status
@@ -37,6 +38,14 @@ _SORT_COLUMNS = {
 def _users_with_role(role_id: int) -> Select[tuple[int]]:
     """挂着这个角色的人。给上面两条筛选当子查询用。"""
     return select(UserRole.user_id).where(UserRole.role_id == role_id)
+
+
+def _group(rows: Iterable[Row[tuple[int, int]]]) -> dict[int, list[int]]:
+    """把 (user_id, 关联 id) 的行按人归拢。"""
+    grouped: dict[int, list[int]] = {}
+    for user_id, related_id in rows:
+        grouped.setdefault(user_id, []).append(related_id)
+    return grouped
 
 
 class UserRepository:
@@ -141,6 +150,28 @@ class UserRepository:
         """这个人挂着哪些岗位。岗位停没停用不在这里判，那是 post 上下文的规则。"""
         stmt = select(UserPost.post_id).where(UserPost.user_id == user_id)
         return list((await self._session.scalars(stmt)).all())
+
+    async def find_role_ids_of(self, user_ids: Collection[int]) -> dict[int, list[int]]:
+        """一批人各自挂着哪些角色。没有关联的人不出现在结果里。"""
+        if not user_ids:
+            return {}
+        stmt = (
+            select(UserRole.user_id, UserRole.role_id)
+            .where(UserRole.user_id.in_(user_ids))
+            .order_by(UserRole.user_id, UserRole.role_id)
+        )
+        return _group((await self._session.execute(stmt)).all())
+
+    async def find_post_ids_of(self, user_ids: Collection[int]) -> dict[int, list[int]]:
+        """一批人各自挂着哪些岗位。没有关联的人不出现在结果里。"""
+        if not user_ids:
+            return {}
+        stmt = (
+            select(UserPost.user_id, UserPost.post_id)
+            .where(UserPost.user_id.in_(user_ids))
+            .order_by(UserPost.user_id, UserPost.post_id)
+        )
+        return _group((await self._session.execute(stmt)).all())
 
     async def replace_role_bindings(self, user_id: int, role_ids: Collection[int]) -> None:
         """把这个人的角色整体换成给定的这批，不提交。
@@ -347,18 +378,8 @@ class UserRepository:
         if dept_ids is not None:
             stmt = stmt.where(User.dept_id.in_(dept_ids))
 
-        if criteria.sort:
-            for item in criteria.sort:
-                column = _SORT_COLUMNS[item.field]
-                stmt = stmt.order_by(
-                    column.asc() if item.direction is SortDirection.ASC else column.desc()
-                )
-            # 排序值相同的记录再按主键排，避免翻页时重复或漏行。
-            if all(item.field != "userId" for item in criteria.sort):
-                stmt = stmt.order_by(User.id)
-        else:
-            # 默认行为和 RuoYi 用户列表一致。
-            stmt = stmt.order_by(User.id)
+        # 没给排序时按主键，和 RuoYi 用户列表一致。
+        stmt = apply_sort(stmt, criteria.sort, columns=_SORT_COLUMNS, tiebreak_field="userId")
         return await paginate_scalars(self._session, stmt, criteria.page)
 
     async def add(self, user: User) -> None:

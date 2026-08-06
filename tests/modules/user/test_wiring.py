@@ -310,15 +310,6 @@ def test_the_super_admin_account_survives_a_delete_attempt(
     assert [row.username for row in rows_in(db_path, User) if row.id == SUPER_ADMIN_ID] == ["admin"]
 
 
-def test_the_dept_tree_comes_from_the_dept_module(wired_client: TestClient, v1_prefix: str) -> None:
-    response = wired_client.get(f"{v1_prefix}/system/user/deptTree")
-
-    assert response.status_code == 200
-    assert response.json()["data"] == [
-        {"id": DEPT_ID, "parentId": 0, "label": "研发部", "weight": 0, "disabled": False}
-    ]
-
-
 def test_a_normal_account_cannot_reach_the_management_endpoints(
     wired_client: TestClient, v1_prefix: str
 ) -> None:

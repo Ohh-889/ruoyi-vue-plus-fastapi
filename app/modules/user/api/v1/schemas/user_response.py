@@ -5,6 +5,9 @@ from __future__ import annotations
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.serialization import format_datetime, serialize_long
+from app.modules.user.api.binding import UserBinding
+from app.modules.user.api.v1.schemas.post_response import PostResponse
+from app.modules.user.api.v1.schemas.role_response import RoleResponse
 from app.modules.user.listing import UserListItem
 
 
@@ -14,8 +17,11 @@ class UserResponse(BaseModel):
     密码不在这里，RuoYi 那边靠 `@JsonIgnore` 挡着；这份契约里根本没有这个字段，也就没有
     "哪天注解掉了"这种可能。
 
-    后面那四个字段（角色、岗位）只有详情接口填得出来，列表类接口一律是 null。RuoYi 的列表
-    SQL 同样不 select 它们，前端的表格也不读。
+    末尾那四个字段是这个人身上挂着的角色和岗位，每条回用户的接口都填，前端拿到一个 user 就
+    能显示角色名，不用再打一次详情。id 和对象两份都给：表格显示读对象，表单回填读 id。
+
+    RuoYi SysUserVo 里那个单角色的 `roleId` 这份契约没有——它在 RuoYi 那边也没有任何查询会
+    填，位置换成了 `posts`，和 `roles` 对称。
     """
 
     model_config = ConfigDict(populate_by_name=True)
@@ -36,13 +42,18 @@ class UserResponse(BaseModel):
     remark: str | None = None
     create_time: str = Field(alias="createTime")
     dept_name: str = Field(alias="deptName")
-    post_ids: list[int | str] | None = Field(None, alias="postIds")
-    role_id: int | str | None = Field(None, alias="roleId")
-    role_ids: list[int | str] | None = Field(None, alias="roleIds")
-    roles: list[dict[str, int | str | bool | None]] | None = None
+    post_ids: list[int | str] = Field(alias="postIds")
+    role_ids: list[int | str] = Field(alias="roleIds")
+    roles: list[RoleResponse]
+    posts: list[PostResponse]
 
     @classmethod
-    def from_item(cls, item: UserListItem) -> UserResponse:
+    def from_item(cls, item: UserListItem, binding: UserBinding) -> UserResponse:
+        """`binding` 由 `UserBindingLoader` 装好，一批人一次查完再逐个转。
+
+        没挂任何角色或岗位的人给空数组，不是 null：这四个字段每条接口都填，"没查"这种状态
+        不存在。
+        """
         return cls(
             user_id=serialize_long(item.id),
             tenant_id=item.tenant_id,
@@ -60,8 +71,8 @@ class UserResponse(BaseModel):
             remark=item.remark,
             create_time=format_datetime(item.created_at),
             dept_name=item.dept_name,
-            post_ids=None,
-            role_id=None,
-            role_ids=None,
-            roles=None,
+            post_ids=[serialize_long(post_id) for post_id in binding.post_ids],
+            role_ids=[serialize_long(role_id) for role_id in binding.role_ids],
+            roles=[RoleResponse.from_view(role) for role in binding.roles],
+            posts=[PostResponse.from_view(post) for post in binding.posts],
         )

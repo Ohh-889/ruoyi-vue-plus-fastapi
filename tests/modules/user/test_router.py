@@ -13,22 +13,20 @@ from fastapi.testclient import TestClient
 from app.core.pagination import PageResult
 from app.main import app
 from app.modules.auth.api.deps import get_super_admin
-from app.modules.dept.dependencies import get_dept_service
-from app.modules.dept.listing import DeptCriteria
-from app.modules.dept.service import DeptTreeNode
 from app.modules.menu.api.deps import get_menu_service
 from app.modules.post.api.deps import get_post_service
 from app.modules.post.service import PostView
 from app.modules.role.constants import DataScope
 from app.modules.role.dependencies import get_role_service
 from app.modules.role.service import AssignableRole, RoleView
+from app.modules.user.api.binding import UserBinding
 from app.modules.user.api.deps import InfoCaller, get_info_caller, get_user_admin_service
 from app.modules.user.api.v1.schemas import UserListQuery, UserResponse
 from app.modules.user.constants import Sex
 from app.modules.user.dependencies import get_user_service
 from app.modules.user.exceptions import UserNotFound
 from app.modules.user.listing import UserListFilter, UserListItem
-from app.modules.user.service import UserDetail, UserDraft
+from app.modules.user.service import UserBindings, UserDetail, UserDraft
 from app.shared.enums import Status
 
 ADMIN_ID = 1
@@ -76,6 +74,40 @@ def a_role(role_id: int = 2, *, assigned: bool = False) -> AssignableRole:
     )
 
 
+def role_payload(role_id: int = 2) -> dict[str, object]:
+    """`a_role` 在响应里长的样子。`flag` 为真：`user.roles` 里的都是他挂着的。"""
+    return {
+        "roleId": role_id,
+        "roleName": "运维",
+        "roleKey": "ops",
+        "roleSort": 3,
+        "dataScope": "1",
+        "menuCheckStrictly": True,
+        "deptCheckStrictly": True,
+        "status": "0",
+        "remark": None,
+        "createTime": "2026-08-05 10:30:00",
+        "flag": True,
+        "superAdmin": False,
+    }
+
+
+def post_payload(post_id: int = 4) -> dict[str, object]:
+    """`a_post` 在响应里长的样子。"""
+    return {
+        "postId": post_id,
+        "deptId": 108,
+        "postCode": "dev",
+        "postName": "工程师",
+        "postCategory": None,
+        "postSort": 1,
+        "status": "0",
+        "remark": None,
+        "createTime": "2026-08-05 10:30:00",
+        "deptName": "研发部",
+    }
+
+
 def a_post(post_id: int = 4) -> PostView:
     return PostView(
         id=post_id,
@@ -98,6 +130,7 @@ class FakeUserService:
         self.dept_asked: list[int] = []
         self.profiles_asked: list[int] = []
         self.details_asked: list[int] = []
+        self.bindings_asked: list[list[int]] = []
 
     async def list_users(self, criteria: UserListFilter) -> PageResult[UserListItem]:
         self.filters.append(criteria)
@@ -124,6 +157,10 @@ class FakeUserService:
         if user_id != TARGET_ID:
             raise UserNotFound(user_id)
         return UserDetail(user=a_user_item(user_id), role_ids=[2], post_ids=[4])
+
+    async def bindings_of(self, user_ids: Collection[int]) -> dict[int, UserBindings]:
+        self.bindings_asked.append(list(user_ids))
+        return {user_id: UserBindings(role_ids=[2], post_ids=[4]) for user_id in user_ids}
 
 
 class FakeUserAdminService:
@@ -159,6 +196,7 @@ class FakeUserAdminService:
 class FakeRoleService:
     def __init__(self) -> None:
         self.assignable_asked: list[tuple[int | None, bool]] = []
+        self.views_asked: list[list[int]] = []
 
     async def assignable_to(
         self, user_id: int | None, *, only_enabled: bool
@@ -169,23 +207,23 @@ class FakeRoleService:
     async def keys_of_user(self, user_id: int) -> list[str]:
         return ["ops"]
 
+    async def views_of(self, role_ids: Collection[int]) -> list[RoleView]:
+        self.views_asked.append(sorted(role_ids))
+        return [a_role(role_id).role for role_id in sorted(role_ids)]
+
 
 class FakePostService:
     def __init__(self) -> None:
         self.options_asked: list[tuple[int | None, Sequence[int]]] = []
+        self.views_asked: list[list[int]] = []
 
     async def options(self, *, dept_id: int | None, post_ids: Sequence[int]) -> list[PostView]:
         self.options_asked.append((dept_id, post_ids))
         return [a_post()]
 
-
-class FakeDeptService:
-    def __init__(self) -> None:
-        self.criteria: list[DeptCriteria] = []
-
-    async def tree(self, criteria: DeptCriteria) -> list[DeptTreeNode]:
-        self.criteria.append(criteria)
-        return [DeptTreeNode(id=100, parent_id=0, label="研发部", weight=1, disabled=False)]
+    async def views_of(self, post_ids: Collection[int]) -> list[PostView]:
+        self.views_asked.append(sorted(post_ids))
+        return [a_post(post_id) for post_id in sorted(post_ids)]
 
 
 class FakeMenuService:
@@ -249,7 +287,11 @@ def posts() -> Iterator[FakePostService]:
 
 
 def test_the_list_uses_ruoyi_filters_and_returns_the_shared_page_shape(
-    client: TestClient, v1_prefix: str, users: FakeUserService
+    client: TestClient,
+    v1_prefix: str,
+    users: FakeUserService,
+    roles: FakeRoleService,
+    posts: FakePostService,
 ) -> None:
     response = client.get(
         f"{v1_prefix}/system/user/list",
@@ -292,10 +334,10 @@ def test_the_list_uses_ruoyi_filters_and_returns_the_shared_page_shape(
         "remark": None,
         "createTime": "2026-08-01 08:00:00",
         "deptName": "研发部",
-        "postIds": None,
-        "roleId": None,
-        "roleIds": None,
-        "roles": None,
+        "postIds": [4],
+        "roleIds": [2],
+        "roles": [role_payload()],
+        "posts": [post_payload()],
     }
     criteria = users.filters[0]
     assert (criteria.page.current, criteria.page.size) == (2, 5)
@@ -311,11 +353,13 @@ def test_the_list_uses_ruoyi_filters_and_returns_the_shared_page_shape(
 
 def test_the_list_serializes_unsafe_java_longs_as_strings() -> None:
     response = UserResponse.from_item(
-        replace(a_user_item(), id=9_007_199_254_740_991, avatar=9_007_199_254_740_993)
+        replace(a_user_item(), id=9_007_199_254_740_991, avatar=9_007_199_254_740_993),
+        UserBinding(role_ids=[9_007_199_254_740_993], post_ids=[4]),
     )
 
     assert response.user_id == "9007199254740991"
     assert response.avatar == "9007199254740993"
+    assert response.role_ids == ["9007199254740993"]
 
 
 def test_the_list_rejects_an_invalid_id_list(
@@ -398,10 +442,28 @@ def test_the_detail_carries_the_bindings_and_both_option_lists(
     assert data["roles"][0]["roleId"] == 2
     assert data["roles"][0]["flag"] is True
     assert data["posts"][0]["postId"] == 4
+    # 同一批绑定关系在 user 里也给一份，前端读哪边都行
+    assert (data["user"]["roleIds"], data["user"]["postIds"]) == ([2], [4])
+    assert [role["roleId"] for role in data["user"]["roles"]] == [2]
     # 岗位候选按这个人所在的部门取，不是全租户的岗位
     assert posts.options_asked == [(108, ())]
     # 建号表单的角色候选只回没停用的
     assert roles.assignable_asked == [(TARGET_ID, True)]
+
+
+def test_the_list_loads_every_row_bindings_in_one_batch(
+    client: TestClient,
+    v1_prefix: str,
+    users: FakeUserService,
+    roles: FakeRoleService,
+    posts: FakePostService,
+) -> None:
+    response = client.get(f"{v1_prefix}/system/user/list")
+
+    assert response.status_code == 200
+    # 一页所有人一次问完，不是逐行去查
+    assert users.bindings_asked == [[TARGET_ID]]
+    assert (roles.views_asked, posts.views_asked) == ([[2]], [[4]])
 
 
 def test_the_detail_reports_a_missing_user_as_404_without_logging_the_caller_out(
@@ -452,24 +514,6 @@ def test_option_select_without_ids_asks_for_everything(
     assert users.selectable_asked == [(None, None)]
 
 
-def test_the_dept_tree_omits_children_on_leaves(
-    client: TestClient, v1_prefix: str, users: FakeUserService
-) -> None:
-    depts = FakeDeptService()
-    app.dependency_overrides[get_dept_service] = lambda: depts
-
-    try:
-        response = client.get(f"{v1_prefix}/system/user/deptTree", params={"deptName": "研发"})
-    finally:
-        app.dependency_overrides.pop(get_dept_service, None)
-
-    assert response.status_code == 200
-    assert response.json()["data"] == [
-        {"id": 100, "parentId": 0, "label": "研发部", "weight": 1, "disabled": False}
-    ]
-    assert depts.criteria == [DeptCriteria(dept_name="研发")]
-
-
 def test_listing_a_dept_returns_its_members(
     client: TestClient, v1_prefix: str, users: FakeUserService
 ) -> None:
@@ -489,8 +533,13 @@ def test_the_auth_role_view_includes_disabled_roles_and_marks_the_assigned_ones(
     data = response.json()["data"]
     assert data["user"]["userId"] == TARGET_ID
     assert data["roles"][0]["flag"] is True
-    # 岗位那三个字段不在这个界面里
-    assert (data["roleIds"], data["postIds"], data["posts"]) == (None, None, None)
+    # 他挂着的那批，顶层和 user 里都给
+    assert data["roleIds"] == [2]
+    assert data["user"]["roleIds"] == [2]
+    assert [role["roleId"] for role in data["user"]["roles"]] == [2]
+    # 岗位的候选不在这个界面里，但 user 里那份照常给
+    assert (data["postIds"], data["posts"]) == (None, None)
+    assert data["user"]["postIds"] == [4]
     assert roles.assignable_asked == [(TARGET_ID, False)]
 
 

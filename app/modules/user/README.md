@@ -14,7 +14,6 @@ HTTP。路径沿用 RuoYi 的驼峰写法，前端不用改；权限点模块接
 | GET | `/system/user/list` | 分页列表 |
 | GET | `/system/user/getInfo` | 当前登录者 + 他的权限标识和角色标识 |
 | GET | `/system/user/optionselect` | 用户下拉框，只回没停用的 |
-| GET | `/system/user/deptTree` | 归属部门的下拉树 |
 | GET | `/system/user/list/dept/{deptId}` | 一个部门下的用户，不含下级 |
 | GET | `/system/user/authRole/{userId}` | 授权界面：这个人 + 全部角色（挂着的 `flag` 为 true） |
 | PUT | `/system/user/authRole` | 把这个人的角色整体换成勾中的这批 |
@@ -43,6 +42,11 @@ HTTP。路径沿用 RuoYi 的驼峰写法，前端不用改；权限点模块接
   单独一条接口。
 - **详情的 `postIds` / `posts` 在没挂部门时是空数组**，RuoYi 给 null。`roleIds` 那边本来就是
   数组，统一成数组前端少一层判空。
+- **每条回用户的接口都带 `roleIds` / `postIds` / `roles` / `posts`**，包括列表和 `getInfo`。
+  RuoYi 只在详情里给，前端要显示角色名就得再打一次详情。id 和对象两份都给：表格显示读对象，
+  表单回填读 id。没挂任何角色或岗位的人是空数组，不会是 null。
+- **`roleId` 这个字段没有**。RuoYi SysUserVo 里有它，但那边也没有任何查询会填，位置换成了
+  `posts`，和 `roles` 对称。
 
 `service.py` 的 `UserService`（查询和登录相关），外部模块只调它，不要 import `models.py` /
 `repository.py`：
@@ -70,6 +74,10 @@ HTTP。路径沿用 RuoYi 的驼峰写法，前端不用改；权限点模块接
   `NotSuperAdmin`；后者只回真假，给"超管能多看到一些"的接口用（租户下拉框就是），那种地方
   没有"进不去"这个结果，不该靠 try/except 走正常分支。
 
+- `bindings_of(user_ids)` —— 一批人各自挂着的角色和岗位 id，两条查询。接口层拿它给响应里的
+  `user` 补角色和岗位，一页一次问完，不逐行去查。只回 id：名字属于 role 和 post 上下文，
+  本模块只有关联表。拼装在 `api/binding.py`，不在这一层——role 和 post 装配 service 时都要用
+  `UserService`，用例再去 import 它们就成环了。
 - `get_profile(user_id)` / `get_detail(user_id)` / `list_selectable(...)` / `list_by_dept(...)`
   / `post_ids_of(user_id)` —— 管理端的几条读。找不到人抛 `UserNotFound`（404），和令牌指向的
   账号没了那条（`SessionUserGone`，401 + 强制登出）分开：共用一个的话，管理员点开一个已被

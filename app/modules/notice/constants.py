@@ -6,14 +6,15 @@ from enum import StrEnum
 
 
 class NoticeType(StrEnum):
-    """公告类型。取值和前端字典 sys_notice_type 一致，改动要两边一起改。"""
+    """公告类型。取值和字典 sys_notice_type 一致，改动要连字典数据一起改。"""
 
     NOTIFICATION = "1"
     ANNOUNCEMENT = "2"
 
 
-# 新增公告时推给在线用户的那句话里用的类型名。RuoYi 是查字典表 sys_notice_type 拿的，字典模块
-# 还没迁，先写在这里。接口回给前端的仍然只有类型码。
+# 新增公告时推给在线用户的那句话里用的类型名。RuoYi 是查字典表 sys_notice_type 拿的，这里写死：
+# 为一句推送文案去查一次字典，等于让公告的写入路径挂上字典模块和一次 redis 读。真要改文案的人
+# 会先找到这里。接口回给前端的仍然只有类型码。
 NOTICE_TYPE_LABELS = {
     NoticeType.NOTIFICATION: "通知",
     NoticeType.ANNOUNCEMENT: "公告",

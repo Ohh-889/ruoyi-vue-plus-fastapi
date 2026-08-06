@@ -78,6 +78,6 @@ HTTP 接口都在 `/api/v1/system/notice` 下，路径沿用 RuoYi 的写法，�
   `status = 0` 的。
 - **没有导出接口**，和 RuoYi 一致（`SysNoticeController` 本来就没有 `/export`）。
 - **没有数据权限过滤。** 本项目的自动拼接只做了租户隔离，所以进得来的人看得见本租户全部公告。
-- **接口只回类型码，不回中文名。** 字典模块（`sys_dict_data` 的 `sys_notice_type`）还没迁，
-  前端拿到 `"1"` / `"2"` 自己渲染，和 RuoYi 前端的行为一致。
+- **接口只回类型码，不回中文名。** 和 RuoYi 前端的行为一致：前端拿 `"1"` / `"2"` 去查字典
+  `sys_notice_type`（`GET /system/dict/data/type/sys_notice_type`）自己渲染。
 - 没有软删除列，和 RuoYi 一致：删公告就是真删。

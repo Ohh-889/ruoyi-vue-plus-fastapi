@@ -7,7 +7,10 @@ from app.modules.auth.api.v1.routes import router as auth_router
 from app.modules.captcha.api.v1.routes import router as captcha_router
 from app.modules.dept.api.v1.routes import router as dept_router
 from app.modules.menu.api.v1.routes import router as menu_router
+from app.modules.notice.api.v1.routes import router as notice_router
 from app.modules.order.api.v1.routes import router as order_router
+from app.modules.post.api.v1.routes import router as post_router
+from app.modules.role.api.v1.routes import router as role_router
 from app.modules.user.api.v1.routes import router as user_router
 
 router = APIRouter()
@@ -21,5 +24,8 @@ router.include_router(auth_router)
 router.include_router(captcha_router)
 router.include_router(dept_router)
 router.include_router(menu_router)
+router.include_router(notice_router)
 router.include_router(order_router)
+router.include_router(post_router)
+router.include_router(role_router)
 router.include_router(user_router)

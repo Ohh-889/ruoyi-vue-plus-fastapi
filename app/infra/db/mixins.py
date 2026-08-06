@@ -63,6 +63,11 @@ class AuditMixin:
 
     两个时间戳不走那条路，交给数据库的 CURRENT_TIMESTAMP：应用侧算好再写的话，多个节点的
     时钟差会直接落进这两列。
+
+    **INSERT 之后要读这两列的用例，必须先 `await session.refresh(实体)`。** MySQL 不支持
+    `INSERT ... RETURNING`，写完这两列在实例上还是空的，直接读会触发惰性加载，异步下抛
+    MissingGreenlet——而那时行已经提交，客户端拿到 500，数据却写进去了。sqlite 支持
+    RETURNING，所以测试里看不见，各模块的测试要按 menu 那样把 `insert_returning` 关掉。
     """
 
     create_dept: Mapped[int | None] = mapped_column(BigInteger, comment="创建部门")

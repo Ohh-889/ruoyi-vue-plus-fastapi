@@ -3,6 +3,7 @@ from app.infra.db import AuditedBase, Base, TenantBase
 # 只导入不使用：模型要先注册进 metadata，下面的断言才看得到它们。
 from app.modules.client import models as client_models  # noqa: F401
 from app.modules.dept.models import Dept
+from app.modules.dict import models as dict_models  # noqa: F401
 from app.modules.logininfor import models as logininfor_models  # noqa: F401
 from app.modules.notice import models as notice_models  # noqa: F401
 from app.modules.operlog import models as operlog_models  # noqa: F401
@@ -22,6 +23,8 @@ def test_abstract_bases_do_not_create_tables() -> None:
         "sys_user_post",
         "sys_user_role",
         "sys_dept",
+        "sys_dict_data",
+        "sys_dict_type",
         "sys_menu",
         "sys_notice",
         "sys_post",

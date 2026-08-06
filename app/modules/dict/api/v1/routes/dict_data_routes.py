@@ -1,0 +1,117 @@
+"""字典数据的 v1 路由。
+
+`/type/{dict_type}` 是前端最常打的那个接口：每个页面渲染下拉框和表格标签前都要按类型取一次。
+它只挂 `CurrentUserDep`，不要超管——所有登录用户都得用。但**登录这一层不能省**：租户条件靠
+当前会话补，不挂的话这个端点回的是所有租户的字典。
+
+固定路径都声明在 `/{dict_code}` 前面，理由同字典类型那个模块。
+"""
+
+from __future__ import annotations
+
+from http import HTTPStatus
+from typing import Annotated
+
+from fastapi import APIRouter, Path, Query
+
+from app.core.operlog import BusinessType, OperLogRoute, oper_log
+from app.core.pagination import Page
+from app.core.response import R
+from app.modules.auth.api.deps import CurrentUserDep, SuperAdminDep
+from app.modules.dict.api.deps import DictDataServiceDep
+from app.modules.dict.api.v1.schemas import (
+    DictDataListQuery,
+    DictDataResponse,
+    DictDataSaveRequest,
+    DictDataUpdateRequest,
+)
+from app.modules.dict.constants import DICT_TYPE_MAX_LENGTH, DICT_TYPE_PATTERN
+
+router = APIRouter(prefix="/system/dict/data", tags=["system-dict-data"], route_class=OperLogRoute)
+
+DictCodesPath = Annotated[str, Path(pattern=r"^\d+(,\d+)*$", description="逗号分隔的字典编码")]
+
+
+def parse_dict_codes(raw: str) -> list[int]:
+    """把路径上的 `1,2,3` 解析成 id 列表。格式由上面那个正则先卡过一道。"""
+    return [int(part) for part in raw.split(",")]
+
+
+# 查询接口不标 @oper_log
+@router.get("/list", response_model=R[Page[DictDataResponse]], summary="获取字典数据列表")
+async def list_dict_data(
+    query: Annotated[DictDataListQuery, Query()],
+    _admin: SuperAdminDep,
+    service: DictDataServiceDep,
+) -> R[Page[DictDataResponse]]:
+    """字典管理页在用；权限点模块接入前由超级管理员门禁代管。"""
+    result = await service.list_data(query.to_criteria(), query.to_window())
+    return R.ok(Page.from_result(result.map(DictDataResponse.from_view), query=query))
+
+
+@router.get(
+    "/type/{dict_type}",
+    response_model=R[list[DictDataResponse]],
+    summary="根据字典类型查询字典数据",
+)
+async def list_dict_data_by_type(
+    dict_type: Annotated[
+        str,
+        Path(
+            max_length=DICT_TYPE_MAX_LENGTH,
+            pattern=DICT_TYPE_PATTERN,
+            description="字典类型",
+        ),
+    ],
+    _user: CurrentUserDep,
+    service: DictDataServiceDep,
+) -> R[list[DictDataResponse]]:
+    """前端渲染下拉框和标签用的接口，走缓存。
+
+    没配过的类型回空列表而不是 404：前端拿它渲染选项，一个还没配数据的类型不该让整个页面报错。
+    """
+    views = await service.data_of_type(dict_type)
+    return R.ok([DictDataResponse.from_view(view) for view in views])
+
+
+@router.post(
+    "",
+    response_model=R[DictDataResponse],
+    status_code=HTTPStatus.CREATED,
+    summary="新增字典数据",
+)
+@oper_log("字典数据", business_type=BusinessType.INSERT)
+async def create_dict_data(
+    body: DictDataSaveRequest, _admin: SuperAdminDep, service: DictDataServiceDep
+) -> R[DictDataResponse]:
+    view = await service.create_data(body.to_draft())
+    return R.ok(DictDataResponse.from_view(view), msg="新增成功")
+
+
+@router.put("", response_model=R[DictDataResponse], summary="修改字典数据")
+@oper_log("字典数据", business_type=BusinessType.UPDATE)
+async def update_dict_data(
+    body: DictDataUpdateRequest, _admin: SuperAdminDep, service: DictDataServiceDep
+) -> R[DictDataResponse]:
+    view = await service.update_data(body.dict_code, body.to_draft())
+    return R.ok(DictDataResponse.from_view(view), msg="修改成功")
+
+
+@router.delete("/{dict_codes}", response_model=R[None], summary="删除字典数据")
+@oper_log("字典数据", business_type=BusinessType.DELETE)
+async def delete_dict_data(
+    dict_codes: DictCodesPath, _admin: SuperAdminDep, service: DictDataServiceDep
+) -> R[None]:
+    """删一批字典数据。有一条不在库里就整批都不删。"""
+    await service.delete_data(parse_dict_codes(dict_codes))
+    return R.ok(msg="删除成功")
+
+
+# 查询接口不标 @oper_log。声明在最后：前面那些固定路径得先匹配上。
+@router.get("/{dict_code}", response_model=R[DictDataResponse], summary="获取字典数据详细信息")
+async def get_dict_data(
+    dict_code: Annotated[int, Path(gt=0, description="字典编码")],
+    _admin: SuperAdminDep,
+    service: DictDataServiceDep,
+) -> R[DictDataResponse]:
+    return R.ok(DictDataResponse.from_view(await service.get_data(dict_code)))

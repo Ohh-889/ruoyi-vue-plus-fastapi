@@ -12,7 +12,7 @@ from enum import StrEnum
 
 
 class Status(StrEnum):
-    """启用 / 停用。取值和前端字典 sys_normal_disable 一致，改动要两边一起改。
+    """启用 / 停用。取值和字典 sys_normal_disable 一致，改动要连字典数据一起改。
 
     只管"能不能用"这一件事。RuoYi 有 12 张表带 status 列，其中 4 张的取值范围一样但含义不
     同：操作日志是正常/异常、登录日志是成功/失败、公告是正常/关闭。那几张表各自定义自己的

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 
 _MAX_SAFE_INTEGER = 9_007_199_254_740_991
 
@@ -21,3 +21,14 @@ def format_datetime(value: datetime | None) -> str | None:
     if value is None:
         return None
     return value.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def to_database_time(value: datetime | None) -> datetime | None:
+    """把查询条件里的时间归一成库里存的那种：UTC，不带时区。
+
+    审计列是 MySQL 的 DATETIME，存的是 UTC 但不记时区。带时区的入参不换算就直接按字面值
+    比较，筛出来的区间会整体偏移几个小时，而且没有任何地方报错。
+    """
+    if value is None or value.tzinfo is None:
+        return value
+    return value.astimezone(UTC).replace(tzinfo=None)

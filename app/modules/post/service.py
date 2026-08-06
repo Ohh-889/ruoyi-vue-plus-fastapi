@@ -1,0 +1,210 @@
+"""岗位模块的用例入口。外部模块只调这里的方法，不碰 models.py 和 repository.py。
+
+部门名和"岗位下还有没有人"都在别的上下文里，各自走对方的用例入口：部门名和归属部门的子树
+问 `DeptService`，岗位有没有人挂着问 `UserService`（`sys_user_post` 在 user 那边）。
+
+"部门下还有没有岗位"那条反向判断不在这个类上，在 `occupancy.py`：部门模块要用它，而这个类
+自己依赖部门模块，接在一起对象图就成环了。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Collection, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.pagination import PageResult, PageWindow
+from app.modules.dept.service import DeptService
+from app.modules.post.exceptions import (
+    PostAssignedToUser,
+    PostCodeDuplicated,
+    PostDisableRejected,
+    PostNameDuplicated,
+    PostNotFound,
+)
+from app.modules.post.listing import PostCriteria
+from app.modules.post.models import Post
+from app.modules.post.repository import PostRepository
+from app.modules.user.service import UserService
+from app.shared.enums import Status
+
+
+@dataclass(frozen=True, slots=True)
+class PostDraft:
+    """新增和修改共用的入参。默认值和建表时的默认值一致。"""
+
+    dept_id: int
+    post_code: str
+    post_name: str
+    post_sort: int
+    post_category: str | None = None
+    status: Status = Status.NORMAL
+    remark: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PostView:
+    """一个岗位的对外视图。`dept_name` 是查部门表补上的，部门已删除时是空串。"""
+
+    id: int
+    dept_id: int
+    post_code: str
+    post_name: str
+    post_category: str | None
+    post_sort: int
+    status: str
+    remark: str | None
+    created_at: datetime | None
+    dept_name: str
+
+
+def _apply(post: Post, draft: PostDraft) -> Post:
+    """把入参写到岗位行上。新增和修改共用，漏字段的话两边会各漏各的。"""
+    post.dept_id = draft.dept_id
+    post.post_code = draft.post_code
+    post.post_name = draft.post_name
+    post.post_category = draft.post_category
+    post.post_sort = draft.post_sort
+    post.status = draft.status
+    post.remark = draft.remark
+    return post
+
+
+def _view(post: Post, dept_name: str) -> PostView:
+    return PostView(
+        id=post.id,
+        dept_id=post.dept_id,
+        post_code=post.post_code,
+        post_name=post.post_name,
+        post_category=post.post_category,
+        post_sort=post.post_sort,
+        status=post.status,
+        remark=post.remark,
+        created_at=post.created_at,
+        dept_name=dept_name,
+    )
+
+
+class PostService:
+    def __init__(
+        self,
+        session: AsyncSession,
+        repository: PostRepository,
+        depts: DeptService,
+        users: UserService,
+    ) -> None:
+        self._session = session
+        self._repository = repository
+        self._depts = depts
+        self._users = users
+
+    async def list_posts(self, criteria: PostCriteria, page: PageWindow) -> PageResult[PostView]:
+        """分页查岗位，并批量补齐部门名。"""
+        result = await self._repository.page(
+            criteria, page, dept_ids=await self._belong_dept_ids(criteria)
+        )
+        return PageResult(records=await self._views(result.records), total=result.total)
+
+    async def options(self, *, dept_id: int | None, post_ids: Sequence[int]) -> list[PostView]:
+        """岗位下拉框。给部门就取那个部门的岗位，给 id 就按 id 取，都没给是空列表。
+
+        两条路的口径不一样，都是 RuoYi 的行为：按部门取时停用的岗位也回，那是岗位管理页在
+        用，看得见才知道某个岗位为什么选不了；按 id 取时只回正常的，那是用户表单回显，停用的
+        岗位不该再出现在可选项里。
+        """
+        if dept_id is not None:
+            return await self._views(await self._repository.find_all(PostCriteria(dept_id=dept_id)))
+        if post_ids:
+            return await self._views(await self._repository.find_selectable(post_ids))
+        return []
+
+    async def existing_ids(self, post_ids: Collection[int]) -> set[int]:
+        """这批 id 里哪些是还在的岗位。user 模块给人挂岗位前要问它。"""
+        return await self._repository.find_existing_ids(post_ids)
+
+    async def get(self, post_id: int) -> PostView:
+        """按 id 取一个岗位，没有就抛 `PostNotFound`。"""
+        post = await self._require(post_id)
+        return _view(post, await self._depts.name_of(post.dept_id))
+
+    async def create(self, draft: PostDraft) -> PostView:
+        """新增岗位。一次调用一个事务。"""
+        post = _apply(Post(), draft)
+        await self._ensure_unique(post, post_id=None)
+
+        await self._repository.add(post)
+        await self._session.commit()
+        # 回读一次才有 created_at：它是数据库的 CURRENT_TIMESTAMP，MySQL 又不支持
+        # INSERT ... RETURNING，写完这一列在实例上仍是空的。不显式取，读它的时候会触发一次
+        # 惰性加载，异步下直接抛 MissingGreenlet —— 而那时行已经提交了，客户端看到 500 但
+        # 岗位其实建成功了。
+        await self._session.refresh(post)
+        return _view(post, await self._depts.name_of(post.dept_id))
+
+    async def update(self, post_id: int, draft: PostDraft) -> PostView:
+        """修改岗位。一次调用一个事务。
+
+        先拿一份没进会话的副本去校验，过了再写回那一行：直接改实体的话，校验语句触发的
+        autoflush 会先把改动刷进库，查重看到的就是改完之后的样子。
+        """
+        post = await self._require(post_id)
+        await self._ensure_unique(_apply(Post(), draft), post_id=post_id)
+        if draft.status == Status.DISABLED and await self._users.assigned_post_ids([post_id]):
+            # 停用等于把这个岗位从所有下拉框里摘掉，可挂着它的人还在。先把人调走再停用。
+            raise PostDisableRejected(post_id, post.post_name)
+
+        _apply(post, draft)
+        await self._session.commit()
+        return _view(post, await self._depts.name_of(post.dept_id))
+
+    async def delete(self, post_ids: Sequence[int]) -> None:
+        """删一批岗位。一次调用一个事务，有一条过不了就整批都不删。
+
+        RuoYi 会把不存在的 id 静默跳过，这里抛 404：批量删是从列表页勾出来的，勾中的岗位已经
+        不在库里说明这一页的数据过期了，静默成功会让操作者以为自己删掉了别的东西。
+        """
+        posts = await self._repository.find_by_ids(post_ids)
+        found = {post.id for post in posts}
+        missing = [post_id for post_id in post_ids if post_id not in found]
+        if missing:
+            raise PostNotFound(missing[0])
+
+        assigned = await self._users.assigned_post_ids(found)
+        if assigned:
+            blocked = next(post for post in posts if post.id in assigned)
+            raise PostAssignedToUser(blocked.id, blocked.post_name)
+
+        await self._repository.delete_by_ids(post_ids)
+        await self._session.commit()
+
+    async def _require(self, post_id: int) -> Post:
+        post = await self._repository.find_by_id(post_id)
+        if post is None:
+            raise PostNotFound(post_id)
+        return post
+
+    async def _ensure_unique(self, post: Post, *, post_id: int | None) -> None:
+        """新增和修改共用的两条查重。`post_id` 为 None 表示这是新增。
+
+        岗位名只在同一个部门内不重复（两个部门各有一个"经理"是正常的），岗位编码在整个租户内
+        不重复。
+        """
+        if await self._repository.exists_name(
+            dept_id=post.dept_id, post_name=post.post_name, exclude_id=post_id
+        ):
+            raise PostNameDuplicated(post.post_name, post.dept_id)
+        if await self._repository.exists_code(post_code=post.post_code, exclude_id=post_id):
+            raise PostCodeDuplicated(post.post_code)
+
+    async def _belong_dept_ids(self, criteria: PostCriteria) -> list[int] | None:
+        """把"归属部门"展开成它和它的子孙部门。给了单部门筛选就不管它，和 RuoYi 的优先级一致。"""
+        if criteria.dept_id is not None or criteria.belong_dept_id is None:
+            return None
+        return await self._depts.subtree_ids(criteria.belong_dept_id)
+
+    async def _views(self, posts: Collection[Post]) -> list[PostView]:
+        """一次把部门名查齐，不逐行去问。"""
+        names = await self._depts.names_of({post.dept_id for post in posts})
+        return [_view(post, names.get(post.dept_id, "")) for post in posts]

@@ -41,10 +41,8 @@ class CacheMonitorService:
         self._redis = redis
 
     async def overview(self) -> CacheOverview:
-        """取 redis 的运行信息、key 总数和命令调用次数。
-
-        三次往返没有合并成 pipeline：这是运维页面手工点的接口，省下的两次 RTT 换不来什么，
-        而分开写能让每一行读出来在问 redis 什么。
+        """
+        取 redis 的运行信息、key 总数和命令调用次数。
         """
         info = await self._redis.info()
         db_size = await self._redis.dbsize()

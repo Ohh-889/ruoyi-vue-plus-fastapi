@@ -104,7 +104,7 @@ class FakeUserService:
         self.counted.append(tenant_id)
         return self.user_count
 
-    async def create(self, *, tenant_id: str, username: str, password: str) -> int:
+    async def register(self, *, tenant_id: str, username: str, password: str) -> int:
         self.created.append({"tenant_id": tenant_id, "username": username, "password": password})
         return self.new_user_id
 

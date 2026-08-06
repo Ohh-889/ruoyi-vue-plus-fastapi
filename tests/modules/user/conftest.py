@@ -1,4 +1,4 @@
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Collection, Iterator
 
 import pytest
 from sqlalchemy import Engine, create_engine
@@ -10,9 +10,11 @@ from app.core.tenant import DEFAULT_TENANT_ID
 from app.infra.db import Base
 from app.modules.dept.repository import DeptRepository
 from app.modules.dept.service import DeptService
+from app.modules.tenant.exceptions import TenantAccountLimitReached
+from app.modules.user.directory import UserDirectory
 from app.modules.user.models import User
 from app.modules.user.repository import UserRepository
-from app.modules.user.service import UserService
+from app.modules.user.service import UserAdminService, UserService
 
 
 @pytest.fixture
@@ -62,7 +64,78 @@ def repository(async_session: AsyncSession) -> UserRepository:
 @pytest.fixture
 def service(async_session: AsyncSession, repository: UserRepository) -> UserService:
     # 部门用真的，不用替身：`dept_name` 要不要跟着身份出来，只有连着库才验得出来
-    return UserService(async_session, repository, DeptService(DeptRepository(async_session)))
+    depts = DeptService(DeptRepository(async_session), UserDirectory(UserRepository(async_session)))
+    return UserService(async_session, repository, depts)
+
+
+class StubRoleCatalog:
+    """角色目录的替身。`ports.RoleCatalog` 那一个方法，默认放行。"""
+
+    def __init__(self) -> None:
+        self.asked: list[tuple[tuple[int, ...], int | None]] = []
+        self.refusal: Exception | None = None
+
+    async def ensure_assignable_to(self, role_ids: Collection[int], *, user_id: int | None) -> None:
+        self.asked.append((tuple(role_ids), user_id))
+        if self.refusal is not None:
+            raise self.refusal
+
+
+class StubPostCatalog:
+    """岗位目录的替身。`known` 之外的 id 一律当成不存在。"""
+
+    def __init__(self, known: Collection[int] = ()) -> None:
+        self.known = set(known)
+
+    async def existing_ids(self, post_ids: Collection[int]) -> set[int]:
+        return {post_id for post_id in post_ids if post_id in self.known}
+
+
+class StubTenantQuota:
+    """租户名额的替身。`limit` 为 None 表示不限。"""
+
+    def __init__(self, limit: int | None = None) -> None:
+        self.limit = limit
+        self.counts: list[int] = []
+
+    async def ensure_can_accept_new_user(self, tenant_id: str, current_user_count: int) -> None:
+        self.counts.append(current_user_count)
+        if self.limit is not None and current_user_count >= self.limit:
+            raise TenantAccountLimitReached(tenant_id, self.limit)
+
+
+@pytest.fixture
+def roles() -> StubRoleCatalog:
+    return StubRoleCatalog()
+
+
+@pytest.fixture
+def posts() -> StubPostCatalog:
+    return StubPostCatalog(known={4, 5})
+
+
+@pytest.fixture
+def tenants() -> StubTenantQuota:
+    return StubTenantQuota()
+
+
+@pytest.fixture
+def admin_service(
+    async_session: AsyncSession,
+    repository: UserRepository,
+    roles: StubRoleCatalog,
+    posts: StubPostCatalog,
+    tenants: StubTenantQuota,
+) -> UserAdminService:
+    # 部门同样用真的：挂到不存在的部门上要真的抛，替身验不出来
+    return UserAdminService(
+        async_session,
+        repository,
+        DeptService(DeptRepository(async_session), UserDirectory(UserRepository(async_session))),
+        tenants,  # type: ignore[arg-type]
+        roles,
+        posts,
+    )
 
 
 def make_user(

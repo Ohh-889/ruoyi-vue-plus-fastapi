@@ -85,7 +85,7 @@ class RegistrationService:
         used = await self._users.count_in_tenant(registration.tenant_id)
         await self._tenants.ensure_can_accept_new_user(registration.tenant_id, used)
 
-        user_id = await self._users.create(
+        user_id = await self._users.register(
             tenant_id=registration.tenant_id,
             username=registration.username,
             password=registration.password,

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 
 from sqlalchemy.exc import IntegrityError
@@ -14,17 +15,27 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.pagination import PageResult
 from app.core.security import dummy_verify, hash_password, verify_password
 from app.modules.dept.service import DeptService
+from app.modules.tenant.service import TenantService
+from app.modules.user.constants import SUPER_ADMIN_ID, Sex
 from app.modules.user.exceptions import (
     BadCredentials,
     EmailNotRegistered,
+    EmailTaken,
     NotSuperAdmin,
     PhoneNotRegistered,
+    PhoneTaken,
+    SelfDeletionRejected,
+    SessionUserGone,
+    SuperAdminUserProtected,
+    UnknownPostAssigned,
     UsernameTaken,
     UserNotFound,
 )
 from app.modules.user.listing import UserListFilter, UserListItem
 from app.modules.user.models import User
+from app.modules.user.ports import PostCatalog, RoleCatalog
 from app.modules.user.repository import UserRepository
+from app.shared.enums import Status
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,6 +56,56 @@ class AuthenticatedUser:
     # 部门 id，没挂部门就是 None。审计列 create_dept 记的是它而不是名字：部门改名之后，
     # 旧数据仍然要指向同一个部门。
     dept_id: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class UserDetail:
+    """管理端用户详情：本人那一行，加上他挂着的角色和岗位。"""
+
+    user: UserListItem
+    role_ids: list[int]
+    post_ids: list[int]
+
+
+@dataclass(frozen=True, slots=True)
+class UserDraft:
+    """建号和改号共用的入参。默认值和建表时的默认值一致。
+
+    `password` 只有新增用得上；改号那条路不带密码，重置密码是单独一条接口。
+    """
+
+    username: str
+    nickname: str
+    password: str | None = None
+    dept_id: int | None = None
+    email: str | None = None
+    phone: str | None = None
+    sex: Sex = Sex.UNKNOWN
+    status: Status = Status.NORMAL
+    remark: str | None = None
+    role_ids: tuple[int, ...] = ()
+    post_ids: tuple[int, ...] = ()
+
+
+def _item(user: User, dept_name: str) -> UserListItem:
+    return UserListItem(
+        id=user.id,
+        tenant_id=user.tenant_id,
+        dept_id=user.dept_id,
+        username=user.username,
+        nickname=user.nickname,
+        user_type=user.user_type,
+        email=user.email,
+        phone=user.phonenumber,
+        sex=user.sex,
+        avatar=user.avatar,
+        status=user.status,
+        login_ip=user.login_ip,
+        login_date=user.login_date,
+        remark=user.remark,
+        created_at=user.created_at,
+        dept_name=dept_name,
+    )
 
 
 def _identity(user: User, dept_name: str = "") -> AuthenticatedUser:
@@ -138,7 +199,7 @@ class UserService:
         """
         user = await self._repository.find_by_id(user_id)
         if user is None:
-            raise UserNotFound(user_id)
+            raise SessionUserGone(user_id)
 
         user.ensure_can_login()
         return await self._with_dept(user)
@@ -151,7 +212,7 @@ class UserService:
         """
         user = await self._repository.find_by_id(user_id)
         if user is None:
-            raise UserNotFound(user_id)
+            raise SessionUserGone(user_id)
         if not user.is_super_admin:
             raise NotSuperAdmin(user_id)
 
@@ -168,6 +229,46 @@ class UserService:
     async def role_ids_of(self, user_id: int) -> list[int]:
         """这个人挂着哪些角色。role 模块拿它去查授权，本模块不判角色的状态。"""
         return await self._repository.find_role_ids(user_id)
+
+    async def count_with_role(self, role_id: int) -> int:
+        """挂着这个角色的人数。角色模块停用、删除角色前要问它，那边不查 `sys_user_role`。"""
+        return await self._repository.count_with_role(role_id)
+
+    async def assign_role(self, role_id: int, user_ids: Collection[int]) -> None:
+        """把这批人挂到一个角色上，自成一个事务。已经挂着的跳过，重复授权不报错。
+
+        RuoYi 直接批量插入，前端把已授权的人再勾一次就撞主键。那对操作者来说是"授权失败"，
+        可他要的结果（这些人有这个角色）本来就已经成立了。
+        """
+        already = await self._repository.find_users_with_role(role_id, user_ids)
+        await self._repository.add_role_bindings(
+            role_id, [user_id for user_id in user_ids if user_id not in already]
+        )
+        await self._session.commit()
+
+    async def unassign_role(self, role_id: int, user_ids: Collection[int]) -> None:
+        """解除这批人和一个角色的绑定，自成一个事务。没挂着的静默跳过。"""
+        await self._repository.remove_role_bindings(role_id, user_ids)
+        await self._session.commit()
+
+    async def assigned_post_ids(self, post_ids: Collection[int]) -> set[int]:
+        """这些岗位里还有人挂着的那几个。岗位模块停用、删除岗位前要问它。
+
+        `sys_user_post` 在本模块，岗位模块不直接查它。回的是 id 集合而不是人数：调用方只要
+        知道"能不能动"，一批岗位问一次就够，不用逐个去数。
+        """
+        return await self._repository.find_assigned_post_ids(post_ids)
+
+    async def id_of_username(self, username: str) -> int | None:
+        """账号名对应的用户 id，没有这个人返回 None。按创建人筛列表的模块要用它。"""
+        return await self._repository.find_id_by_username(username)
+
+    async def usernames_of(self, user_ids: Collection[int]) -> dict[int, str]:
+        """这批用户 id 各自的账号名，查不到的不出现在结果里。
+
+        审计列上留的是用户 id，要显示成人名的模块问它，一页问一次，不逐行去查。
+        """
+        return await self._repository.find_usernames(user_ids)
 
     async def _with_dept(self, user: User) -> AuthenticatedUser:
         """补上部门名。多一次主键点查，只发生在登录和续签这两条路上。"""
@@ -189,36 +290,54 @@ class UserService:
             dept_ids = await self._depts.subtree_ids(criteria.dept_id)
 
         page = await self._repository.page(criteria, dept_ids=dept_ids)
-        names = await self._depts.names_of(
-            {user.dept_id for user in page.records if user.dept_id is not None}
-        )
-        return PageResult(
-            records=[
-                UserListItem(
-                    id=user.id,
-                    tenant_id=user.tenant_id,
-                    dept_id=user.dept_id,
-                    username=user.username,
-                    nickname=user.nickname,
-                    user_type=user.user_type,
-                    email=user.email,
-                    phone=user.phonenumber,
-                    sex=user.sex,
-                    avatar=user.avatar,
-                    status=user.status,
-                    login_ip=user.login_ip,
-                    login_date=user.login_date,
-                    remark=user.remark,
-                    created_at=user.created_at,
-                    dept_name=names.get(user.dept_id, "") if user.dept_id is not None else "",
-                )
-                for user in page.records
-            ],
-            total=page.total,
+        return PageResult(records=await self._items(page.records), total=page.total)
+
+    async def list_selectable(
+        self, *, user_ids: Collection[int] | None, dept_id: int | None
+    ) -> list[UserListItem]:
+        """用户下拉框。只回没停用的，两个条件都不给就是本租户全部。"""
+        return await self._items(await self._repository.find_selectable(user_ids, dept_id))
+
+    async def list_by_dept(self, dept_id: int) -> list[UserListItem]:
+        """一个部门下的用户，只看这个部门本身，不含下级。"""
+        return await self._items(await self._repository.find_by_dept(dept_id))
+
+    async def get_profile(self, user_id: int) -> UserListItem:
+        """按 id 取一个用户，没有这个人就抛 `UserNotFound`。"""
+        user = await self._require(user_id)
+        return _item(user, await self._depts.name_of(user.dept_id))
+
+    async def get_detail(self, user_id: int) -> UserDetail:
+        """管理端用户详情，连他挂着的角色和岗位一起，没有这个人就抛 `UserNotFound`。"""
+        user = await self._require(user_id)
+        return UserDetail(
+            user=_item(user, await self._depts.name_of(user.dept_id)),
+            role_ids=await self._repository.find_role_ids(user_id),
+            post_ids=await self._repository.find_post_ids(user_id),
         )
 
-    async def create(self, *, tenant_id: str, username: str, password: str) -> int:
-        """建一个用户，返回落库后的用户 id。
+    async def post_ids_of(self, user_id: int) -> list[int]:
+        """这个人挂着哪些岗位。`sys_user_post` 在本模块，岗位模块不直接查它。"""
+        return await self._repository.find_post_ids(user_id)
+
+    async def _require(self, user_id: int) -> User:
+        user = await self._repository.find_by_id(user_id)
+        if user is None:
+            raise UserNotFound(user_id)
+        return user
+
+    async def _items(self, users: Sequence[User]) -> list[UserListItem]:
+        """一批用户行补上部门名。部门名一次查完，不逐行去问。"""
+        names = await self._depts.names_of(
+            {user.dept_id for user in users if user.dept_id is not None}
+        )
+        return [
+            _item(user, names.get(user.dept_id, "") if user.dept_id is not None else "")
+            for user in users
+        ]
+
+    async def register(self, *, tenant_id: str, username: str, password: str) -> int:
+        """注册一个用户，返回落库后的用户 id。
 
         一次调用一个事务，就一条 INSERT。提交放在这里而不是接口层：会话依赖不替谁提交，
         谁划事务边界谁负责。
@@ -244,3 +363,181 @@ class UserService:
 
         await self._session.commit()
         return user.id
+
+
+class UserAdminService:
+    """用户管理的增删改和角色授权。一次调用一个事务。
+
+    和 `UserService` 分开的理由和 role、dept 那边一样：查询这一路被 auth、role、post、menu
+    依赖着，写这一路要问角色和岗位模块"勾中的这些还在不在"。两件事塞进同一个类，那几个模块的
+    对象图会连带拖上一堆写侧的依赖，而且成环。
+
+    角色和岗位走 `ports.AssignableCatalog`，不直接 import 对方的 service，理由见 `ports.py`。
+    """
+
+    def __init__(
+        self,
+        session: AsyncSession,
+        repository: UserRepository,
+        depts: DeptService,
+        tenants: TenantService,
+        roles: RoleCatalog,
+        posts: PostCatalog,
+    ) -> None:
+        self._session = session
+        self._repository = repository
+        self._depts = depts
+        self._tenants = tenants
+        self._roles = roles
+        self._posts = posts
+
+    async def create(self, tenant_id: str, draft: UserDraft) -> UserListItem:
+        """管理端建一个用户。
+
+        租户人数上限在这里判，和注册那条路走的是同一个用例入口。人数由本模块数好传过去：
+        用户表属于本上下文，tenant 模块不查它。
+        """
+        used = await self._repository.count_by_tenant(tenant_id)
+        await self._tenants.ensure_can_accept_new_user(tenant_id, used)
+        await self._ensure_unique(draft, user_id=None)
+        await self._ensure_dept_exists(draft.dept_id)
+        await self._roles.ensure_assignable_to(draft.role_ids, user_id=None)
+        post_ids = await self._checked_post_ids(draft.post_ids)
+
+        user = _apply(User(tenant_id=tenant_id), draft)
+        # 密码在这一层进出：repository 只认已经算好的哈希串，明文不往下走。
+        #
+        # 没给密码时存空串这个哨兵值，不是 hash_password("")：后者是一个合法的哈希，谁都能拿
+        # 一个空密码登进这个账号。空串在 verify_password 那边一律不匹配。
+        user.password = hash_password(draft.password) if draft.password else ""
+        try:
+            await self._repository.add(user)
+        except IntegrityError as exc:
+            # 查重和插入之间有窗口，同名的两个请求会一起通过上面那道检查。唯一索引是真正
+            # 的裁判，撞上了按"账号名被占用"处理，不能让它变成 500。
+            await self._session.rollback()
+            raise UsernameTaken(draft.username) from exc
+
+        await self._repository.replace_role_bindings(user.id, draft.role_ids)
+        await self._repository.replace_post_bindings(user.id, post_ids)
+        await self._session.commit()
+        # 回读一次才有 created_at：它是数据库的 CURRENT_TIMESTAMP，MySQL 又不支持
+        # INSERT ... RETURNING，写完这一列在实例上仍是空的。不显式取，读它的时候会触发一次
+        # 惰性加载，异步下直接抛 MissingGreenlet —— 而那时行已经提交了，客户端看到 500 但
+        # 账号其实建成功了。
+        await self._session.refresh(user)
+        return _item(user, await self._depts.name_of(user.dept_id))
+
+    async def update(self, user_id: int, draft: UserDraft) -> UserListItem:
+        """改一个用户。角色和岗位整体覆盖，提交的是勾选后的完整状态。"""
+        user = await self._require_editable(user_id)
+        await self._ensure_unique(draft, user_id=user_id)
+        await self._ensure_dept_exists(draft.dept_id)
+        await self._roles.ensure_assignable_to(draft.role_ids, user_id=user_id)
+        post_ids = await self._checked_post_ids(draft.post_ids)
+
+        _apply(user, draft)
+        await self._repository.replace_role_bindings(user_id, draft.role_ids)
+        await self._repository.replace_post_bindings(user_id, post_ids)
+        await self._session.commit()
+        return _item(user, await self._depts.name_of(user.dept_id))
+
+    async def delete(self, user_ids: Sequence[int], *, operator_id: int) -> None:
+        """软删一批用户，连他们的角色和岗位关联一起清掉。有一条过不了就整批都不删。
+
+        不存在的 id 抛 404 而不是静默跳过：批量删是从列表页勾出来的，勾中的人已经不在库里
+        说明这一页的数据过期了，静默成功会让操作者以为自己删掉了别的东西。
+        """
+        users = await self._repository.find_by_ids(user_ids)
+        found = {user.id for user in users}
+        missing = [user_id for user_id in user_ids if user_id not in found]
+        if missing:
+            raise UserNotFound(missing[0])
+
+        # 先把整批都校验完再动手。边查边改的话，第 3 条不合格时前两条已经被标成删除，那两个
+        # 实体留在会话里，下一条查询触发的 autoflush 就把它们写进去了。
+        for user in users:
+            _ensure_not_super_admin(user.id)
+            if user.id == operator_id:
+                raise SelfDeletionRejected(user.id)
+
+        for user in users:
+            user.mark_deleted()
+        await self._repository.delete_bindings_of(found)
+        await self._session.commit()
+
+    async def reset_password(self, user_id: int, password: str) -> None:
+        """重置一个人的密码。明文只到这一层，落库的是哈希。"""
+        user = await self._require_editable(user_id)
+
+        user.password = hash_password(password)
+        await self._session.commit()
+
+    async def change_status(self, user_id: int, status: Status) -> None:
+        """只改账号状态。停用之后这个人手里的令牌最多再撑一个访问令牌的有效期。"""
+        user = await self._require_editable(user_id)
+
+        user.status = status
+        await self._session.commit()
+
+    async def assign_roles(self, user_id: int, role_ids: Sequence[int]) -> None:
+        """把这个人的角色整体换成给定的这批。"""
+        await self._require_editable(user_id)
+        await self._roles.ensure_assignable_to(role_ids, user_id=user_id)
+
+        await self._repository.replace_role_bindings(user_id, role_ids)
+        await self._session.commit()
+
+    async def _require_editable(self, user_id: int) -> User:
+        """取一个能改的用户行。超管账号一律拦掉。"""
+        _ensure_not_super_admin(user_id)
+        user = await self._repository.find_by_id(user_id)
+        if user is None:
+            raise UserNotFound(user_id)
+        return user
+
+    async def _ensure_unique(self, draft: UserDraft, *, user_id: int | None) -> None:
+        """三条查重。`user_id` 为 None 表示这是新增。
+
+        手机号和邮箱只在填了的时候查：没填的存 NULL，两行 NULL 在唯一性上不算冲突。
+        """
+        if await self._repository.exists_username(draft.username, exclude_id=user_id):
+            raise UsernameTaken(draft.username)
+        if draft.phone and await self._repository.exists_phone(draft.phone, exclude_id=user_id):
+            raise PhoneTaken(draft.phone)
+        if draft.email and await self._repository.exists_email(draft.email, exclude_id=user_id):
+            raise EmailTaken(draft.email)
+
+    async def _ensure_dept_exists(self, dept_id: int | None) -> None:
+        """挂到一个不存在的部门上，这个人在按部门筛的列表里从此一次都不会出现。"""
+        if dept_id is not None:
+            await self._depts.get(dept_id)
+
+    async def _checked_post_ids(self, post_ids: Collection[int]) -> set[int]:
+        """勾中的岗位都得是真实存在的。"""
+        existing = await self._posts.existing_ids(post_ids)
+        missing = [post_id for post_id in post_ids if post_id not in existing]
+        if missing:
+            raise UnknownPostAssigned(missing[0])
+        return set(post_ids)
+
+
+def _apply(user: User, draft: UserDraft) -> User:
+    """把入参写到用户行上。新增和修改共用，漏字段的话两边会各漏各的。
+
+    不碰 password：新增时由调用方单独算哈希写进去，修改那条路根本不带密码。
+    """
+    user.username = draft.username
+    user.nickname = draft.nickname
+    user.dept_id = draft.dept_id
+    user.email = draft.email
+    user.phonenumber = draft.phone
+    user.sex = draft.sex
+    user.status = draft.status
+    user.remark = draft.remark
+    return user
+
+
+def _ensure_not_super_admin(user_id: int) -> None:
+    if user_id == SUPER_ADMIN_ID:
+        raise SuperAdminUserProtected(user_id)

@@ -179,7 +179,7 @@ async def test_a_taken_account_name_comes_back_as_is(
     """user 模块的异常原样上抛，auth 不翻译成自己的异常，那只会多一层映射要维护。"""
 
     class RefusingUserService(FakeUserService):
-        async def create(self, *, tenant_id: str, username: str, password: str) -> int:
+        async def register(self, *, tenant_id: str, username: str, password: str) -> int:
             raise UsernameTaken(username)
 
     registration = make_registration_service(

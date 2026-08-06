@@ -24,6 +24,10 @@ class UserListFilter:
     created_to: datetime | None = None
     user_ids: tuple[int, ...] = ()
     exclude_user_ids: tuple[int, ...] = ()
+    # 分配角色的两个列表页靠这两条筛。分成两个字段而不是一个 role_id 加一个开关，是因为
+    # "挂着 3 号角色"和"没挂 3 号角色"各自成立，同时给两个不同的角色也说得通。
+    in_role: int | None = None
+    not_in_role: int | None = None
     sort: tuple[SortItem, ...] = ()
 
 

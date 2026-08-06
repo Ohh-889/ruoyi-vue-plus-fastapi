@@ -25,7 +25,7 @@ FLOW_CODE_USERS = {
     "NotAuthenticated": Code.LOGOUT,
     "DeviceKicked": Code.LOGOUT,
     "InvalidRefreshToken": Code.LOGOUT,
-    "UserNotFound": Code.LOGOUT,
+    "SessionUserGone": Code.LOGOUT,
     "AccessTokenExpired": Code.TOKEN_EXPIRED,
 }
 

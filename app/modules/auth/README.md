@@ -409,7 +409,7 @@ async def kick_user(user_id: int, admin: SuperAdminDep, service: AuthServiceDep)
   连错锁定的计数里，见下面"连错锁定"。auth 拿到的是 `AuthenticatedUser`。
 - **注册开关** —— `RegistrationService.register` 第一件事就是看 `REGISTER_ENABLED`，关着
   直接抛 `RegistrationDisabled`，不查库也不验验证码。
-- **账号名唯一、密码哈希** —— `UserService.create()`。
+- **账号名唯一、密码哈希** —— `UserService.register()`。
 
 账号名和密码的格式约束在 `constants.py` + `api/v1/schemas/`。注意**登录不套注册那套格式规则**，
 只做一个防滥用的长度上限：存量账号（从 RuoYi 导过来的、管理员直接建的、规则改之前注册的）

@@ -18,9 +18,9 @@ from app.modules.user.exceptions import (
     BadCredentials,
     EmailNotRegistered,
     PhoneNotRegistered,
+    SessionUserGone,
     UserDisabled,
     UsernameTaken,
-    UserNotFound,
 )
 from app.modules.user.listing import UserListFilter
 from app.modules.user.models import User, UserRole
@@ -45,7 +45,7 @@ async def rows_in_session(session: AsyncSession) -> list[User]:
 async def test_creating_a_user_commits_the_row(
     service: UserService, async_engine: AsyncEngine
 ) -> None:
-    user_id = await service.create(tenant_id="000000", username="alice", password="s3cret")
+    user_id = await service.register(tenant_id="000000", username="alice", password="s3cret")
 
     saved = await rows_in(async_engine)
     assert [(row.id, row.tenant_id, row.username) for row in saved] == [
@@ -56,7 +56,7 @@ async def test_creating_a_user_commits_the_row(
 async def test_the_password_is_stored_as_a_hash(
     service: UserService, async_engine: AsyncEngine
 ) -> None:
-    await service.create(tenant_id="000000", username="alice", password="s3cret")
+    await service.register(tenant_id="000000", username="alice", password="s3cret")
 
     stored = (await rows_in(async_engine))[0].password
     assert stored != "s3cret"
@@ -66,7 +66,7 @@ async def test_the_password_is_stored_as_a_hash(
 async def test_the_nickname_starts_out_as_the_account_name(
     service: UserService, async_engine: AsyncEngine
 ) -> None:
-    await service.create(tenant_id="000000", username="alice", password="s3cret")
+    await service.register(tenant_id="000000", username="alice", password="s3cret")
 
     assert (await rows_in(async_engine))[0].nickname == "alice"
 
@@ -78,7 +78,7 @@ async def test_a_taken_account_name_is_refused(
     await async_session.commit()
 
     with pytest.raises(UsernameTaken):
-        await service.create(tenant_id="000000", username="alice", password="s3cret")
+        await service.register(tenant_id="000000", username="alice", password="s3cret")
 
 
 async def test_a_refused_registration_writes_nothing(
@@ -88,7 +88,7 @@ async def test_a_refused_registration_writes_nothing(
     await async_session.commit()
 
     with pytest.raises(UsernameTaken):
-        await service.create(tenant_id="000000", username="alice", password="s3cret")
+        await service.register(tenant_id="000000", username="alice", password="s3cret")
 
     assert len(await rows_in(async_engine)) == 1
 
@@ -99,7 +99,7 @@ async def test_another_tenant_may_use_the_same_account_name(
     async_session.add(make_user(tenant_id="000001", username="alice"))
     await async_session.commit()
 
-    await service.create(tenant_id="000000", username="alice", password="s3cret")
+    await service.register(tenant_id="000000", username="alice", password="s3cret")
 
 
 async def test_a_name_freed_by_a_soft_delete_can_be_taken_again(
@@ -112,7 +112,7 @@ async def test_a_name_freed_by_a_soft_delete_can_be_taken_again(
     user.mark_deleted()
     await async_session.commit()
 
-    await service.create(tenant_id="000000", username="alice", password="s3cret")
+    await service.register(tenant_id="000000", username="alice", password="s3cret")
 
 
 async def test_a_unique_index_clash_reads_as_a_taken_name(
@@ -135,7 +135,7 @@ async def test_a_unique_index_clash_reads_as_a_taken_name(
     monkeypatch.setattr(repository, "exists_by_username", blind)
 
     with pytest.raises(UsernameTaken):
-        await service.create(tenant_id="000000", username="alice", password="s3cret")
+        await service.register(tenant_id="000000", username="alice", password="s3cret")
 
 
 async def test_counting_delegates_to_the_repository(
@@ -188,7 +188,7 @@ async def test_an_unknown_department_returns_an_empty_user_page(service: UserSer
 async def registered(service: UserService, **overrides: str) -> int:
     """走 create 建一个人，密码就是真哈希，verify_credentials 才算真的验过。"""
     params = {"tenant_id": "000000", "username": "alice", "password": "s3cret"}
-    return await service.create(**{**params, **overrides})  # type: ignore[arg-type]
+    return await service.register(**{**params, **overrides})  # type: ignore[arg-type]
 
 
 async def test_the_right_password_returns_the_user_id(service: UserService) -> None:
@@ -279,7 +279,7 @@ async def test_get_active_refuses_a_deleted_account(
     user.mark_deleted()
     await async_session.commit()
 
-    with pytest.raises(UserNotFound):
+    with pytest.raises(SessionUserGone):
         await service.get_active(user_id)
 
 

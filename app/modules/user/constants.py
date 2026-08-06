@@ -10,6 +10,30 @@ from enum import StrEnum
 # 账号名列宽。归档改名要按这个长度截断，写死两处迟早会分叉。
 USERNAME_MAX_LENGTH = 64
 
+# 管理端建号时账号名的取值范围，和 RuoYi SysUserBo 的 @Size 一致，比列宽窄。列宽留着余量是
+# 给归档后缀用的（见 `User.mark_deleted`），不是给人取名用的。
+USERNAME_MIN_INPUT_LENGTH = 2
+USERNAME_MAX_INPUT_LENGTH = 30
+
+NICKNAME_MAX_LENGTH = 30
+EMAIL_MAX_LENGTH = 50
+PHONE_MAX_LENGTH = 11
+REMARK_MAX_LENGTH = 500
+
+# 校验用的两个格式。邮箱这条只拦明显不是地址的输入，真正的验证靠发一封信过去；手机号按
+# 中国大陆 11 位手机号，和 RuoYi 前端的规则一致。
+EMAIL_PATTERN = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
+PHONE_PATTERN = r"^1[3-9]\d{9}$"
+
+# 建号和重置密码时的明文长度范围，和 RuoYi 前端表单一致。上限拦的是超长输入，bcrypt 只取
+# 前 72 字节，再长的部分本来也不参与校验。
+PASSWORD_MIN_LENGTH = 5
+PASSWORD_MAX_LENGTH = 20
+
+# 一个人身上一次能挂多少个角色 / 岗位。上限是防御性的：没有它，一个几万项的 IN 就能让数据库
+# 卡住，而这种请求通常不是攻击，是前端把整张表的 id 都拼了上来。
+MAX_BINDING_IDS = 100
+
 # 全局超级管理员的用户 id，和 RuoYi 一致。初始化脚本要显式建出这个 id 的账号，
 # 不能靠自增分配。
 SUPER_ADMIN_ID = 1

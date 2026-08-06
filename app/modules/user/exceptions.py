@@ -51,8 +51,21 @@ class PhoneNotRegistered(UserError):
         self.phone = phone
 
 
+class SessionUserGone(UserError):
+    """令牌指向的账号已经不在了。账号在令牌发出去之后被删掉时会走到这里。"""
+
+    def __init__(self, user_id: int) -> None:
+        super().__init__(f"登录的账号已不存在：{user_id}")
+        self.user_id = user_id
+
+
 class UserNotFound(UserError):
-    """按 id 找不到用户。账号在令牌发出去之后被删掉时会走到这里。"""
+    """管理端按 id 找不到用户。
+
+    和 `SessionUserGone` 分成两个：那个说的是"发起请求的人没了"，对外是 401 加强制登出；
+    这个说的是"他要看的那个人没了"，对外只是 404。共用一个的话，管理员点开一个已被删掉的
+    用户，自己会被踢回登录页。
+    """
 
     def __init__(self, user_id: int) -> None:
         super().__init__(f"用户不存在：{user_id}")
@@ -86,6 +99,68 @@ class UsernameTaken(UserError):
         self.username = username
 
 
+class PhoneTaken(UserError):
+    """租户内已经有账号用着这个手机号了。"""
+
+    def __init__(self, phone: str) -> None:
+        super().__init__(f"手机号已被占用：{phone}")
+        self.phone = phone
+
+
+class EmailTaken(UserError):
+    """租户内已经有账号用着这个邮箱了。"""
+
+    def __init__(self, email: str) -> None:
+        super().__init__(f"邮箱已被占用：{email}")
+        self.email = email
+
+
+class SuperAdminUserProtected(UserError):
+    """超级管理员账号不允许被改、被停、被删。
+
+    改掉它等于把唯一一个进得了后台的人锁在门外，而且没有任何一条路能救回来。
+    """
+
+    def __init__(self, user_id: int) -> None:
+        super().__init__(f"不允许操作超级管理员用户：{user_id}")
+        self.user_id = user_id
+
+
+class SelfDeletionRejected(UserError):
+    """不许把自己删掉。这次请求是靠这个账号放行的，删完他就再也进不来了。"""
+
+    def __init__(self, user_id: int) -> None:
+        super().__init__(f"当前用户不能删除：{user_id}")
+        self.user_id = user_id
+
+
+class UnknownRoleAssigned(UserError):
+    """勾中的角色里有不存在的。"""
+
+    def __init__(self, role_id: int) -> None:
+        super().__init__(f"角色不存在：{role_id}")
+        self.role_id = role_id
+
+
+class UnknownPostAssigned(UserError):
+    """勾中的岗位里有不存在的。"""
+
+    def __init__(self, post_id: int) -> None:
+        super().__init__(f"岗位不存在：{post_id}")
+        self.post_id = post_id
+
+
+class SuperAdminRoleNotAssignable(UserError):
+    """普通账号不能挂超管角色。
+
+    挂上去的账号立刻拿到全部权限，而做这件事只需要"能编辑用户"。
+    """
+
+    def __init__(self, user_id: int) -> None:
+        super().__init__(f"不允许为普通用户分配超级管理员角色：{user_id}")
+        self.user_id = user_id
+
+
 # 由 app/main.py 在启动时登记进全局映射表。
 USER_ERROR_MAPPINGS: dict[type[Exception], ErrorMapping] = {
     # 401，且不给业务码。前端拿到它只是把 msg 弹在登录表单上；给 8888 会让登录页自己触发
@@ -95,9 +170,11 @@ USER_ERROR_MAPPINGS: dict[type[Exception], ErrorMapping] = {
     EmailNotRegistered: ErrorMapping(HTTPStatus.UNAUTHORIZED, "该邮箱没有对应的账号"),
     PhoneNotRegistered: ErrorMapping(HTTPStatus.UNAUTHORIZED, "该手机号没有对应的账号"),
     # 令牌指向的账号已经没了，续签也救不回来，只能重新登录，所以给 LOGOUT 让前端直接跳。
-    UserNotFound: ErrorMapping(
+    SessionUserGone: ErrorMapping(
         HTTPStatus.UNAUTHORIZED, "登录状态已失效，请重新登录", code=Code.LOGOUT
     ),
+    # 管理端点开的那个人不在了。不给业务码，前端弹 msg 就够了。
+    UserNotFound: ErrorMapping(HTTPStatus.NOT_FOUND, "用户不存在"),
     # 403 而不是 401，凭据本身是对的，重新登录一次也没有意义。
     UserDisabled: ErrorMapping(HTTPStatus.FORBIDDEN, "账号已停用，请联系管理员"),
     # 403 同理：登录状态没问题，是这个账号不够格。不给业务码，前端弹 msg 就够了。
@@ -105,4 +182,17 @@ USER_ERROR_MAPPINGS: dict[type[Exception], ErrorMapping] = {
     # 409：请求本身合法，是和库里已有的数据冲突。文案不说"该账号已注册"，那等于给外部
     # 提供了一个枚举账号名的接口。
     UsernameTaken: ErrorMapping(HTTPStatus.CONFLICT, "账号名不可用，请换一个"),
+    # 这两条和账号名不同，只出现在登录之后的管理接口上，能看到它们的人本来就看得到用户列表，
+    # 所以文案可以直说是哪一项重复了。
+    PhoneTaken: ErrorMapping(HTTPStatus.CONFLICT, "手机号码已存在"),
+    EmailTaken: ErrorMapping(HTTPStatus.CONFLICT, "邮箱账号已存在"),
+    # 403：请求本身合法、这个人也确实有编辑用户的权限，是这几个对象不允许这么动。
+    SuperAdminUserProtected: ErrorMapping(HTTPStatus.FORBIDDEN, "不允许操作超级管理员用户"),
+    SelfDeletionRejected: ErrorMapping(HTTPStatus.FORBIDDEN, "当前用户不能删除"),
+    SuperAdminRoleNotAssignable: ErrorMapping(
+        HTTPStatus.FORBIDDEN, "不允许为普通用户分配超级管理员角色"
+    ),
+    # 400 而不是 404：找不到的不是请求的那个用户，是请求体里带的关联 id，这条请求本身有问题。
+    UnknownRoleAssigned: ErrorMapping(HTTPStatus.BAD_REQUEST, "选中的角色不存在，请刷新后重试"),
+    UnknownPostAssigned: ErrorMapping(HTTPStatus.BAD_REQUEST, "选中的岗位不存在，请刷新后重试"),
 }

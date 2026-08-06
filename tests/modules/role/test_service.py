@@ -295,3 +295,45 @@ async def test_the_role_keys_of_a_user_skip_his_disabled_roles(
     await assign_roles(session, 7, [2, 3])
 
     assert await service.keys_of_user(7) == ["ops"]
+
+
+# --- 导出分页 -----------------------------------------------------------------
+
+
+async def test_export_hands_over_every_page(service: RoleService, session: AsyncSession) -> None:
+    for role_id in range(2, 7):
+        await a_role(session, role_id)
+
+    pages = [page async for page in service.iter_export_pages(RoleCriteria(), size=2)]
+
+    assert [len(page) for page in pages] == [2, 2, 1]
+
+
+async def test_export_stops_instead_of_asking_for_a_page_past_the_end(
+    service: RoleService, session: AsyncSession
+) -> None:
+    for role_id in range(2, 6):
+        await a_role(session, role_id)
+
+    pages = [page async for page in service.iter_export_pages(RoleCriteria(), size=2)]
+
+    assert [view.id for page in pages for view in page] == [2, 3, 4, 5]
+
+
+async def test_exporting_an_empty_result_yields_nothing(service: RoleService) -> None:
+    pages = [page async for page in service.iter_export_pages(RoleCriteria(), size=2)]
+
+    assert pages == []
+
+
+async def test_export_carries_the_filters_through(
+    service: RoleService, session: AsyncSession
+) -> None:
+    await a_role(session, 2, name="运维")
+    await a_role(session, 3, name="访客")
+
+    pages = [
+        page async for page in service.iter_export_pages(RoleCriteria(role_name="运维"), size=2)
+    ]
+
+    assert [view.role_name for page in pages for view in page] == ["运维"]

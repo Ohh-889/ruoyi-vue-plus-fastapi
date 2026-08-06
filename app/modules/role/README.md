@@ -45,6 +45,7 @@ HTTP 接口都在 `/api/v1/system/role` 下，路径沿用 RuoYi 的驼峰写法
 | GET | `/deptTree/{roleId}` | 数据权限的部门树 + 已勾中的节点 |
 | PUT | `/dataScope` | 修改数据权限 |
 | PUT | `/changeStatus` | 修改角色状态 |
+| POST | `/export` | 按列表条件导出 xlsx |
 | POST | `` | 新增角色 |
 | PUT | `` | 修改角色 |
 | DELETE | `/{roleIds}` | 删除，逗号分隔可批量 |
@@ -55,6 +56,11 @@ HTTP 接口都在 `/api/v1/system/role` 下，路径沿用 RuoYi 的驼峰写法
 
 `authUser/cancelAll` 和 `authUser/selectAll` 的参数在**查询串**上而不是请求体里，因为 RuoYi
 这两条用的是 `@RequestParam` 而不是 `@RequestBody`。
+
+`/export` 是**唯一不走 `R` 信封**的一条：xlsx 是二进制文件，没有信封可包。筛选条件和 `/list`
+是同一套（`RoleListQuery`），一页一页取、一页一页写，整张表不进内存。表头文案抄的是 RuoYi
+SysRoleVo 上那几个 `@ExcelProperty`，两边导出的文件对得上；`flag` 和 `superAdmin` 在那边没标
+注解，所以也不导出。
 
 ## 业务规则在哪
 
@@ -113,11 +119,15 @@ HTTP 接口都在 `/api/v1/system/role` 下，路径沿用 RuoYi 的驼峰写法
   就生效，不需要踢人。
 - **未分配用户列表也认 `status` 筛选。** RuoYi 那条 SQL 漏了它。前端的授权穿梭框不发这个参数，
   所以实际行为一致。
+- **导出分页取数，RuoYi 一次查全表。** 表头和列顺序一致。分页用 offset，所以导出期间有人增删
+  角色时页边界上可能重复或漏掉一行；换成按 id 游标能避免，但那样就不支持按任意列排序了，而导出
+  要跟着列表页的排序走。
+- **导出的状态文案查字典表，数据范围用常量表。** 和 RuoYi 一致：它的 `status` 标的是
+  `dictType = "sys_normal_disable"`，`dataScope` 标的是写死的 `readConverterExp`。数据范围的
+  取值由枚举定死，加一项要连过滤逻辑一起改，不是部署方配得出来的东西。
 
 ## 已知缺口
 
-- **没有导出接口。** RuoYi 的 `POST /export` 回一个 Excel 文件流，本项目还没有 Excel 设施，也
-  没有别的模块开了这个头。要做的话先在 `infra/` 里加导出能力，再在这里挂一条。
 - **`data_scope` 存得下、查得出，但还没有生效逻辑。** 数据权限过滤（本部门、本部门及以下、仅
   本人）没接进查询，`sys_role_dept` 目前只是被界面读写的一张表。
 - **`checkRoleDataScope` 没有对应实现。** RuoYi 用它挡住"改别人数据范围之外的角色"，这里所有

@@ -5,6 +5,8 @@
 
 带固定路径的几条都声明在 `/{role_id}` 前面。FastAPI 按声明顺序匹配，反过来的话 `list`、
 `optionselect` 会被当成角色 id 传进去，然后一律 422。
+
+导出回的是 xlsx 文件流，本模块只有这一条不走 `R` 信封，理由写在 `export_roles` 上。
 """
 
 from __future__ import annotations
@@ -13,7 +15,9 @@ from http import HTTPStatus
 from typing import Annotated
 
 from fastapi import APIRouter, Path, Query
+from starlette.responses import Response
 
+from app.core.excel import XLSX_MEDIA_TYPE, open_workbook, xlsx_response
 from app.core.operlog import BusinessType, OperLogRoute, oper_log
 from app.core.pagination import Page
 from app.core.response import R
@@ -25,6 +29,7 @@ from app.modules.role.api.v1.schemas import (
     AuthUserResponse,
     RoleDataScopeRequest,
     RoleDeptTreeResponse,
+    RoleExportRow,
     RoleListQuery,
     RoleOptionQuery,
     RoleResponse,
@@ -32,7 +37,11 @@ from app.modules.role.api.v1.schemas import (
     RoleStatusRequest,
     RoleUpdateRequest,
 )
-from app.modules.role.dependencies import RoleAdminServiceDep, RoleServiceDep
+from app.modules.role.dependencies import (
+    RoleAdminServiceDep,
+    RoleLabelsDep,
+    RoleServiceDep,
+)
 from app.modules.user.dependencies import UserServiceDep
 
 router = APIRouter(prefix="/system/role", tags=["system-role"], route_class=OperLogRoute)
@@ -193,6 +202,33 @@ async def delete_roles(
     """删一批角色。有人挂着的角色不让删，一条过不了整批都不删。"""
     await service.delete(parse_role_ids(role_ids))
     return R.ok(msg="删除成功")
+
+
+@router.post(
+    "/export",
+    response_model=None,
+    responses={HTTPStatus.OK: {"content": {XLSX_MEDIA_TYPE: {}}, "description": "xlsx 文件"}},
+    summary="导出角色列表",
+)
+@oper_log("角色管理", business_type=BusinessType.EXPORT)
+async def export_roles(
+    query: Annotated[RoleListQuery, Query()],
+    _admin: SuperAdminDep,
+    service: RoleServiceDep,
+    labels: RoleLabelsDep,
+) -> Response:
+    """按列表页的筛选条件导出，条件和 `/list` 是同一套。
+
+    这是本模块唯一不走 `R` 信封的接口：xlsx 是二进制文件，没有信封可包。所以显式写了
+    `response_model=None` 并在 `responses` 里声明 content type，Swagger 上画的和真实返回
+    仍然是同一件事。
+
+    一页一页取、一页一页写，整张表不进内存。文件落在磁盘上，发完由响应的后台任务删掉。
+    """
+    async with open_workbook(RoleExportRow, sheet_name="角色数据") as writer:
+        async for page in service.iter_export_pages(query.to_criteria()):
+            await writer.add([RoleExportRow.from_view(view, labels) for view in page])
+    return xlsx_response(writer.path, "角色数据.xlsx")
 
 
 # 查询接口不标 @oper_log。声明在最后：前面那些固定路径都得先匹配上。

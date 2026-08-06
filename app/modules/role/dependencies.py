@@ -14,6 +14,8 @@ from fastapi import Depends
 
 from app.api.deps import SessionDep
 from app.modules.dept.dependencies import DeptServiceDep
+from app.modules.dict.api.deps import DictDataServiceDep
+from app.modules.role.api.labels import RoleLabels, load_role_labels
 from app.modules.role.repository import RoleRepository
 from app.modules.role.service import RoleAdminService, RoleService
 from app.modules.user.dependencies import UserServiceDep
@@ -34,3 +36,10 @@ def get_role_admin_service(session: SessionDep, users: UserServiceDep) -> RoleAd
 
 
 RoleAdminServiceDep = Annotated[RoleAdminService, Depends(get_role_admin_service)]
+
+
+async def get_role_labels(dicts: DictDataServiceDep) -> RoleLabels:
+    return await load_role_labels(dicts)
+
+
+RoleLabelsDep = Annotated[RoleLabels, Depends(get_role_labels)]

@@ -18,6 +18,7 @@ from app.modules.role.api.v1.schemas.auth_user_query import AuthUserQuery
 from app.modules.role.api.v1.schemas.auth_user_response import AuthUserResponse
 from app.modules.role.api.v1.schemas.role_data_scope_request import RoleDataScopeRequest
 from app.modules.role.api.v1.schemas.role_dept_tree_response import RoleDeptTreeResponse
+from app.modules.role.api.v1.schemas.role_export_row import RoleExportRow
 from app.modules.role.api.v1.schemas.role_list_query import RoleListQuery
 from app.modules.role.api.v1.schemas.role_option_query import RoleOptionQuery
 from app.modules.role.api.v1.schemas.role_response import RoleResponse
@@ -32,6 +33,7 @@ __all__ = [
     "AuthUserResponse",
     "RoleDataScopeRequest",
     "RoleDeptTreeResponse",
+    "RoleExportRow",
     "RoleListQuery",
     "RoleOptionQuery",
     "RoleResponse",

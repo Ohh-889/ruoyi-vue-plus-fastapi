@@ -3,32 +3,39 @@
 test_router.py 把 service 换成了替身，test_service.py 自己 new 出对象，两边都验不到
 dependencies.py 那几根线：少接一个、或者跨模块那步接错了 service，它们照样全绿。
 
-只有认证被换掉（不起 redis），超管判定、部门树、角色有没有人挂着都走真实实现。
+只有认证和 redis 被换掉（后者用 fakeredis，字典缓存要它），超管判定、部门树、角色有没有人
+挂着、导出的状态文案都走真实实现。
 """
 
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
+from io import BytesIO
 from pathlib import Path
 
 import pytest
+from fakeredis import FakeServer
 from fastapi.testclient import TestClient
+from python_calamine import load_workbook
 from sqlalchemy import create_engine, select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
+from app.api.deps import get_redis
 from app.core.tenant import DEFAULT_TENANT_ID
 from app.infra.db import Base, session_scope
 from app.main import app
 from app.modules.auth.api.deps import get_current_session
 from app.modules.auth.session import AuthSession
 from app.modules.dept.models import Dept
+from app.modules.dict.models import DictData
 from app.modules.role.models import Role, RoleDept, RoleMenu
 from app.modules.user.constants import SUPER_ADMIN_ID
 from app.modules.user.models import User, UserRole
 from app.shared.enums import Status
+from tests.infra.redis.conftest import FakePrefixedRedis
 
 NORMAL_USER_ID = 7
 FREE_USER_ID = 8
@@ -83,6 +90,14 @@ def db_path(tmp_path: Path) -> Path:
                     status=Status.NORMAL,
                 ),
                 RoleDept(role_id=FREE_ROLE_ID, dept_id=101),
+                DictData(
+                    id=1,
+                    tenant_id=DEFAULT_TENANT_ID,
+                    dict_sort=1,
+                    dict_label="正常",
+                    dict_value="0",
+                    dict_type="sys_normal_disable",
+                ),
                 UserRole(user_id=NORMAL_USER_ID, role_id=HELD_ROLE_ID),
             ]
         )
@@ -113,8 +128,11 @@ def wired_client(client: TestClient, db_path: Path) -> Iterator[TestClient]:
         async with AsyncSession(engine, expire_on_commit=False) as session:
             yield session
 
+    redis = FakePrefixedRedis(server=FakeServer(), key_prefix="test", decode_responses=True)
+
     app.dependency_overrides[session_scope] = override_session
     app.dependency_overrides[get_current_session] = lambda: as_user(SUPER_ADMIN_ID)
+    app.dependency_overrides[get_redis] = lambda: redis
 
     yield client
 
@@ -264,3 +282,18 @@ def test_a_normal_account_cannot_reach_the_management_endpoints(
     response = wired_client.get(f"{v1_prefix}/system/role/list")
 
     assert response.status_code == 403
+
+
+def test_the_export_walks_the_real_chain_and_translates_the_status(
+    wired_client: TestClient, v1_prefix: str
+) -> None:
+    """字典文案是从 dict 模块真查出来的，替身把那根线遮住了。"""
+    response = wired_client.post(f"{v1_prefix}/system/role/export", params={"roleKey": "ops"})
+
+    assert response.status_code == 200, response.text
+    rows = list(load_workbook(BytesIO(response.content)).get_sheet_by_index(0).iter_rows())
+    assert rows[0][:3] == ["角色序号", "角色名称", "角色权限"]
+    assert [row[1] for row in rows[1:]] == ["运维"]
+    # dataScope 走模块自己那张常量表，status 走字典表
+    assert rows[1][4] == "全部数据权限"
+    assert rows[1][7] == "正常"

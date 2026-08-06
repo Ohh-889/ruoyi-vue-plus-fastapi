@@ -25,6 +25,9 @@ MAX_AUTH_USER_IDS = 100
 # 一次授权能勾多少个菜单/部门。菜单树几百个节点是常态，所以给得比上面松。
 MAX_BINDING_IDS = 2000
 
+# 导出时一次取多少行。取大了这一页的实体和转换结果同时压在内存里，取小了往返次数上去。
+EXPORT_PAGE_SIZE = 500
+
 
 class DataScope(StrEnum):
     """角色的数据权限范围。"""
@@ -35,3 +38,18 @@ class DataScope(StrEnum):
     DEPARTMENT_AND_BELOW = "4"
     SELF = "5"
     DEPARTMENT_AND_BELOW_OR_SELF = "6"
+
+
+# 导出时把数据范围翻成文案。文案抄的是 RuoYi SysRoleVo 上那串 readConverterExp，从两边导出的
+# 文件对得上。
+#
+# 不像状态那样查字典表，是因为 RuoYi 也没给数据范围建字典类型：取值由这个枚举定死，加一项要
+# 连过滤逻辑一起改，不是部署方配得出来的东西。
+DATA_SCOPE_LABELS = {
+    DataScope.ALL: "全部数据权限",
+    DataScope.CUSTOM: "自定义数据权限",
+    DataScope.DEPARTMENT: "本部门数据权限",
+    DataScope.DEPARTMENT_AND_BELOW: "本部门及以下数据权限",
+    DataScope.SELF: "仅本人数据权限",
+    DataScope.DEPARTMENT_AND_BELOW_OR_SELF: "部门及以下或本人数据权限",
+}

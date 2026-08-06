@@ -6,6 +6,9 @@ from enum import IntEnum, StrEnum
 
 ROOT_MENU_ID = 0
 
+# 超管手里的权限标识。前端的 `hasPermi` 认这个通配符，和 RuoYi 一致。
+ALL_PERMISSIONS = "*:*:*"
+
 LAYOUT_COMPONENT = "Layout"
 PARENT_VIEW_COMPONENT = "ParentView"
 INNER_LINK_COMPONENT = "InnerLink"

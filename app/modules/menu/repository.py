@@ -70,6 +70,28 @@ class MenuRepository:
         stmt = stmt.order_by(Menu.parent_id, Menu.order_num, Menu.id)
         return list((await self._session.scalars(stmt)).all())
 
+    async def find_perms(self, menu_ids: Collection[int]) -> list[str]:
+        """这些菜单上挂的权限标识，去重后返回。
+
+        目录和部分菜单没有权限标识，那一列是 NULL 或空串，两种都要滤掉：前端把这个集合当成
+        "有哪些权限"来判断，混进一个空串等于凭空多出一条谁都匹配不上的权限。
+        """
+        if not menu_ids:
+            return []
+
+        stmt = (
+            select(Menu.perms)
+            .where(
+                Menu.id.in_(menu_ids),
+                Menu.status == Status.NORMAL,
+                Menu.perms.is_not(None),
+                Menu.perms != "",
+            )
+            .distinct()
+            .order_by(Menu.perms)
+        )
+        return list((await self._session.scalars(stmt)).all())
+
     async def find_checked_ids(self, menu_ids: Collection[int], *, leaf_only: bool) -> list[int]:
         """把授权到的菜单 id 收成前端树上该勾中的那些。
 

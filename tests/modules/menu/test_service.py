@@ -4,7 +4,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.menu.constants import FrameMode, MenuType, MenuVisibility
+from app.modules.menu.constants import ALL_PERMISSIONS, FrameMode, MenuType, MenuVisibility
 from app.modules.menu.exceptions import (
     ExternalMenuNeedsUrl,
     MenuAssignedToRole,
@@ -185,6 +185,19 @@ async def test_a_created_menu_is_stored(service: MenuService, session: AsyncSess
     assert stored.perms == "system:user:list"
 
 
+async def test_a_created_menu_comes_back_with_the_timestamp_the_database_set(
+    service: MenuService,
+) -> None:
+    """created_at 是库里的 CURRENT_TIMESTAMP，MySQL 不支持 RETURNING，用例得自己回读。
+
+    不回读的话，读这一列会触发惰性加载，异步下抛 MissingGreenlet，而那时行已经提交了：
+    客户端收到 500，菜单却建成功了，再点一次变成"菜单已存在"。
+    """
+    view = await service.create(a_draft())
+
+    assert view.created_at is not None
+
+
 async def test_two_menus_under_the_same_parent_cannot_share_a_name(
     service: MenuService, session: AsyncSession
 ) -> None:
@@ -356,3 +369,51 @@ async def test_a_batch_that_leaves_orphans_behind_is_rejected(
 
     with pytest.raises(MenuHasChildren):
         await service.delete_cascade([1])
+
+
+async def test_the_permissions_of_a_user_come_from_his_granted_menus(
+    service: MenuService, session: AsyncSession
+) -> None:
+    await store(
+        session,
+        a_menu(100, perms="system:user:list"),
+        a_menu(101, perms="system:role:list"),
+    )
+    await a_role(session, 2, menu_ids=[100])
+    await assign_role(session, user_id=7, role_id=2)
+
+    assert await service.perms_of(7, unrestricted=False) == ["system:user:list"]
+
+
+async def test_the_super_admin_gets_the_wildcard_permission(service: MenuService) -> None:
+    """按角色算的话，装完系统第一个人进去满屏按钮都是灰的。"""
+    assert await service.perms_of(1, unrestricted=True) == [ALL_PERMISSIONS]
+
+
+async def test_menus_without_a_permission_string_contribute_nothing(
+    service: MenuService, session: AsyncSession
+) -> None:
+    """目录那一列是 NULL，混进结果里等于凭空多出一条谁都匹配不上的权限。"""
+    await store(
+        session,
+        a_menu(1, menu_type=MenuType.DIRECTORY, path="system", perms=None),
+        a_menu(100, parent_id=1, perms=""),
+    )
+    await a_role(session, 2, menu_ids=[1, 100])
+    await assign_role(session, user_id=7, role_id=2)
+
+    assert await service.perms_of(7, unrestricted=False) == []
+
+
+async def test_a_disabled_menu_grants_no_permission(
+    service: MenuService, session: AsyncSession
+) -> None:
+    await store(session, a_menu(100, perms="system:user:list", status=Status.DISABLED))
+    await a_role(session, 2, menu_ids=[100])
+    await assign_role(session, user_id=7, role_id=2)
+
+    assert await service.perms_of(7, unrestricted=False) == []
+
+
+async def test_a_user_without_roles_has_no_permissions(service: MenuService) -> None:
+    assert await service.perms_of(7, unrestricted=False) == []

@@ -18,6 +18,7 @@ from app.modules.role.service import RoleService
 from app.modules.tenant.models import TenantPackage
 from app.modules.tenant.repository import TenantRepository
 from app.modules.tenant.service import TenantService
+from app.modules.user.directory import UserDirectory
 from app.modules.user.models import UserRole
 from app.modules.user.repository import UserRepository
 from app.modules.user.service import UserService
@@ -27,6 +28,10 @@ from app.shared.enums import Status
 @pytest.fixture
 async def session() -> AsyncIterator[AsyncSession]:
     engine = create_async_engine("sqlite+aiosqlite://", poolclass=StaticPool)
+    # 关掉 RETURNING，让 sqlite 的写入行为和 MySQL 一致：服务端默认值（created_at）在
+    # INSERT 之后不会跟着回来，用例得自己回读。开着的话这一整类问题在测试里全绿，一上
+    # MySQL 就是 MissingGreenlet。
+    engine.dialect.insert_returning = False
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
@@ -39,8 +44,9 @@ async def session() -> AsyncIterator[AsyncSession]:
 @pytest.fixture
 def service(session: AsyncSession) -> MenuService:
     """接的都是真实的邻居 service：跨模块那几步（角色授权、解绑、套餐）也要跑到。"""
-    users = UserService(session, UserRepository(session), DeptService(DeptRepository(session)))
-    roles = RoleService(RoleRepository(session), users)
+    depts = DeptService(DeptRepository(session), UserDirectory(UserRepository(session)))
+    users = UserService(session, UserRepository(session), depts)
+    roles = RoleService(RoleRepository(session), users, depts)
     tenants = TenantService(TenantRepository(session), enabled=True)
     return MenuService(session, MenuRepository(session), roles, tenants)
 

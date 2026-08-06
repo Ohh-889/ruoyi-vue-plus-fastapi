@@ -15,6 +15,7 @@ from datetime import datetime
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.menu.constants import (
+    ALL_PERMISSIONS,
     ROOT_MENU_ID,
     TENANT_MANAGEMENT_MENU_ID,
     CacheMode,
@@ -161,6 +162,16 @@ class MenuService:
         menus = await self._repository.find_routable(menu_ids=menu_ids)
         return build_routers(build_forest(menus))
 
+    async def perms_of(self, user_id: int, *, unrestricted: bool) -> list[str]:
+        """这个人手里有哪些权限标识，前端按钮级的显隐按它算。
+
+        `unrestricted` 是超管，直接给通配符：他不挂角色也该有全部权限，按角色算的话装完系统
+        第一个人进去满屏按钮都是灰的。
+        """
+        if unrestricted:
+            return [ALL_PERMISSIONS]
+        return await self._repository.find_perms(await self._roles.menu_ids_of_user(user_id))
+
     async def list_menus(self, criteria: MenuCriteria) -> list[MenuView]:
         """按条件查菜单，平铺返回。前端按 parentId 自己组树。"""
         return [_view(menu) for menu in await self._repository.find_all(criteria)]
@@ -208,6 +219,11 @@ class MenuService:
 
         await self._repository.add(menu)
         await self._session.commit()
+        # 回读一次才有 created_at：它是数据库的 CURRENT_TIMESTAMP，MySQL 又不支持
+        # INSERT ... RETURNING，写完这一列在实例上仍是空的。不显式取，读它的时候会触发
+        # 一次惰性加载，异步下直接抛 MissingGreenlet —— 而那时行已经提交了，客户端看到
+        # 500 但菜单其实建成功了。sqlite 有 RETURNING，所以这个坑只在 MySQL 上出现。
+        await self._session.refresh(menu)
         return _view(menu)
 
     async def update(self, menu_id: int, draft: MenuDraft) -> MenuView:

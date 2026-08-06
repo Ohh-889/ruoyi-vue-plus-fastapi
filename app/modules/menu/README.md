@@ -27,6 +27,11 @@ HTTP 接口都在 `/api/v1/system/menu` 下，路径沿用 RuoYi 的驼峰写法
 `/getRouters` 只要求登录；其余接口在权限点模块接入前由超级管理员门禁（`SuperAdminDep`）
 代管，RuoYi 那边是 `@SaCheckPermission("system:menu:*")` 加超管/租管角色。
 
+`perms_of(user_id, unrestricted=)` 没有自己的接口，是给 user 模块的 `/system/user/getInfo`
+用的：这个人手里有哪些权限标识，前端按钮级的显隐按它算。`unrestricted` 是超管，直接给
+`*:*:*`——按角色算的话，装完系统第一个人进去满屏按钮都是灰的。目录那种没有权限标识的节点
+（`perms` 是 NULL 或空串）不进结果，混一个空串进去等于凭空多出一条谁都匹配不上的权限。
+
 ## 菜单是全平台共享的
 
 `sys_menu` 继承 `AuditedBase` 而不是 `TenantBase`：菜单不属于任何租户，所以查询里一个租户

@@ -98,6 +98,10 @@ def get_login_lockout(redis: RedisDep) -> LoginLockout:
     )
 
 
+# 解锁接口直接要它，所以它有自己的别名，不只是各个登录策略的构造参数
+LoginLockoutDep = Annotated[LoginLockout, Depends(get_login_lockout)]
+
+
 def get_journal(login_logs: LoginInfoServiceDep) -> LoginJournal:
     return LoginJournal(login_logs)
 
@@ -108,7 +112,7 @@ JournalDep = Annotated[LoginJournal, Depends(get_journal)]
 def get_email_login(
     users: UserServiceDep,
     codes: EmailCodeServiceDep,
-    lockout: Annotated[LoginLockout, Depends(get_login_lockout)],
+    lockout: LoginLockoutDep,
 ) -> EmailLogin:
     """邮箱登录这一路。发码接口直接要它，所以它有自己的入口，不只是注册表里的一项。"""
     return EmailLogin(users, codes, lockout)
@@ -120,7 +124,7 @@ EmailLoginDep = Annotated[EmailLogin, Depends(get_email_login)]
 def get_sms_login(
     users: UserServiceDep,
     codes: SmsCodeServiceDep,
-    lockout: Annotated[LoginLockout, Depends(get_login_lockout)],
+    lockout: LoginLockoutDep,
 ) -> SmsLogin:
     """手机验证码登录这一路。发码接口直接要它，所以它有自己的入口，不只是注册表里的一项。"""
     return SmsLogin(users, codes, lockout)
@@ -132,7 +136,7 @@ SmsLoginDep = Annotated[SmsLogin, Depends(get_sms_login)]
 def get_login_strategies(
     users: UserServiceDep,
     captcha: CaptchaServiceDep,
-    lockout: Annotated[LoginLockout, Depends(get_login_lockout)],
+    lockout: LoginLockoutDep,
     email: EmailLoginDep,
     sms: SmsLoginDep,
 ) -> Mapping[GrantType, LoginStrategy[Any]]:

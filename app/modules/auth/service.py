@@ -315,6 +315,16 @@ class AuthService:
         page = devices[criteria.offset : criteria.offset + criteria.size]
         return DevicePage(records=page, total=len(devices))
 
+    async def kick_session(self, tenant_id: str, sid: str) -> None:
+        """管理端强退一台设备，不需要先知道它属于谁——`sid` 直接取自全站在线列表那一行。
+
+        只踢得到本租户的：`tenant_id` 取自调用者自己的会话。踢不到（已经下线、或者根本是
+        别的租户的）一样当作完成，和 `kick_device` 同理，这个 sid 存不存在不值得如实回答。
+
+        和 `kick_user` 一样不判调用方有没有资格，那是接口上那道依赖该管的事。
+        """
+        await self._tokens.revoke_session(tenant_id, sid)
+
     async def kick_user(self, tenant_id: str, user_id: int) -> int:
         """下线一个账号的全部设备，返回下线了几台。
 

@@ -18,7 +18,7 @@ from __future__ import annotations
 from http import HTTPStatus
 from typing import Annotated
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Path, Query
 
 from app.core.crypto import CryptoRoute, api_encrypt
 from app.core.operlog import BusinessType, OperLogRoute, oper_log
@@ -29,6 +29,7 @@ from app.modules.auth.api.deps import (
     CallerDep,
     CurrentUserDep,
     EmailLoginDep,
+    LoginLockoutDep,
     OptionalBearerTokenDep,
     RegistrationServiceDep,
     RequestHostDep,
@@ -47,7 +48,6 @@ from app.modules.auth.api.v1.schemas import (
     RegisterRequest,
     RegisterResponse,
     SmsCodeRequest,
-    UserInfoResponse,
     UserOnline,
 )
 
@@ -132,12 +132,6 @@ async def refresh_token(
 
 
 # 查询接口不标 @oper_log
-@router.get("/getUserInfo", response_model=R[UserInfoResponse], summary="当前登录用户")
-async def get_user_info(session: CurrentUserDep) -> R[UserInfoResponse]:
-    return R.ok(UserInfoResponse.from_session(session))
-
-
-# 查询接口不标 @oper_log
 @router.get("/online", response_model=R[list[UserOnline]], summary="我的在线设备")
 async def list_online(session: CurrentUserDep, service: AuthServiceDep) -> R[list[UserOnline]]:
     """当前账号还登着的设备，最近登录的排在前面，`isCurrent` 标出本机。"""
@@ -173,6 +167,18 @@ async def list_tenant_online(
     )
 
 
+@router.delete("/online/all/{token_id}", response_model=R[None], summary="强退指定会话")
+@oper_log("用户认证", business_type=BusinessType.FORCE)
+async def kick_session(token_id: str, admin: SuperAdminDep, service: AuthServiceDep) -> R[None]:
+    """强退别人的某一台设备，`token_id` 取自 `GET /auth/online/all` 的同一行。
+
+    挂在 /online/all 下面是因为它踢的就是那张表里的一行；`/online/{token_id}` 是用户下线
+    自己的设备，只认自己名下的 sid，两条路的权限和范围都不一样。
+    """
+    await service.kick_session(admin.tenant_id, token_id)
+    return R.ok(msg="已强制下线")
+
+
 # 查询接口不标 @oper_log
 @router.get(
     "/online/user/{user_id}",
@@ -192,6 +198,24 @@ async def list_user_online(
 async def kick_user(user_id: int, admin: SuperAdminDep, service: AuthServiceDep) -> R[int]:
     """把一个账号的全部设备下线，返回下线了几台。停用账号时也该调这个用例。"""
     return R.ok(await service.kick_user(admin.tenant_id, user_id), msg="已强制下线")
+
+
+@router.delete("/lockout/{identity}", response_model=R[bool], summary="解锁被锁定的账号")
+@oper_log("账户解锁", business_type=BusinessType.OTHER)
+async def unlock_account(
+    identity: Annotated[str, Path(min_length=1, max_length=255, description="账号名/邮箱/手机号")],
+    admin: SuperAdminDep,
+    lockout: LoginLockoutDep,
+) -> R[bool]:
+    """把连续输错攒下的失败计数抹掉，返回原来锁没锁着。
+
+    对应 RuoYi 的 `GET /monitor/logininfor/unlock/{userName}`。挪到 auth 下面是因为计数器归
+    这里；用 DELETE 是因为它删的就是那个 key，GET 不该改状态。
+
+    `identity` 是"登录时填的那个串"：密码登录是账号名，邮箱和短信登录分别是邮箱和手机号，
+    三种方式各按自己的身份计数。租户取自调用者自己的会话，传不了别家的。
+    """
+    return R.ok(await lockout.unlock(admin.tenant_id, identity), msg="解锁成功")
 
 
 @router.delete("/online/{token_id}", response_model=R[None], summary="下线指定设备")

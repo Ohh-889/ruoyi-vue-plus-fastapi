@@ -20,8 +20,10 @@
 | `DELETE /auth/online/others` | 下线除本机外的所有设备，返回下线了几台 |
 | `DELETE /auth/online/{token_id}` | 下线指定设备，`token_id` 取自在线列表 |
 | `GET /auth/online/all` | 本租户全部在线会话，分页，可按 `ipaddr` / `userName` 筛，**要超管** |
+| `DELETE /auth/online/all/{token_id}` | 强退全站列表上的某一台设备，**要超管** |
 | `GET /auth/online/user/{user_id}` | 某个账号的在线设备，**要超管** |
 | `DELETE /auth/online/user/{user_id}` | 强退某个账号，返回下线了几台，**要超管** |
+| `DELETE /auth/lockout/{identity}` | 解锁连错锁住的账号，返回原来锁没锁着，**要超管** |
 | `POST /auth/register` | 自助注册，成功返回新账号的 `user_id` 和 `username` |
 
 模块内的用例入口有两个：`service.py` 的 `AuthService`（登录、登出、续签、解析令牌）和
@@ -391,6 +393,14 @@ async def kick_user(user_id: int, admin: SuperAdminDep, service: AuthServiceDep)
 租户不从请求里取，取的是调用者自己会话上的 `tenant_id`：让管理员传 `tenant_id` 等于给了他一个
 跨租户强退的入口。
 
+`AuthService.kick_session(tenant_id, sid)` 踢单台，对应 RuoYi 的 `forceLogout`：全站列表上点一行
+就下线那一台，不牵连这个账号的其它设备。用户 id 从设备记录里读，调用方手里只有一个 sid。租户
+照样核，理由同上。
+
+它挂在 `/online/all/{token_id}` 而不是复用 `/online/{token_id}`：后者是用户下线自己的设备，只认
+自己名下的 sid，两条路的权限和范围都不一样。合成一条的话，那道 `revoke` 里"设备属于谁"的核对
+就得按调用方是不是管理员分岔，普通用户踢别人的门也跟着开在同一个端点上。
+
 ## 业务规则在哪
 
 编排在 `service.py` 和 `registration.py`，具体规则各回各家：
@@ -482,6 +492,12 @@ return await self._users.get_active(user_id)
   同名账号共用一个计数器。
 - **锁上时是 429**，不是 401：凭据对不对已经不重要了，等一会儿再来就行。RuoYi 用的是它自己
   那套业务异常，HTTP 上分不出来。
+- **手工解锁按身份，不只按账号名**（`DELETE /auth/lockout/{identity}`）。RuoYi 那条挂在
+  `SysLogininforController` 上、只认 `userName`，而三种登录方式各按自己的身份计数，邮箱和
+  短信锁上了在它那边没有解法。接口跟着计数器落在 auth，不在 logininfor。
+
+计数器只有 TTL 到期和这条接口两种消法。没锁着也照常回成功：要的是"这个人现在能登录"，不是
+"我刚才确实解开了一把锁"，为一个已经自己过期的计数器报错只会让管理员以为解锁失败。
 
 ### 用户看到什么
 

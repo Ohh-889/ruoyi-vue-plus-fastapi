@@ -247,6 +247,19 @@ class TokenRepository:
         await self._forget(tenant_id, user_id, [OnlineDevice(sid, device, last_seen=None)])
         return True
 
+    async def revoke_session(self, tenant_id: str, sid: str) -> bool:
+        """管理端强退一台设备。它属于谁从设备记录里读，调用方只知道一个 sid。
+
+        租户照样要核：sid 是从请求里来的，不核这一下，管理员拿到别的租户的 sid 就能踢人。
+        设备记录已经不在时什么都不做，索引里可能留着的那个 sid 由下一次读列表顺手摘掉。
+        """
+        device = await self._redis.get_model(self._device_key(sid), DeviceSession)
+        if device is None or device.tenant_id != tenant_id:
+            return False
+
+        await self._forget(tenant_id, device.user_id, [OnlineDevice(sid, device, last_seen=None)])
+        return True
+
     async def revoke_others(self, tenant_id: str, user_id: int, keep_sid: str) -> int:
         """下线这个用户除 keep_sid 之外的所有设备，返回下线了几台。
 

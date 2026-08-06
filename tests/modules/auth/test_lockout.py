@@ -166,3 +166,38 @@ async def test_a_new_failure_pushes_the_lockout_window_back(
     await fail_once(lockout)
 
     assert await redis.pttl(COUNTER_KEY) > 5_000
+
+
+async def test_unlocking_lets_a_locked_account_try_again(
+    lockout: LoginLockout, redis: FakePrefixedRedis
+) -> None:
+    """管理员手工解锁，对应 RuoYi 的 `/monitor/logininfor/unlock/{userName}`。"""
+    for _ in range(MAX_LOGIN_ATTEMPTS):
+        with pytest.raises((BadCredentials, AccountLocked)):
+            async with lockout.guard(A_TENANT, AN_IDENTITY):
+                raise BadCredentials(AN_IDENTITY)
+
+    unlocked = await lockout.unlock(A_TENANT, AN_IDENTITY)
+
+    assert unlocked is True
+    assert await redis.get(COUNTER_KEY) is None
+    async with lockout.guard(A_TENANT, AN_IDENTITY):
+        pass
+
+
+async def test_unlocking_an_account_that_was_never_locked_still_succeeds(
+    lockout: LoginLockout,
+) -> None:
+    """要的是"这个人现在能登录"，不是"我刚才确实解开了一把锁"。"""
+    assert await lockout.unlock(A_TENANT, AN_IDENTITY) is False
+
+
+async def test_unlocking_only_touches_the_identity_it_was_asked_for(
+    lockout: LoginLockout, redis: FakePrefixedRedis
+) -> None:
+    """key 里带着租户和身份，解一个不该把别人的计数一起清掉。"""
+    await fail_once(lockout)
+
+    await lockout.unlock("000001", AN_IDENTITY)
+
+    assert await redis.get(COUNTER_KEY) == "1"

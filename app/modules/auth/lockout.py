@@ -43,6 +43,19 @@ class LoginLockout:
             raise
         await self._reset(tenant_id, identity)
 
+    async def unlock(self, tenant_id: str, identity: str) -> bool:
+        """管理员手工解锁：把这个身份的失败计数抹掉，返回原来锁没锁着。
+
+        对应 RuoYi `SysLogininforController.unlock`。它只按账号名解锁，这里的 identity 是
+        "这次登录填的那个串"，账号名、邮箱、手机号都能传 —— 三种登录方式各按自己的身份计数
+        （见 `guard` 的调用方），只认账号名的话另外两种锁上了就没有解法。
+
+        没锁着也照常删、照常回成功：解锁要的是"这个人现在能登录"，不是"我刚才确实解开了一
+        把锁"。为一个已经自己过期的计数器报错，只会让管理员以为解锁失败。
+        """
+        removed = await self._redis.delete(self._key(tenant_id, identity))
+        return bool(removed)
+
     async def _ensure_not_locked(self, tenant_id: str, identity: str) -> None:
         failures = await self._redis.get(self._key(tenant_id, identity))
         if failures is not None and int(failures) >= self._max_attempts:

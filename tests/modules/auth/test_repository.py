@@ -49,11 +49,12 @@ def a_device(
     access_digest: str = ACCESS_DIGEST,
     refresh_digest: str = REFRESH_DIGEST,
     user_id: int = USER_ID,
+    tenant_id: str = TENANT_ID,
     login_at: datetime | None = None,
 ) -> DeviceSession:
     return DeviceSession(
         user_id=user_id,
-        tenant_id=TENANT_ID,
+        tenant_id=tenant_id,
         access_digest=access_digest,
         refresh_digest=refresh_digest,
         client_key="pc",
@@ -76,6 +77,7 @@ async def save_device(
     sid: str,
     *,
     user_id: int = USER_ID,
+    tenant_id: str = TENANT_ID,
     login_at: datetime | None = None,
 ) -> None:
     """再开一台设备。摘要按 sid 派生，各台互不覆盖。"""
@@ -88,6 +90,7 @@ async def save_device(
             access_digest=access_digest,
             refresh_digest=refresh_digest,
             user_id=user_id,
+            tenant_id=tenant_id,
             login_at=login_at,
         ),
     )
@@ -306,6 +309,32 @@ async def test_another_users_device_cannot_be_revoked(tokens: TokenRepository) -
     assert await tokens.revoke(TENANT_ID, USER_ID, "victim") is False
 
     assert await tokens.load("a-victim") is not None
+
+
+async def test_a_session_can_be_revoked_without_knowing_whose_it_is(
+    tokens: TokenRepository,
+) -> None:
+    """管理端强退时手里只有全站列表上那个 sid，用户 id 得从设备记录里读出来。"""
+    await save_device(tokens, "victim", user_id=99)
+
+    assert await tokens.revoke_session(TENANT_ID, "victim") is True
+
+    assert await tokens.load("a-victim") is None
+    assert await tokens.list_devices(TENANT_ID, 99) == []
+    assert await tokens.list_tenant_devices(TENANT_ID) == []
+
+
+async def test_a_session_in_another_tenant_cannot_be_revoked(tokens: TokenRepository) -> None:
+    """不核租户的话，管理员拿到别家的 sid 就能踢别家的人。"""
+    await save_device(tokens, "outsider", tenant_id="999999")
+
+    assert await tokens.revoke_session(TENANT_ID, "outsider") is False
+
+    assert await tokens.load("a-outsider") is not None
+
+
+async def test_revoking_a_session_that_is_already_gone_is_fine(tokens: TokenRepository) -> None:
+    assert await tokens.revoke_session(TENANT_ID, "never-existed") is False
 
 
 async def test_revoking_the_others_keeps_the_current_one(tokens: TokenRepository) -> None:

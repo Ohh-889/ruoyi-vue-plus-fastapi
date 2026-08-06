@@ -16,6 +16,7 @@ from app.main import app
 from app.modules.auth.api.deps import (
     get_auth_service,
     get_email_login,
+    get_login_lockout,
     get_registration_service,
     get_sms_login,
 )
@@ -40,6 +41,7 @@ from .conftest import (
     FakeSmsCodeService,
     FakeTenantService,
     FakeUserService,
+    a_lockout,
     make_email_login,
     make_registration_service,
     make_service,
@@ -716,6 +718,50 @@ def test_a_super_admin_can_force_an_account_offline(
     assert probe.status_code == 401
 
 
+def test_a_super_admin_can_force_a_single_session_offline(
+    client: TestClient, v1_prefix: str, tokens: TokenRepository
+) -> None:
+    """对应 RuoYi 的 forceLogout：从全站列表上挑一行踢掉，其余会话不受影响。"""
+    users = FakeUserService()
+    service = make_service(users, FakeTenantService(), FakeCaptchaService(enabled=False), tokens)
+    app.dependency_overrides[get_auth_service] = lambda: service
+    app.dependency_overrides[get_user_service] = lambda: users
+    victim = login(client, v1_prefix).json()["data"]["token"]
+    admin = login(client, v1_prefix).json()["data"]["token"]
+    headers = {"Authorization": f"Bearer {admin}"}
+    # 两次登录是同一个账号，靠 isCurrent 才分得出哪一行是被踢的那台
+    rows = client.get(f"{v1_prefix}/auth/online", headers=headers).json()["data"]
+    [victim_id] = [row["tokenId"] for row in rows if not row["isCurrent"]]
+
+    response = client.delete(f"{v1_prefix}/auth/online/all/{victim_id}", headers=headers)
+
+    assert response.status_code == 200
+    probe = client.get(
+        f"{v1_prefix}/auth/getUserInfo", headers={"Authorization": f"Bearer {victim}"}
+    )
+    survivor = client.get(f"{v1_prefix}/auth/getUserInfo", headers=headers)
+    app.dependency_overrides.clear()
+    assert probe.status_code == 401
+    assert survivor.status_code == 200
+
+
+def test_an_ordinary_account_cannot_force_a_session_offline(
+    client: TestClient, v1_prefix: str, tokens: TokenRepository
+) -> None:
+    users = FakeUserService(super_admin_error=NotSuperAdmin(ALICE.id))
+    service = make_service(users, FakeTenantService(), FakeCaptchaService(enabled=False), tokens)
+    app.dependency_overrides[get_auth_service] = lambda: service
+    app.dependency_overrides[get_user_service] = lambda: users
+    token = login(client, v1_prefix).json()["data"]["token"]
+
+    response = client.delete(
+        f"{v1_prefix}/auth/online/all/whatever", headers={"Authorization": f"Bearer {token}"}
+    )
+
+    app.dependency_overrides.clear()
+    assert response.status_code == 403
+
+
 def test_the_admin_device_list_is_not_read_as_a_device_id(
     client: TestClient, v1_prefix: str, tokens: TokenRepository
 ) -> None:
@@ -920,3 +966,55 @@ def test_an_ordinary_account_is_still_narrowed_down_by_domain(
 
     app.dependency_overrides.clear()
     assert tenants.listed == [("testserver", False)]
+
+
+# --- 解锁 ---------------------------------------------------------------------
+
+
+def test_unlocking_clears_the_counter_of_the_identity_in_the_path(
+    client: TestClient, v1_prefix: str, tokens: TokenRepository
+) -> None:
+    """对应 RuoYi 的 `/monitor/logininfor/unlock/{userName}`，挪到了 auth 下面。"""
+    users = FakeUserService(credentials_error=BadCredentials(ALICE.username))
+    lockout = a_lockout()
+    service = make_service(
+        users, FakeTenantService(), FakeCaptchaService(enabled=False), tokens, lockout=lockout
+    )
+    app.dependency_overrides[get_auth_service] = lambda: service
+    app.dependency_overrides[get_user_service] = lambda: users
+    app.dependency_overrides[get_login_lockout] = lambda: lockout
+    # 先真的输错一次把计数攒起来，再换成正确的凭据登进来当管理员
+    login(client, v1_prefix)
+    users.credentials_error = None
+    admin = login(client, v1_prefix).json()["data"]["token"]
+    # 登录成功会清零，所以再输错一次，让解锁那下有东西可删
+    users.credentials_error = BadCredentials(ALICE.username)
+    login(client, v1_prefix)
+
+    response = client.delete(
+        f"{v1_prefix}/auth/lockout/{ALICE.username}",
+        headers={"Authorization": f"Bearer {admin}"},
+    )
+
+    app.dependency_overrides.clear()
+    assert response.status_code == 200
+    assert response.json()["data"] is True
+
+
+def test_an_ordinary_account_cannot_unlock_anyone(
+    client: TestClient, v1_prefix: str, tokens: TokenRepository
+) -> None:
+    users = FakeUserService(super_admin_error=NotSuperAdmin(ALICE.id))
+    service = make_service(users, FakeTenantService(), FakeCaptchaService(enabled=False), tokens)
+    app.dependency_overrides[get_auth_service] = lambda: service
+    app.dependency_overrides[get_user_service] = lambda: users
+    app.dependency_overrides[get_login_lockout] = lambda: a_lockout()
+    token = login(client, v1_prefix).json()["data"]["token"]
+
+    response = client.delete(
+        f"{v1_prefix}/auth/lockout/{ALICE.username}",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    app.dependency_overrides.clear()
+    assert response.status_code == 403

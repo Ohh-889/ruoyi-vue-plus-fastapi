@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 
+from app.core.tenant import DEFAULT_TENANT_ID
 from app.infra.realtime import ConnectionRegistry, ManagedConnection
 
 
@@ -38,6 +39,14 @@ async def connect(
     registry: ConnectionRegistry,
     sink: FakeSink,
     user_id: int,
+    *,
+    tenant_id: str = DEFAULT_TENANT_ID,
     **options: float | int,
 ) -> ManagedConnection:
-    return await registry.connect(sink, user_id, transport="fake", **options)  # type: ignore[arg-type]
+    return await registry.connect(
+        sink,
+        user_id,
+        tenant_id=tenant_id,
+        transport="fake",
+        **options,  # type: ignore[arg-type]
+    )

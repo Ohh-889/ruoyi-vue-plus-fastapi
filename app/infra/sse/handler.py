@@ -61,6 +61,7 @@ async def sse_events(
     connection = await registry.connect(
         sink,
         principal.user_id,
+        tenant_id=principal.tenant_id,
         transport=TRANSPORT,
         send_timeout=options.send_timeout,
         buffer_size_limit=options.outbound_buffer_size,

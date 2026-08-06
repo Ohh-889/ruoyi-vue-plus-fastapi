@@ -40,14 +40,21 @@ class ConnectionRegistry:
         sink: ConnectionSink,
         user_id: int,
         *,
+        tenant_id: str,
         transport: str,
         send_timeout: float = 10.0,
         buffer_size_limit: int = 64_000,
         queue_size_limit: int = 100,
     ) -> ManagedConnection:
+        """登记一条连接。
+
+        `tenant_id` 没有默认值：漏传的连接收不到本租户的群发，而那种漏投不会报错，只会变成
+        "有的人收得到有的人收不到"，从日志里看不出来。
+        """
         await sink.open()
         connection = ManagedConnection(
             user_id=user_id,
+            tenant_id=tenant_id,
             sink=sink,
             transport=transport,
             send_timeout=send_timeout,
@@ -129,12 +136,15 @@ class ConnectionRegistry:
         connections = await self._snapshot(user_id)
         return await self._send(connections, message)
 
-    async def broadcast(self, message: str) -> int:
-        """发给本进程的全部在线连接，返回发送成功的连接数。
+    async def broadcast(self, message: str, *, tenant_id: str | None = None) -> int:
+        """发给本进程的在线连接，返回发送成功的连接数。
+
+        给了 `tenant_id` 就只发给这个租户的连接，别的租户的人收不到。不给是真·全员，只有
+        运维公告这类跨租户的内容才该这么发。
 
         同样只覆盖本进程，跨实例走 runtime 的 send_to_all。
         """
-        connections = await self._snapshot()
+        connections = await self._snapshot(tenant_id=tenant_id)
         return await self._send(connections, message)
 
     async def close_all(self) -> None:
@@ -153,7 +163,9 @@ class ConnectionRegistry:
             return_exceptions=True,
         )
 
-    async def _snapshot(self, user_id: int | None = None) -> list[ManagedConnection]:
+    async def _snapshot(
+        self, user_id: int | None = None, *, tenant_id: str | None = None
+    ) -> list[ManagedConnection]:
         """把目标连接拷成列表，让后续的发送可以在锁外进行。
 
         发送要 await，而 connect / disconnect 随时会改这两层字典。持锁发送会让一个慢客户端
@@ -168,6 +180,7 @@ class ConnectionRegistry:
                 connection
                 for connections in self._connections.values()
                 for connection in connections.values()
+                if tenant_id is None or connection.tenant_id == tenant_id
             ]
 
     async def _send(self, connections: list[ManagedConnection], message: str) -> int:

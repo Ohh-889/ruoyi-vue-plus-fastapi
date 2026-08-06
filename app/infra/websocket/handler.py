@@ -64,6 +64,7 @@ async def handle_websocket(
     connection = await registry.connect(
         WebSocketSink(websocket),
         principal.user_id,
+        tenant_id=principal.tenant_id,
         transport=TRANSPORT,
         send_timeout=options.send_timeout,
         buffer_size_limit=options.outbound_buffer_size,

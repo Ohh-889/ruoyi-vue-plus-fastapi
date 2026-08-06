@@ -34,15 +34,20 @@ def encode_ready(*, connection_id: str, user_id: int, transport: str) -> str:
 class RealtimeDelivery(BaseModel):
     """Redis Pub/Sub 中传输的投递命令。
 
-    ``user_ids`` 为空表示群发。``source`` 用来让发布消息的实例忽略自己的回环消息：本机连接
-    已经同步发送过一次，订阅端再发会重复。
+    ``user_ids`` 为空表示群发，这时 ``tenant_id`` 决定发给谁：给了就只发这个租户的连接。
+    ``source`` 用来让发布消息的实例忽略自己的回环消息：本机连接已经同步发送过一次，订阅端
+    再发会重复。
 
     这里只带一段已经编码好的文本，不区分 WebSocket 还是 SSE —— 投递端按用户找连接，用户
     正连着哪种传输是接收实例自己的事。
+
+    **滚动升级期间要先把所有实例升到带 tenant_id 的版本再启用按租户群发**：不认识这个字段的
+    旧实例会把它当成一次全员群发，那正是要避免的跨租户投递。
     """
 
     source: str
     message: str
     user_ids: list[int] | None = Field(default=None, alias="sessionKeys")
+    tenant_id: str | None = Field(default=None, alias="tenantId")
 
     model_config = {"populate_by_name": True}

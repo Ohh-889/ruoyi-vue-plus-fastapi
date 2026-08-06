@@ -20,24 +20,26 @@ class RecordingRegistry(ConnectionRegistry):
     def __init__(self) -> None:
         super().__init__()
         self.targeted: list[tuple[int, str]] = []
-        self.broadcasts: list[str] = []
+        self.broadcasts: list[tuple[str | None, str]] = []
 
     async def send_to_user(self, user_id: int, message: str) -> int:
         self.targeted.append((user_id, message))
         return 1
 
-    async def broadcast(self, message: str) -> int:
-        self.broadcasts.append(message)
+    async def broadcast(self, message: str, *, tenant_id: str | None = None) -> int:
+        self.broadcasts.append((tenant_id, message))
         return 2
 
 
 class RecordingBroker:
     def __init__(self) -> None:
         self.published: list[tuple[list[int], str]] = []
+        self.deliveries: list[RealtimeDelivery] = []
 
     async def publish(self, delivery: RealtimeDelivery) -> None:
         # user_ids 为 None 表示群发
         self.published.append((list(delivery.user_ids or []), delivery.message))
+        self.deliveries.append(delivery)
 
 
 @pytest.fixture
@@ -117,6 +119,26 @@ async def test_sending_without_a_broker_still_reaches_local_connections(
     """单机部署或关掉 redis 转发时，broker 是 None，三个入口都只发本机而不是报错。"""
     assert await send_to_user(7, {"content": "hello"}) == 1
     assert await send_to_all({"content": "everyone"}) == 2
+
+
+async def test_a_broadcast_can_be_confined_to_one_tenant(
+    registry: RecordingRegistry, broker: RecordingBroker
+) -> None:
+    """租户号要一路带到注册表和跨实例转发，少一处别的实例就把消息发给所有租户了。"""
+    await send_to_all({"content": "维护通知"}, tenant_id="000001")
+
+    assert [tenant_id for tenant_id, _ in registry.broadcasts] == ["000001"]
+    assert [delivery.tenant_id for delivery in broker.deliveries] == ["000001"]
+
+
+async def test_a_broadcast_without_a_tenant_still_reaches_everyone(
+    registry: RecordingRegistry, broker: RecordingBroker
+) -> None:
+    """运维公告要发给所有租户，所以默认仍然是不带条件的群发。"""
+    await send_to_all({"content": "停机维护"})
+
+    assert [tenant_id for tenant_id, _ in registry.broadcasts] == [None]
+    assert [delivery.tenant_id for delivery in broker.deliveries] == [None]
 
 
 async def test_the_registry_can_be_replaced_and_reset() -> None:

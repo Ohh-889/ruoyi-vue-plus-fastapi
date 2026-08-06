@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from app.core.tenant import DEFAULT_TENANT_ID
 from app.infra.realtime import (
     ConnectionRegistry,
     CredentialStale,
@@ -18,6 +19,7 @@ from app.infra.realtime.constants import POLICY_VIOLATION, SERVICE_RESTART, TOKE
 from app.infra.sse import SseHandlerOptions, sse_events
 
 USER_ID = 7
+TENANT_ID = DEFAULT_TENANT_ID
 
 
 def options(**overrides: float | int) -> SseHandlerOptions:
@@ -35,6 +37,7 @@ def options(**overrides: float | int) -> SseHandlerOptions:
 def principal(expires_in_seconds: float = 1800) -> RealtimePrincipal:
     return RealtimePrincipal(
         user_id=USER_ID,
+        tenant_id=TENANT_ID,
         expires_at=datetime.now(UTC) + timedelta(seconds=expires_in_seconds),
     )
 

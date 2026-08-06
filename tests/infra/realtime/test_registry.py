@@ -4,6 +4,7 @@ import asyncio
 
 import pytest
 
+from app.core.tenant import DEFAULT_TENANT_ID
 from app.infra.realtime import (
     ConnectionRegistry,
     ConnectionSendError,
@@ -45,8 +46,18 @@ async def test_two_transports_of_the_same_user_share_one_registry() -> None:
     registry = ConnectionRegistry()
     websocket = FakeSink()
     sse = FakeSink()
-    await registry.connect(websocket, 7, transport="websocket")  # type: ignore[arg-type]
-    await registry.connect(sse, 7, transport="sse")  # type: ignore[arg-type]
+    await registry.connect(
+        websocket,  # type: ignore[arg-type]
+        7,
+        tenant_id=DEFAULT_TENANT_ID,
+        transport="websocket",
+    )
+    await registry.connect(
+        sse,  # type: ignore[arg-type]
+        7,
+        tenant_id=DEFAULT_TENANT_ID,
+        transport="sse",
+    )
 
     assert await registry.send_to_user(7, "hello") == 2
 
@@ -182,6 +193,34 @@ async def test_broadcast_reaches_every_connection_and_close_all_cleans_up() -> N
     assert first.close_args == {"code": 1012, "reason": "实时推送服务正在关闭"}
     assert second.close_args == {"code": 1012, "reason": "实时推送服务正在关闭"}
     assert await registry.connection_count() == 0
+
+
+async def test_a_broadcast_to_one_tenant_leaves_the_other_tenants_out() -> None:
+    """群发不按租户收口的话，A 租户的公告会推到 B 租户的人面前。"""
+    registry = ConnectionRegistry()
+    mine = FakeSink()
+    theirs = FakeSink()
+    await connect(registry, mine, 7, tenant_id="000000")
+    await connect(registry, theirs, 8, tenant_id="000001")
+
+    assert await registry.broadcast("notice", tenant_id="000000") == 1
+
+    assert mine.messages == ["notice"]
+    assert theirs.messages == []
+
+
+async def test_a_broadcast_without_a_tenant_still_reaches_every_tenant() -> None:
+    """停机维护这类运维公告本来就要通知到所有人。"""
+    registry = ConnectionRegistry()
+    mine = FakeSink()
+    theirs = FakeSink()
+    await connect(registry, mine, 7, tenant_id="000000")
+    await connect(registry, theirs, 8, tenant_id="000001")
+
+    assert await registry.broadcast("notice") == 2
+
+    assert mine.messages == ["notice"]
+    assert theirs.messages == ["notice"]
 
 
 async def test_slow_client_send_times_out_and_is_removed() -> None:

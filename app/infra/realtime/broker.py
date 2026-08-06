@@ -84,7 +84,7 @@ class RedisRealtimeBroker:
                         )
                     )
                 else:
-                    await self._registry.broadcast(delivery.message)
+                    await self._registry.broadcast(delivery.message, tenant_id=delivery.tenant_id)
         except asyncio.CancelledError:
             raise
         except Exception:

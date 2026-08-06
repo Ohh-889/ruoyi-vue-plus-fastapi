@@ -60,6 +60,8 @@ class ManagedConnection:
     # 连接自己的身份，不由调用方指定，避免两条连接拿到同一个 id 后互相顶掉注册表里的位置
     id: str = field(default_factory=lambda: uuid4().hex, init=False)
     user_id: int
+    # 这条连接属于哪个租户。群发按它过滤，见 ConnectionRegistry.broadcast。
+    tenant_id: str
     sink: ConnectionSink
     transport: str
     send_timeout: float

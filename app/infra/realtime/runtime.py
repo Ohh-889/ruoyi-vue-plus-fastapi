@@ -118,13 +118,19 @@ async def send_to_all(
     data: object,
     *,
     msg: str = "ok",
+    tenant_id: str | None = None,
     cross_instance: bool = True,
 ) -> int:
-    """发给全部在线连接。"""
+    """发给全部在线连接。
+
+    ``tenant_id`` 决定"全部"的范围：给了就只发这个租户的在线连接，不给是**所有租户**都收得
+    到。多租户部署里发业务内容必须传，否则 A 租户的东西会推到 B 租户的人面前；不传只适用于
+    停机维护这类本来就要通知到所有人的运维公告。
+    """
     message = encode_message(data, msg=msg)
-    sent = await get_registry().broadcast(message)
+    sent = await get_registry().broadcast(message, tenant_id=tenant_id)
     if cross_instance:
-        await _forward(RealtimeDelivery(source=_instance_id, message=message))
+        await _forward(RealtimeDelivery(source=_instance_id, message=message, tenantId=tenant_id))
     return sent
 
 

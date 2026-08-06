@@ -13,14 +13,14 @@ class RecordingRegistry(ConnectionRegistry):
     def __init__(self) -> None:
         super().__init__()
         self.targeted: list[tuple[int, str]] = []
-        self.broadcasts: list[str] = []
+        self.broadcasts: list[tuple[str | None, str]] = []
 
     async def send_to_user(self, user_id: int, message: str) -> int:
         self.targeted.append((user_id, message))
         return 1
 
-    async def broadcast(self, message: str) -> int:
-        self.broadcasts.append(message)
+    async def broadcast(self, message: str, *, tenant_id: str | None = None) -> int:
+        self.broadcasts.append((tenant_id, message))
         return 1
 
 
@@ -59,9 +59,37 @@ async def test_broker_forwards_targeted_and_broadcast_messages() -> None:
                 by_alias=True
             ),
         )
-        await wait_until(lambda: registry.broadcasts == ["broadcast"])
+        await wait_until(lambda: registry.broadcasts == [(None, "broadcast")])
 
         assert registry.targeted == [(7, "targeted"), (8, "targeted")]
+    finally:
+        await broker.close()
+        await publisher_redis.aclose()
+        await subscriber_redis.aclose()
+
+
+async def test_broker_keeps_a_broadcast_inside_its_tenant() -> None:
+    """跨实例转发丢了租户号的话，别的机器上就成了全员群发。"""
+    server = FakeServer()
+    publisher_redis = FakePrefixedRedis(server=server, decode_responses=True)
+    subscriber_redis = FakePrefixedRedis(server=server, decode_responses=True)
+    registry = RecordingRegistry()
+    broker = RedisRealtimeBroker(
+        subscriber_redis,
+        registry,
+        channel="skroc:global:websocket",
+        instance_id="subscriber",
+    )
+    await broker.start()
+    try:
+        await publisher_redis.publish(
+            "skroc:global:websocket",
+            RealtimeDelivery(
+                source="publisher", message="broadcast", tenantId="000001"
+            ).model_dump_json(by_alias=True),
+        )
+
+        await wait_until(lambda: registry.broadcasts == [("000001", "broadcast")])
     finally:
         await broker.close()
         await publisher_redis.aclose()

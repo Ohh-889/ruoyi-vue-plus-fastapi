@@ -60,7 +60,11 @@ def credential(connection: Handshake, name: str) -> str | None:
 
 
 def principal(session: AuthSession) -> RealtimePrincipal:
-    return RealtimePrincipal(user_id=session.user_id, expires_at=session.expires_at)
+    return RealtimePrincipal(
+        user_id=session.user_id,
+        tenant_id=session.tenant_id,
+        expires_at=session.expires_at,
+    )
 
 
 def session_validator(service: AuthService, token: str) -> SessionValidator:

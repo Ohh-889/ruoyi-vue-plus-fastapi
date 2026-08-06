@@ -573,7 +573,7 @@ Redisson 那种自动续期，`timeout` 要选得比临界区长，否则锁会�
 默认关闭。设置 `WEBSOCKET_ENABLED=true` 后注册 `/resource/websocket`，功能对齐 RuoYi：
 
 - 握手校验登录 token 和 `clientid`，两者都是先看请求头再看查询参数（浏览器设不了请求头）；
-- 按用户定向发送、全部连接群发，一个用户允许多个设备或标签页同时连接；
+- 按用户定向发送、全部连接群发（群发可按租户收口），一个用户允许多个设备或标签页同时连接；
 - 收到 `ping` 返回 `pong`，普通文本转发给该用户的全部在线连接；
 - 二进制消息对齐 Spring 默认空实现直接忽略，接收和发送异常统一记录；
 - 单次发送默认 10 秒超时，每连接使用有界出站队列和 64KB 累计缓冲；
@@ -655,8 +655,13 @@ from app.infra.realtime import send_to_all, send_to_user, send_to_users
 
 await send_to_user(1, {"title": "任务处理完成"})
 await send_to_users([1, 2], {"title": "任务处理完成"})
-await send_to_all({"title": "系统将在十分钟后维护"})
+await send_to_all({"title": "系统将在十分钟后维护"})  # 所有租户
+await send_to_all({"title": "本周五停电"}, tenant_id=get_current_tenant_id())  # 只发这个租户
 ```
+
+**群发不带 `tenant_id` 就是所有租户都收得到**，多租户部署里发业务内容必须带上，否则 A 租户的
+内容会推到 B 租户的人面前。不带只适用于停机维护这类本来就要通知所有人的运维公告。租户是连接
+登记时记下的，跨实例转发的消息里也带着它。
 
 | 配置项 | 默认 | 说明 |
 |---|---:|---|

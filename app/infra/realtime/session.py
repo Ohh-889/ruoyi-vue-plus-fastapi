@@ -22,9 +22,14 @@ class CredentialStale(Exception):
 
 @dataclass(frozen=True, slots=True)
 class RealtimePrincipal:
-    """实时推送基础设施需要的最小登录身份。"""
+    """实时推送基础设施需要的最小登录身份。
+
+    带着租户号是为了群发能按租户收口：注册表只按 user_id 存连接的话，一次群发就会把 A 租户
+    的内容推给 B 租户的在线用户。
+    """
 
     user_id: int
+    tenant_id: str
     expires_at: datetime
 
 

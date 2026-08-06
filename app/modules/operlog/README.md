@@ -1,6 +1,7 @@
 # operlog
 
-操作日志的落库端。对应 RuoYi 的 `sys_oper_log` + `SysOperLogServiceImpl`。
+操作日志的落库端和后台查询。对应 RuoYi 的 `sys_oper_log` + `SysOperLogServiceImpl` +
+`SysOperlogController`。
 
 **采集不在这里**，在 `app/core/operlog/`（`@oper_log` 声明、`OperLogRoute` 拦截、队列和后台
 消费协程）。core 只声明"日志最终要去哪"（`LogSink` 端口），这个模块回答"去 `sys_oper_log`
@@ -13,7 +14,7 @@
 
 ## 对外入口
 
-`sink.py` 的 `DbSink`，由 `app/main.py` 的 lifespan 装进采集端：
+写入端是 `sink.py` 的 `DbSink`，由 `app/main.py` 的 lifespan 装进采集端：
 
 ```python
 set_recorder(OperLogRecorder(DbSink(get_session_factory())))
@@ -22,6 +23,35 @@ set_recorder(OperLogRecorder(DbSink(get_session_factory())))
 它自己开会话，不复用请求级的那个：消费协程在后台跑，事件出队时那个请求早就结束了。写失败
 不在这一层兜——`OperLogRecorder` 会 `logger.exception` 并丢掉这一批，日志挂了不能把消费协程
 带走，否则后面所有日志都堵在队列里。
+
+读取端是 `service.py` 的 `OperLogService`，`api/v1/routes.py` 挂着三条接口，路径沿用 RuoYi：
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /monitor/operlog/list` | 分页查，条件和 RuoYi `buildQueryWrapper` 一致 |
+| `DELETE /monitor/operlog/{operIds}` | 批量删，逗号分隔 |
+| `DELETE /monitor/operlog/clean` | 清空当前租户的日志 |
+
+**没有新增和修改**：日志由 `@oper_log` 采集，能手工补一条或者改一条的审计记录不叫审计记录。
+`ISysOperLogService.insertOperlog` 那条在这里是 `DbSink.write()`，不对外。
+
+## 业务类型和状态对外是数字
+
+查询和响应里的 `businessType` / `operatorType` / `status` 都是表里存的那个整数，不反查采集端
+的 `BusinessType` 枚举。可筛的取值来自前端的 `sys_oper_type`、`sys_common_status` 字典，那张
+字典里有本项目根本不产的码（8 生成代码），把入参反查成枚举会让一个合法的筛选变成 422，而正确
+答案是"查不到"。
+
+RuoYi 的 `businessType > 0` 才拼条件，所以在它那里选"其它"筛出来的是全部日志。这里 0 照常
+当条件用。
+
+## 清空为什么不是 TRUNCATE
+
+`repository.delete_all()` 走 ORM 的 `delete()`，租户条件由 `infra/db/scoping.py` 自动补上，
+只清当前租户那一份。`TRUNCATE` 会把所有租户的日志一起清掉，而且它隐式提交，包不进事务 ——
+多租户部署上这是个只在生产复现的事故，`test_service.py` 里有一条专门盯它的用例。
+
+清完表里立刻又有一条日志，那是这次清空自己的记录（RuoYi 也一样）。
 
 ## 为什么 sink 不放 infra/
 
@@ -35,6 +65,10 @@ core 定义端口、外层实现，这本来就是依赖倒置该有的样子—
 采集端用字符串（`BusinessType.INSERT`、`OperStatus.FAIL`、`OperatorType.MANAGE`），表里三列
 是整数，取值跟着 RuoYi 的枚举序号走——存量数据和现成的报表 SQL 都按数字筛。翻译表在 `constants.py`，漏一项会静默
 落成 `0`（其它），报表上看不出错，所以 `test_sink.py` 拿两边的成员集合对比。
+
+序号里有一个洞：8 是 RuoYi 的 `GENCODE`（生成代码），本项目没有代码生成器，不产这个码，
+`CLEAN` 仍然排在 9。前端拿 `sys_oper_type` 字典翻译这一列，写成 8 的话清空操作在列表里会显示
+成"生成代码"。
 
 ## 谁干的：只有需要登录的接口才有
 
@@ -76,10 +110,17 @@ core 定义端口、外层实现，这本来就是依赖倒置该有的样子—
 
 ## 已知缺口
 
-- **没有接口层。** 查不了、导不出、清不掉。RuoYi 有列表、导出、清空、按 id 删四个接口。
+- **导不出。** RuoYi 的 `POST /monitor/operlog/export` 没迁，本项目还没有 Excel 设施
+  （user 模块的导出、导入、下载模板也一样缺）。
+- **清空没有分布式锁。** RuoYi 在那条接口上挂了 `@Lock4j`。并发点两次的后果是白删一遍，删不掉
+  别人的东西，所以先不挡；等有了锁设施再补。
+- **列表把 `operParam` / `jsonResult` 整列带出来。** 和 RuoYi 一样，前端的详情弹窗直接读这一
+  行。两列各 4000 字符，一页 10 条最多 80KB。真嫌大就加一条只查详情的接口，别在列表里截断——
+  截了排查问题时看到的是半截 JSON。
 - **公网 IP 的归属地是"未知"。** 内网和非法 IP 判得出来（`内网IP` / `XX XX`），公网地址要接
   一个地址库才有城市名，见 `app/infra/ipregion.py`。
-- **没有清理策略。** 这张表只增不减，写接口多的部署要自己加定时清理或分区。
+- **只能手动清。** 清空是人点出来的，没有按时间自动淘汰，写接口多的部署要自己加定时清理或
+  分区。
 - **队列满会丢日志。** 这是刻意的：日志不能拖垮业务。真丢了会有 `logger.warning`，量大就把
   `OperLogRecorder` 的 `maxsize` / `batch_size` 调大，或者换成落消息队列的 sink。
 - **进程被 kill -9 时队列里的会丢。** 正常关闭走 lifespan，`close_recorder()` 排在

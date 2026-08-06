@@ -20,7 +20,9 @@ BUSINESS_TYPE_CODES: dict[BusinessType, int] = {
     BusinessType.EXPORT: 5,
     BusinessType.IMPORT: 6,
     BusinessType.FORCE: 7,
-    BusinessType.CLEAN: 8,
+    # 8 是 RuoYi 的 GENCODE（生成代码），本项目没有代码生成器，不产这个码。CLEAN 仍然排在 9：
+    # 前端拿 sys_oper_type 字典翻译这一列，写成 8 的话清空操作在列表里显示成"生成代码"。
+    BusinessType.CLEAN: 9,
 }
 
 # 对齐 RuoYi OperatorType 的 ordinal

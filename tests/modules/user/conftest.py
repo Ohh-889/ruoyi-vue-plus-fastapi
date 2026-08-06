@@ -16,6 +16,9 @@ from app.modules.user.models import User
 from app.modules.user.repository import UserRepository
 from app.modules.user.service import UserAdminService, UserService
 
+# 导入时给新账号设的初始密码。测试里写死一个，不跟着 .env 走。
+IMPORT_PASSWORD = "imported-s3cret"
+
 
 @pytest.fixture
 def engine() -> Iterator[Engine]:
@@ -135,6 +138,27 @@ def admin_service(
         tenants,  # type: ignore[arg-type]
         roles,
         posts,
+        import_password=IMPORT_PASSWORD,
+    )
+
+
+@pytest.fixture
+def admin_service_without_initial_password(
+    async_session: AsyncSession,
+    repository: UserRepository,
+    roles: StubRoleCatalog,
+    posts: StubPostCatalog,
+    tenants: StubTenantQuota,
+) -> UserAdminService:
+    """USER_IMPORT_DEFAULT_PASSWORD 留空的那条路。"""
+    return UserAdminService(
+        async_session,
+        repository,
+        DeptService(DeptRepository(async_session), UserDirectory(UserRepository(async_session))),
+        tenants,  # type: ignore[arg-type]
+        roles,
+        posts,
+        import_password="",
     )
 
 

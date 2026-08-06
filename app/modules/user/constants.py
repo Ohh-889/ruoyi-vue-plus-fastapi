@@ -30,6 +30,9 @@ PHONE_PATTERN = r"^1[3-9]\d{9}$"
 PASSWORD_MIN_LENGTH = 5
 PASSWORD_MAX_LENGTH = 20
 
+# 导出时一次取多少行。取大了这一页的实体和转换结果同时压在内存里，取小了往返次数上去。
+EXPORT_PAGE_SIZE = 500
+
 # 一个人身上一次能挂多少个角色 / 岗位。上限是防御性的：没有它，一个几万项的 IN 就能让数据库
 # 卡住，而这种请求通常不是攻击，是前端把整张表的 id 都拼了上来。
 MAX_BINDING_IDS = 100

@@ -6,7 +6,7 @@
 带固定路径的几条都声明在 `/{user_id}` 前面。FastAPI 按声明顺序匹配，反过来的话 `list`、
 `getInfo` 会被当成用户 id 传进去，然后一律 422。
 
-Excel 的导出、导入、下载模板三条还没迁（见 README 的已知缺口）。
+导出和下载模板回的是 xlsx 文件流，本模块只有这两条不走 `R` 信封，理由写在 `export_users` 上。
 """
 
 from __future__ import annotations
@@ -14,8 +14,17 @@ from __future__ import annotations
 from http import HTTPStatus
 from typing import Annotated
 
-from fastapi import APIRouter, Path, Query
+from fastapi import APIRouter, File, Form, Path, Query, UploadFile
+from starlette.responses import Response
 
+from app.config import get_settings
+from app.core.excel import (
+    XLSX_MEDIA_TYPE,
+    ExcelFileTooLarge,
+    open_workbook,
+    read_batches,
+    xlsx_response,
+)
 from app.core.operlog import BusinessType, OperLogRoute, oper_log
 from app.core.pagination import Page
 from app.core.response import R
@@ -27,10 +36,15 @@ from app.modules.user.api.deps import (
     InfoCallerDep,
     UserAdminServiceDep,
     UserBindingLoaderDep,
+    UserLabelsDep,
 )
 from app.modules.user.api.v1.schemas import (
+    LABELS_CONTEXT_KEY,
     UserAuthRoleQuery,
     UserDetailResponse,
+    UserExportRow,
+    UserImportResponse,
+    UserImportRow,
     UserInfoResponse,
     UserListQuery,
     UserOptionQuery,
@@ -41,6 +55,7 @@ from app.modules.user.api.v1.schemas import (
     UserUpdateRequest,
 )
 from app.modules.user.dependencies import UserServiceDep
+from app.modules.user.service import ImportTally, UserImport
 
 router = APIRouter(prefix="/system/user", tags=["system-user"], route_class=OperLogRoute)
 
@@ -214,6 +229,91 @@ async def delete_users(
     """删一批用户。超管账号和自己都不让删，一条过不了整批都不删。"""
     await service.delete(parse_user_ids(user_ids), operator_id=admin.user_id)
     return R.ok(msg="删除成功")
+
+
+@router.post(
+    "/export",
+    response_model=None,
+    responses={HTTPStatus.OK: {"content": {XLSX_MEDIA_TYPE: {}}, "description": "xlsx 文件"}},
+    summary="导出用户列表",
+)
+@oper_log("用户管理", business_type=BusinessType.EXPORT)
+async def export_users(
+    query: Annotated[UserListQuery, Query()],
+    _admin: SuperAdminDep,
+    service: UserServiceDep,
+    labels: UserLabelsDep,
+) -> Response:
+    """按列表页的筛选条件导出，条件和 `/list` 是同一套。
+
+    这是本模块唯一不走 `R` 信封的接口：xlsx 是二进制文件，没有信封可包。所以显式写了
+    `response_model=None` 并在 `responses` 里声明 content type，Swagger 上画的和真实返回
+    仍然是同一件事。
+
+    一页一页取、一页一页写，整张表不进内存。文件落在磁盘上，发完由响应的后台任务删掉。
+    """
+    async with open_workbook(UserExportRow, sheet_name="用户数据") as writer:
+        async for page in service.iter_export_pages(query.to_filter()):
+            await writer.add([UserExportRow.from_item(item, labels) for item in page])
+    return xlsx_response(writer.path, "用户数据.xlsx")
+
+
+@router.post("/importData", response_model=R[UserImportResponse], summary="导入用户数据")
+@oper_log("用户管理", business_type=BusinessType.IMPORT)
+async def import_users(
+    file: Annotated[UploadFile, File(description="按模板填好的 xlsx / xls 文件")],
+    admin: SuperAdminDep,
+    service: UserAdminServiceDep,
+    labels: UserLabelsDep,
+    update_support: Annotated[
+        bool, Form(alias="updateSupport", description="账号已存在时是否覆盖")
+    ] = False,
+) -> R[UserImportResponse]:
+    """导入用户。边读边落库，一行一个事务，错的那几行不影响其余行。
+
+    上传的文件本来就在磁盘上（Starlette 超过阈值会落盘），所以直接把文件对象交给解析层，
+    不先读成 bytes。
+    """
+    _ensure_within_size_limit(file)
+    await file.seek(0)
+
+    tally = ImportTally()
+    async for batch in read_batches(file.file, UserImportRow, context={LABELS_CONTEXT_KEY: labels}):
+        rows = [UserImport(row.number, row.data.to_draft()) for row in batch.rows]
+        tally = tally.merge(ImportTally.of_parse_errors(batch.errors))
+        tally = tally.merge(
+            await service.import_users(admin.tenant_id, rows, update_support=update_support)
+        )
+
+    return R.ok(UserImportResponse.from_tally(tally), msg="导入完成")
+
+
+# 下模板没有审计价值，不标 @oper_log
+@router.post(
+    "/importTemplate",
+    response_model=None,
+    responses={HTTPStatus.OK: {"content": {XLSX_MEDIA_TYPE: {}}, "description": "xlsx 文件"}},
+    summary="下载用户导入模板",
+)
+async def import_template(_admin: SuperAdminDep) -> Response:
+    """只有表头的空表格。表头就是导入时匹配列的依据，所以模板和导入行模型是同一份声明。"""
+    async with open_workbook(UserImportRow, sheet_name="用户数据") as writer:
+        pass
+    return xlsx_response(writer.path, "用户导入模板.xlsx")
+
+
+def _ensure_within_size_limit(file: UploadFile) -> None:
+    """超大的文件在解析之前就拒掉。
+
+    大小是传输层的约束，不是业务规则，所以判在接口层。size 为 None 是没有 content-length
+    的分块上传，那种只能靠行数上限兜。
+    """
+    limit = int(get_settings().excel_import_max_mb * 1024 * 1024)
+    if file.size is not None and file.size > limit:
+        raise ExcelFileTooLarge(
+            f"上传文件 {file.size} 字节超过上限 {limit}",
+            public_message=f"文件大小超过 {get_settings().excel_import_max_mb}MB，请拆分后重传",
+        )
 
 
 # 查询接口不标 @oper_log

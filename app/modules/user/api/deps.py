@@ -15,12 +15,15 @@ from typing import Annotated
 from fastapi import Depends
 
 from app.api.deps import SessionDep
+from app.config import get_settings
 from app.modules.auth.api.deps import CurrentUserDep
 from app.modules.dept.dependencies import DeptServiceDep
+from app.modules.dict.api.deps import DictDataServiceDep
 from app.modules.post.api.deps import PostServiceDep
 from app.modules.role.dependencies import RoleServiceDep
 from app.modules.tenant.dependencies import TenantServiceDep
 from app.modules.user.api.binding import UserBindingLoader
+from app.modules.user.api.labels import UserLabels, load_user_labels
 from app.modules.user.dependencies import UserServiceDep
 from app.modules.user.repository import UserRepository
 from app.modules.user.service import UserAdminService
@@ -34,7 +37,15 @@ def get_user_admin_service(
     posts: PostServiceDep,
 ) -> UserAdminService:
     # service 和仓储共用这一个会话对象，事务边界因此落在用例上
-    return UserAdminService(session, UserRepository(session), depts, tenants, roles, posts)
+    return UserAdminService(
+        session,
+        UserRepository(session),
+        depts,
+        tenants,
+        roles,
+        posts,
+        import_password=get_settings().user_import_default_password,
+    )
 
 
 UserAdminServiceDep = Annotated[UserAdminService, Depends(get_user_admin_service)]
@@ -47,6 +58,13 @@ def get_user_binding_loader(
 
 
 UserBindingLoaderDep = Annotated[UserBindingLoader, Depends(get_user_binding_loader)]
+
+
+async def get_user_labels(dicts: DictDataServiceDep) -> UserLabels:
+    return await load_user_labels(dicts)
+
+
+UserLabelsDep = Annotated[UserLabels, Depends(get_user_labels)]
 
 
 @dataclass(frozen=True, slots=True)

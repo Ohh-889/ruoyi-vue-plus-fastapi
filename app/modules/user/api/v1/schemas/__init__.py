@@ -19,6 +19,15 @@ from app.modules.user.api.v1.schemas.post_response import PostResponse
 from app.modules.user.api.v1.schemas.role_response import RoleResponse
 from app.modules.user.api.v1.schemas.user_auth_role_query import UserAuthRoleQuery
 from app.modules.user.api.v1.schemas.user_detail_response import UserDetailResponse
+from app.modules.user.api.v1.schemas.user_export_row import UserExportRow
+from app.modules.user.api.v1.schemas.user_import_response import (
+    ImportFailureResponse,
+    UserImportResponse,
+)
+from app.modules.user.api.v1.schemas.user_import_row import (
+    LABELS_CONTEXT_KEY,
+    UserImportRow,
+)
 from app.modules.user.api.v1.schemas.user_info_response import UserInfoResponse
 from app.modules.user.api.v1.schemas.user_list_query import UserListQuery
 from app.modules.user.api.v1.schemas.user_option_query import UserOptionQuery
@@ -29,10 +38,15 @@ from app.modules.user.api.v1.schemas.user_status_request import UserStatusReques
 from app.modules.user.api.v1.schemas.user_update_request import UserUpdateRequest
 
 __all__ = [
+    "LABELS_CONTEXT_KEY",
+    "ImportFailureResponse",
     "PostResponse",
     "RoleResponse",
     "UserAuthRoleQuery",
     "UserDetailResponse",
+    "UserExportRow",
+    "UserImportResponse",
+    "UserImportRow",
     "UserInfoResponse",
     "UserListQuery",
     "UserOptionQuery",

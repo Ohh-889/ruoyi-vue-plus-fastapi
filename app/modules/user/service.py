@@ -6,17 +6,19 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Collection, Iterable, Sequence
+from dataclasses import dataclass, replace
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.pagination import PageResult
+from app.core.excel import RowError
+from app.core.exceptions import public_message_for, resolve_error_mapping
+from app.core.pagination import PageResult, PageWindow
 from app.core.security import dummy_verify, hash_password, verify_password
 from app.modules.dept.service import DeptService
 from app.modules.tenant.service import TenantService
-from app.modules.user.constants import SUPER_ADMIN_ID, Sex
+from app.modules.user.constants import EXPORT_PAGE_SIZE, SUPER_ADMIN_ID, Sex
 from app.modules.user.exceptions import (
     BadCredentials,
     EmailNotRegistered,
@@ -28,6 +30,7 @@ from app.modules.user.exceptions import (
     SessionUserGone,
     SuperAdminUserProtected,
     UnknownPostAssigned,
+    UserError,
     UsernameTaken,
     UserNotFound,
 )
@@ -93,6 +96,51 @@ class UserDraft:
     remark: str | None = None
     role_ids: tuple[int, ...] = ()
     post_ids: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class UserImport:
+    """导入文件里的一行：行号加上已经转好的建号入参。
+
+    行号一路带到结果里。用户拿到"账号名已被占用"却不知道是哪一行的话，一万行的文件里
+    根本找不回来。
+    """
+
+    number: int
+    draft: UserDraft
+
+
+@dataclass(frozen=True, slots=True)
+class ImportFailure:
+    """一行没能导进去。"""
+
+    number: int
+    message: str
+
+
+@dataclass(frozen=True, slots=True)
+class ImportTally:
+    """导入的累计结果。逐批合并，最后一次性回给调用方。"""
+
+    created: int = 0
+    updated: int = 0
+    failures: tuple[ImportFailure, ...] = ()
+
+    @property
+    def total(self) -> int:
+        return self.created + self.updated + len(self.failures)
+
+    def merge(self, other: ImportTally) -> ImportTally:
+        return ImportTally(
+            created=self.created + other.created,
+            updated=self.updated + other.updated,
+            failures=self.failures + other.failures,
+        )
+
+    @classmethod
+    def of_parse_errors(cls, errors: Iterable[RowError]) -> ImportTally:
+        """把解析阶段的行内错误折进来，和落库失败的行汇成同一份明细。"""
+        return cls(failures=tuple(ImportFailure(error.number, error.message) for error in errors))
 
 
 def _item(user: User, dept_name: str) -> UserListItem:
@@ -312,6 +360,24 @@ class UserService:
         page = await self._repository.page(criteria, dept_ids=dept_ids)
         return PageResult(records=await self._items(page.records), total=page.total)
 
+    async def iter_export_pages(
+        self, criteria: UserListFilter, *, size: int = EXPORT_PAGE_SIZE
+    ) -> AsyncIterator[list[UserListItem]]:
+        """按页交出导出数据，整张表不同时进内存。
+
+        用 offset 翻页，所以导出期间有人新增或删除用户时，页边界上可能重复或漏掉一行。
+        换成按 id 游标能避免，但那样就不支持按任意列排序了，而导出要跟着列表页的排序走。
+        """
+        current = 1
+        while True:
+            result = await self.list_users(replace(criteria, page=PageWindow(current, size)))
+            if not result.records:
+                return
+            yield result.records
+            if current * size >= result.total:
+                return
+            current += 1
+
     async def list_selectable(
         self, *, user_ids: Collection[int] | None, dept_id: int | None
     ) -> list[UserListItem]:
@@ -403,6 +469,7 @@ class UserAdminService:
         tenants: TenantService,
         roles: RoleCatalog,
         posts: PostCatalog,
+        import_password: str,
     ) -> None:
         self._session = session
         self._repository = repository
@@ -410,12 +477,27 @@ class UserAdminService:
         self._tenants = tenants
         self._roles = roles
         self._posts = posts
+        # 导入时给新账号设的初始密码，空串表示不设。配置从构造参数进来，用例不读全局 settings。
+        self._import_password = import_password
+        self._import_password_hashed: str | None = None
 
     async def create(self, tenant_id: str, draft: UserDraft) -> UserListItem:
         """管理端建一个用户。
 
         租户人数上限在这里判，和注册那条路走的是同一个用例入口。人数由本模块数好传过去：
         用户表属于本上下文，tenant 模块不查它。
+        """
+        # 没给密码时存空串这个哨兵值，不是 hash_password("")：后者是一个合法的哈希，谁都能拿
+        # 一个空密码登进这个账号。空串在 verify_password 那边一律不匹配。
+        return await self._create(
+            tenant_id, draft, hash_password(draft.password) if draft.password else ""
+        )
+
+    async def _create(self, tenant_id: str, draft: UserDraft, password: str) -> UserListItem:
+        """建号的正体，收的是算好的哈希。
+
+        密码单独走一个参数而不是从 draft 里取，是为了让导入能把算好的哈希传进来：bcrypt 一次
+        176ms，一批 500 行各算一次就是 88 秒。
         """
         used = await self._repository.count_by_tenant(tenant_id)
         await self._tenants.ensure_can_accept_new_user(tenant_id, used)
@@ -424,12 +506,8 @@ class UserAdminService:
         await self._roles.ensure_assignable_to(draft.role_ids, user_id=None)
         post_ids = await self._checked_post_ids(draft.post_ids)
 
-        user = _apply(User(tenant_id=tenant_id), draft)
-        # 密码在这一层进出：repository 只认已经算好的哈希串，明文不往下走。
-        #
-        # 没给密码时存空串这个哨兵值，不是 hash_password("")：后者是一个合法的哈希，谁都能拿
-        # 一个空密码登进这个账号。空串在 verify_password 那边一律不匹配。
-        user.password = hash_password(draft.password) if draft.password else ""
+        # 密码在这一层进出：repository 只认已经算好的哈希串，明文不往下走
+        user = _new_user(tenant_id, draft, password)
         try:
             await self._repository.add(user)
         except IntegrityError as exc:
@@ -461,6 +539,151 @@ class UserAdminService:
         await self._repository.replace_post_bindings(user_id, post_ids)
         await self._session.commit()
         return _item(user, await self._depts.name_of(user.dept_id))
+
+    async def import_users(
+        self, tenant_id: str, rows: Sequence[UserImport], *, update_support: bool
+    ) -> ImportTally:
+        """整批导入：一次查重、一次插入、一次提交。
+
+        逐行走 `create()` 的话每行要 7 条 SQL 加一次提交，一万行就是七万条。这里把查重合成
+        三条 IN 查询，把新增合成一次 add_all，跑完整批只提交一次。
+
+        校验不合格的行只是被挑出来记一条失败，不影响其余行落库。真撞上唯一索引（查重和插入
+        之间有别的请求插了同名账号）才整批回滚，然后逐行重放一遍——整批插入报不出是哪一行
+        冲突的，而失败明细必须带行号才有用。
+
+        `update_support` 决定账号名已存在时是覆盖还是记一条失败，对应导入界面上那个
+        "是否更新已存在的用户数据"的勾选框。新建的账号统一用配置里的初始密码，覆盖已有账号
+        时不动人家的密码。
+        """
+        if not rows:
+            return ImportTally()
+        if any(row.draft.role_ids or row.draft.post_ids for row in rows):
+            # 导入的行不带角色和岗位。真带了就走逐行那条路，它会把绑定一起写好。
+            return await self._import_row_by_row(tenant_id, rows, update_support)
+
+        try:
+            return await self._import_batch(tenant_id, rows, update_support)
+        except IntegrityError:
+            await self._session.rollback()
+            return await self._import_row_by_row(tenant_id, rows, update_support)
+
+    async def _import_batch(
+        self, tenant_id: str, rows: Sequence[UserImport], update_support: bool
+    ) -> ImportTally:
+        taken_ids = await self._repository.find_ids_by_usernames(
+            [row.draft.username for row in rows]
+        )
+        emails = _UniqueColumn(
+            await self._repository.owners_by_email({d.email for d in _drafts(rows) if d.email})
+        )
+        phones = _UniqueColumn(
+            await self._repository.owners_by_phone({d.phone for d in _drafts(rows) if d.phone})
+        )
+        used = await self._repository.count_by_tenant(tenant_id)
+        password = self._import_password_hash()
+
+        claimed_names: set[str] = set()
+        failures: list[ImportFailure] = []
+        creating: list[User] = []
+        updating: list[tuple[int, UserDraft]] = []
+
+        for row in rows:
+            draft = row.draft
+            existing_id = taken_ids.get(draft.username)
+            try:
+                if draft.username in claimed_names:
+                    raise UsernameTaken(draft.username)
+                if not emails.free(draft.email, existing_id):
+                    raise EmailTaken(draft.email or "")
+                if not phones.free(draft.phone, existing_id):
+                    raise PhoneTaken(draft.phone or "")
+                if existing_id is None:
+                    # 名额按这一批已经新增的个数往前推，不用每行重查一次全表 count
+                    await self._tenants.ensure_can_accept_new_user(tenant_id, used + len(creating))
+                elif update_support:
+                    _ensure_not_super_admin(existing_id)
+                else:
+                    raise UsernameTaken(draft.username)
+            except UserError as exc:
+                failures.append(ImportFailure(row.number, _failure_message(exc)))
+                continue
+
+            # 全过了才登记，被拒的那一行不该把它填的邮箱占住
+            claimed_names.add(draft.username)
+            emails.take(draft.email)
+            phones.take(draft.phone)
+            if existing_id is None:
+                creating.append(_new_user(tenant_id, draft, password))
+            else:
+                updating.append((existing_id, draft))
+
+        await self._apply_updates(updating)
+        await self._repository.add_all(creating)
+        await self._session.commit()
+
+        return ImportTally(len(creating), len(updating), tuple(failures))
+
+    async def _apply_updates(self, updating: Sequence[tuple[int, UserDraft]]) -> None:
+        """覆盖已有账号。整批取回来再逐个改字段，取用户行不再是一行一条 SQL。"""
+        if not updating:
+            return
+        found = await self._repository.find_by_ids([user_id for user_id, _ in updating])
+        rows = {user.id: user for user in found}
+        for user_id, draft in updating:
+            _apply(rows[user_id], draft)
+
+    def _import_password_hash(self) -> str:
+        """这次导入共用的初始密码哈希，只算一遍。
+
+        bcrypt 一次 176ms（cost 12），一行算一次的话 500 行就是 88 秒，而且是同步 CPU，跑在
+        事件循环里，这段时间整个进程都在等。这批账号的明文密码本来就是同一个（配置里那个），
+        算 500 遍得到的是 500 个不同的盐，除了耗时没换来任何东西：谁拿到库都能用那个已知的
+        默认密码试出这批账号，用不着比对哈希是否相同。
+
+        缓存在实例上而不是算完传参：service 是每请求一个，一次导入分多批调进来，缓存的
+        生命周期正好是一次导入。
+
+        用户自己改过密码之后，那一行的哈希由 `reset_password` 单独算，和这里无关。
+
+        空的初始密码存哨兵值，不是 hash_password("")：后者是个合法哈希，谁拿空密码都能登进来。
+        """
+        if self._import_password_hashed is None:
+            self._import_password_hashed = (
+                hash_password(self._import_password) if self._import_password else ""
+            )
+        return self._import_password_hashed
+
+    async def _import_row_by_row(
+        self, tenant_id: str, rows: Sequence[UserImport], update_support: bool
+    ) -> ImportTally:
+        """逐行导入，一行一个事务。整批插入撞上唯一索引之后靠它定位到具体哪一行。"""
+        tally = ImportTally()
+        for row in rows:
+            try:
+                tally = tally.merge(await self._import_one(tenant_id, row.draft, update_support))
+            except UserError as exc:
+                # 这一行的事务已经废了，不回滚的话后面每一行都会撞在同一个失效会话上
+                await self._session.rollback()
+                tally = tally.merge(
+                    ImportTally(failures=(ImportFailure(row.number, _failure_message(exc)),))
+                )
+        return tally
+
+    async def _import_one(
+        self, tenant_id: str, draft: UserDraft, update_support: bool
+    ) -> ImportTally:
+        existing = await self._repository.find_id_by_username(draft.username)
+        if existing is None:
+            # 密码在这里补上而不是让 API 层填：这是"导进来的账号怎么起步"的业务规则，
+            # 换一种起步方式（随机密码、发邀请链接）时不该动到接口。
+            await self._create(tenant_id, draft, self._import_password_hash())
+            return ImportTally(created=1)
+        if not update_support:
+            raise UsernameTaken(draft.username)
+        # 覆盖已有账号不带密码，update 也不读它，那个人手里的密码继续有效
+        await self.update(existing, draft)
+        return ImportTally(updated=1)
 
     async def delete(self, user_ids: Sequence[int], *, operator_id: int) -> None:
         """软删一批用户，连他们的角色和岗位关联一起清掉。有一条过不了就整批都不删。
@@ -542,6 +765,13 @@ class UserAdminService:
         return set(post_ids)
 
 
+def _new_user(tenant_id: str, draft: UserDraft, password: str) -> User:
+    """整批导入用的新用户行。密码收的是算好的哈希，不是明文。"""
+    user = _apply(User(tenant_id=tenant_id), draft)
+    user.password = password
+    return user
+
+
 def _apply(user: User, draft: UserDraft) -> User:
     """把入参写到用户行上。新增和修改共用，漏字段的话两边会各漏各的。
 
@@ -556,6 +786,48 @@ def _apply(user: User, draft: UserDraft) -> User:
     user.status = draft.status
     user.remark = draft.remark
     return user
+
+
+class _UniqueColumn:
+    """整批导入时一个唯一列的记账本：库里谁占着，加上这一批前面几行占掉的。
+
+    文件自己内部的重复也要拦。两行填了同一个邮箱时，逐行走会撞唯一索引，而整批插入是两行
+    一起进 add_all，等到 flush 才炸，那时已经分不清是哪一行填错了。
+    """
+
+    def __init__(self, owners: dict[str, int]) -> None:
+        self._owners = owners
+        self._claimed: set[str] = set()
+
+    def free(self, value: str | None, own_id: int | None) -> bool:
+        """这个值还能不能用。空值一律放行：没填的存 NULL，两行 NULL 不算冲突。
+
+        `own_id` 是这一行要覆盖的那个账号，值本来就是他自己的不算被占。
+        """
+        if not value:
+            return True
+        if value in self._claimed:
+            return False
+        owner = self._owners.get(value)
+        return owner is None or owner == own_id
+
+    def take(self, value: str | None) -> None:
+        if value:
+            self._claimed.add(value)
+
+
+def _drafts(rows: Sequence[UserImport]) -> list[UserDraft]:
+    return [row.draft for row in rows]
+
+
+def _failure_message(exc: UserError) -> str:
+    """这一行的失败原因写成用户看得懂的话。
+
+    用异常映射表里那句对外文案，和单条新增失败时客户端收到的完全一致。原始异常消息带着
+    账号名等输入内容，明细可能被下载、转发，不往里放。
+    """
+    mapping = resolve_error_mapping(exc)
+    return public_message_for(exc, mapping) if mapping is not None else "导入失败"
 
 
 def _ensure_not_super_admin(user_id: int) -> None:

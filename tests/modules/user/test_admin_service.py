@@ -7,9 +7,11 @@
 from __future__ import annotations
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
+from app.core.excel import RowError
 from app.core.security import verify_password
 from app.modules.dept.exceptions import DeptNotFound
 from app.modules.dept.models import Dept
@@ -26,10 +28,22 @@ from app.modules.user.exceptions import (
     UserNotFound,
 )
 from app.modules.user.models import User, UserPost, UserRole
-from app.modules.user.service import UserAdminService, UserDraft, UserService
+from app.modules.user.service import (
+    ImportTally,
+    UserAdminService,
+    UserDraft,
+    UserImport,
+    UserService,
+)
 from app.shared.enums import Status
 
-from .conftest import StubPostCatalog, StubRoleCatalog, StubTenantQuota, make_user
+from .conftest import (
+    IMPORT_PASSWORD,
+    StubPostCatalog,
+    StubRoleCatalog,
+    StubTenantQuota,
+    make_user,
+)
 
 OPERATOR_ID = 9
 
@@ -356,3 +370,304 @@ async def test_the_post_catalog_is_asked_before_anything_is_written(
         await admin_service.create("000000", a_draft(post_ids=(4,)))
 
     assert await rows_in(async_engine) == []
+
+
+# --- 导入 ---------------------------------------------------------------------
+
+
+def _import(number: int, username: str, **overrides: object) -> UserImport:
+    fields: dict[str, object] = {"username": username, "nickname": username}
+    fields.update(overrides)
+    return UserImport(number=number, draft=UserDraft(**fields))  # type: ignore[arg-type]
+
+
+async def test_importing_creates_the_accounts(
+    admin_service: UserAdminService, async_session: AsyncSession
+) -> None:
+    rows = [_import(2, "bob"), _import(3, "carol")]
+
+    tally = await admin_service.import_users("000000", rows, update_support=False)
+
+    assert (tally.created, tally.updated, tally.failures) == (2, 0, ())
+    assert await _usernames(async_session) == ["admin", "bob", "carol"]
+
+
+async def test_imported_accounts_get_the_configured_initial_password(
+    admin_service: UserAdminService, async_session: AsyncSession
+) -> None:
+    await admin_service.import_users("000000", [_import(2, "bob")], update_support=False)
+
+    stored = await async_session.scalar(select(User).where(User.username == "bob"))
+    assert stored is not None
+    assert verify_password(IMPORT_PASSWORD, stored.password)
+
+
+async def test_an_empty_initial_password_leaves_the_account_unusable(
+    admin_service_without_initial_password: UserAdminService, async_session: AsyncSession
+) -> None:
+    """留空是"先建号、密码另发"那条路，此时账号必须登不进来，不能变成空密码可登。"""
+    await admin_service_without_initial_password.import_users(
+        "000000", [_import(2, "bob")], update_support=False
+    )
+
+    stored = await async_session.scalar(select(User).where(User.username == "bob"))
+    assert stored is not None
+    assert not verify_password("", stored.password)
+
+
+async def test_overwriting_an_account_keeps_its_password(
+    admin_service: UserAdminService, async_session: AsyncSession
+) -> None:
+    """覆盖已有账号不该把人家的密码打回初始值，那等于一次导入把所有老账号的密码换掉。"""
+    item = await admin_service.create("000000", a_draft(username="bob", password="his-own"))
+
+    await admin_service.import_users(
+        "000000", [_import(2, "bob", nickname="新的")], update_support=True
+    )
+
+    stored = await async_session.get(User, item.id)
+    assert stored is not None
+    assert verify_password("his-own", stored.password)
+
+
+async def test_an_existing_account_is_refused_when_updates_are_off(
+    admin_service: UserAdminService, async_session: AsyncSession
+) -> None:
+    async_session.add(make_user(username="bob", nickname="旧的"))
+    await async_session.commit()
+
+    tally = await admin_service.import_users("000000", [_import(2, "bob")], update_support=False)
+
+    assert tally.created == 0
+    assert [(failure.number, failure.message) for failure in tally.failures] == [
+        (2, "账号名不可用，请换一个")
+    ]
+
+
+async def test_an_existing_account_is_overwritten_when_updates_are_on(
+    admin_service: UserAdminService, async_session: AsyncSession
+) -> None:
+    async_session.add(make_user(username="bob", nickname="旧的"))
+    await async_session.commit()
+
+    tally = await admin_service.import_users(
+        "000000", [_import(2, "bob", nickname="新的")], update_support=True
+    )
+
+    assert (tally.created, tally.updated) == (0, 1)
+    stored = await async_session.scalar(select(User).where(User.username == "bob"))
+    assert stored is not None and stored.nickname == "新的"
+
+
+async def test_one_bad_row_does_not_stop_the_others(
+    admin_service: UserAdminService, async_session: AsyncSession
+) -> None:
+    async_session.add(make_user(username="bob"))
+    await async_session.commit()
+    rows = [_import(2, "bob"), _import(3, "carol"), _import(4, "dave")]
+
+    tally = await admin_service.import_users("000000", rows, update_support=False)
+
+    assert (tally.created, len(tally.failures)) == (2, 1)
+    assert await _usernames(async_session) == ["admin", "bob", "carol", "dave"]
+
+
+async def test_the_failure_message_is_the_public_one_not_the_raw_exception(
+    admin_service: UserAdminService, async_session: AsyncSession
+) -> None:
+    async_session.add(make_user(username="bob"))
+    await async_session.commit()
+
+    tally = await admin_service.import_users("000000", [_import(2, "bob")], update_support=False)
+
+    assert "bob" not in tally.failures[0].message
+
+
+async def test_the_tally_counts_every_row_it_saw(admin_service: UserAdminService) -> None:
+    tally = await admin_service.import_users(
+        "000000", [_import(2, "bob"), _import(3, "carol")], update_support=False
+    )
+    merged = tally.merge(ImportTally.of_parse_errors([RowError(4, "用户性别：不是有效取值")]))
+
+    assert merged.total == 3
+    assert merged.failures[-1].number == 4
+
+
+async def _usernames(session: AsyncSession) -> list[str]:
+    rows = await session.scalars(select(User.username).order_by(User.username))
+    return list(rows)
+
+
+async def test_the_whole_batch_costs_a_handful_of_queries(
+    admin_service: UserAdminService, async_engine: AsyncEngine
+) -> None:
+    """逐行走 create() 时每行 7 条 SQL，一万行就是七万条。这条钉住别人把它改回去。
+
+    INSERT 仍然是一行一条：ORM 要把自增主键取回来，MySQL 又没有 RETURNING。真要合并得走
+    Core insert，那会绕开填审计列的 before_flush 监听器。
+    """
+    seen: list[str] = []
+
+    @event.listens_for(async_engine.sync_engine, "before_cursor_execute")
+    def _record(conn, cursor, statement, parameters, context, executemany):  # noqa: ANN001
+        seen.append(statement.split()[0].upper())
+
+    rows = [_import(index + 2, f"u{index}") for index in range(20)]
+
+    await admin_service.import_users("000000", rows, update_support=False)
+
+    assert seen.count("SELECT") <= 5
+    assert seen.count("INSERT") == 20
+
+
+async def test_a_duplicate_inside_the_file_is_caught_before_it_reaches_the_database(
+    admin_service: UserAdminService, async_session: AsyncSession
+) -> None:
+    """同一个文件里两行填了同一个邮箱。整批插入要等 flush 才炸，那时分不清是哪一行。"""
+    rows = [
+        _import(2, "bob", email="same@example.com"),
+        _import(3, "carol", email="same@example.com"),
+    ]
+
+    tally = await admin_service.import_users("000000", rows, update_support=False)
+
+    assert (tally.created, [failure.number for failure in tally.failures]) == (1, [3])
+    assert await _usernames(async_session) == ["admin", "bob"]
+
+
+async def test_a_duplicate_username_inside_the_file_is_caught_too(
+    admin_service: UserAdminService,
+) -> None:
+    rows = [_import(2, "bob"), _import(3, "bob")]
+
+    tally = await admin_service.import_users("000000", rows, update_support=False)
+
+    assert (tally.created, [failure.number for failure in tally.failures]) == (1, [3])
+
+
+async def test_overwriting_an_account_does_not_collide_with_its_own_email(
+    admin_service: UserAdminService, async_session: AsyncSession
+) -> None:
+    """覆盖已有账号时，邮箱本来就是他自己的，不该被当成"已被占用"。"""
+    await seed_user(async_session, username="bob", email="bob@example.com")
+    rows = [_import(2, "bob", nickname="新的", email="bob@example.com")]
+
+    tally = await admin_service.import_users("000000", rows, update_support=True)
+
+    assert (tally.updated, tally.failures) == (1, ())
+
+
+async def test_a_rejected_row_does_not_reserve_the_email_it_typed(
+    admin_service: UserAdminService,
+) -> None:
+    """第一行因为账号名重复被拒，它填的邮箱不该把后面那行也连累掉。"""
+    rows = [
+        _import(2, "admin", email="free@example.com"),
+        _import(3, "carol", email="free@example.com"),
+    ]
+
+    tally = await admin_service.import_users("000000", rows, update_support=False)
+
+    assert (tally.created, [failure.number for failure in tally.failures]) == (1, [2])
+
+
+async def test_the_tenant_quota_counts_the_rows_added_so_far_in_this_batch(
+    admin_service: UserAdminService, tenants: StubTenantQuota, async_engine: AsyncEngine
+) -> None:
+    """名额只查一次全表 count，批内的增量靠往前推。不往前推的话超额的行会全部放进去。
+
+    满了整个导入就中断，和单条建号撞上限时的行为一致。这批一行都没提交。
+    """
+    tenants.limit = 2  # 超管那一行已经占掉一个
+    rows = [_import(index + 2, f"u{index}") for index in range(4)]
+
+    with pytest.raises(TenantAccountLimitReached):
+        await admin_service.import_users("000000", rows, update_support=False)
+
+    assert await rows_in(async_engine) == []
+
+
+async def test_a_unique_index_clash_falls_back_to_row_by_row(
+    admin_service: UserAdminService, async_session: AsyncSession, monkeypatch
+) -> None:
+    """查重和插入之间有别的请求插了同名账号。整批插入报不出是哪一行，得逐行重放一遍。
+
+    真并发在测试里造不出来，所以让第一次整批插入直接抛 IntegrityError。
+    """
+    original = admin_service._repository.add_all
+    calls = {"count": 0}
+
+    async def failing_add_all(users):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise IntegrityError("模拟唯一索引冲突", None, Exception())
+        await original(users)
+
+    monkeypatch.setattr(admin_service._repository, "add_all", failing_add_all)
+    rows = [_import(2, "bob"), _import(3, "carol")]
+
+    tally = await admin_service.import_users("000000", rows, update_support=False)
+
+    assert tally.created == 2
+    assert await _usernames(async_session) == ["admin", "bob", "carol"]
+
+
+async def test_rows_carrying_role_bindings_go_the_row_by_row_way(
+    admin_service: UserAdminService, service: UserService
+) -> None:
+    """整批那条路不写角色岗位关联，带了绑定的行必须走逐行，否则绑定会被静默丢掉。"""
+    rows = [UserImport(2, UserDraft(username="bob", nickname="鲍勃", role_ids=(2,), post_ids=(4,)))]
+
+    tally = await admin_service.import_users("000000", rows, update_support=False)
+
+    assert tally.created == 1
+    user_id = await service.id_of_username("bob")
+    assert user_id is not None
+    detail = await service.get_detail(user_id)
+    assert (detail.role_ids, detail.post_ids) == ([2], [4])
+
+
+async def test_the_initial_password_is_hashed_once_for_the_whole_import(
+    admin_service: UserAdminService, async_engine: AsyncEngine
+) -> None:
+    """bcrypt 一次 176ms，一行算一次的话 500 行就是 88 秒的事件循环停摆。
+
+    这批账号的明文密码本来就是同一个，所以共用一个哈希；断言哈希只有一种就是在钉这件事。
+    """
+    rows = [_import(index + 2, f"u{index}") for index in range(3)]
+
+    await admin_service.import_users("000000", rows, update_support=False)
+
+    hashes = {user.password for user in await rows_in(async_engine)}
+    assert len(hashes) == 1
+    assert verify_password(IMPORT_PASSWORD, hashes.pop())
+
+
+async def test_the_hash_survives_across_the_batches_of_one_import(
+    admin_service: UserAdminService, async_engine: AsyncEngine
+) -> None:
+    """一次导入按 500 行分批调进来，缓存挂在实例上，二十批也只算一遍。"""
+    await admin_service.import_users("000000", [_import(2, "bob")], update_support=False)
+    await admin_service.import_users("000000", [_import(3, "carol")], update_support=False)
+
+    assert len({user.password for user in await rows_in(async_engine)}) == 1
+
+
+async def test_the_row_by_row_fallback_reuses_the_same_hash(
+    admin_service: UserAdminService, async_engine: AsyncEngine, monkeypatch
+) -> None:
+    """回退路径也不能一行一次 bcrypt，否则撞一次冲突就是几十秒的停摆。"""
+    original = admin_service._repository.add_all
+
+    async def failing_add_all(users):
+        monkeypatch.setattr(admin_service._repository, "add_all", original)
+        raise IntegrityError("模拟唯一索引冲突", None, Exception())
+
+    monkeypatch.setattr(admin_service._repository, "add_all", failing_add_all)
+    rows = [_import(2, "bob"), _import(3, "carol")]
+
+    await admin_service.import_users("000000", rows, update_support=False)
+
+    hashes = {user.password for user in await rows_in(async_engine)}
+    assert len(hashes) == 1
+    assert verify_password(IMPORT_PASSWORD, hashes.pop())

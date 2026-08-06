@@ -8,10 +8,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Sequence
 
 from sqlalchemy import ColumnElement, Row, Select, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Mapped
 
 from app.core.pagination import PageResult
 from app.infra.db.mixins import DelFlag
@@ -292,6 +293,38 @@ class UserRepository:
         """
         stmt = select(User.id).where(User.username == username, User.del_flag == DelFlag.EXISTS)
         return await self._session.scalar(stmt)
+
+    async def find_ids_by_usernames(self, usernames: Collection[str]) -> dict[str, int]:
+        """这批账号名各自对应的用户 id，库里没有的不出现在结果里。
+
+        导入一次几千行，一行一条 `find_id_by_username` 就是几千次往返。
+        """
+        if not usernames:
+            return {}
+        stmt = select(User.username, User.id).where(
+            User.username.in_(usernames), User.del_flag == DelFlag.EXISTS
+        )
+        return {username: user_id for username, user_id in await self._session.execute(stmt)}
+
+    async def owners_by_email(self, emails: Collection[str]) -> dict[str, int]:
+        """这批邮箱各自被谁占着，没人用的不出现在结果里。"""
+        return await self._owners(User.email, emails)
+
+    async def owners_by_phone(self, phones: Collection[str]) -> dict[str, int]:
+        """这批手机号各自被谁占着。"""
+        return await self._owners(User.phonenumber, phones)
+
+    async def _owners(self, column: Mapped[str | None], values: Collection[str]) -> dict[str, int]:
+        """回的是"谁占着"而不是"占没占"：覆盖已有账号时，值本来就是他自己的不算冲突。"""
+        if not values:
+            return {}
+        stmt = select(column, User.id).where(column.in_(values), User.del_flag == DelFlag.EXISTS)
+        return {value: user_id for value, user_id in await self._session.execute(stmt)}
+
+    async def add_all(self, users: Sequence[User]) -> None:
+        """整批插入。调用方负责提交，也负责接住唯一索引冲突。"""
+        self._session.add_all(users)
+        await self._session.flush()
 
     async def find_usernames(self, user_ids: Collection[int]) -> dict[int, str]:
         """这批用户 id 各自的账号名，查不到的不出现在结果里。

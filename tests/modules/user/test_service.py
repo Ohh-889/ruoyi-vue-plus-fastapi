@@ -506,3 +506,38 @@ async def test_an_account_reports_the_roles_it_wears(
 
 async def test_an_account_without_roles_reports_none(service: UserService) -> None:
     assert await service.role_ids_of(7) == []
+
+
+# --- 导出分页 -----------------------------------------------------------------
+
+
+async def test_export_hands_over_every_page(
+    service: UserService, async_session: AsyncSession
+) -> None:
+    async_session.add_all([make_user(id=index, username=f"u{index}") for index in range(2, 7)])
+    await async_session.commit()
+
+    pages = [page async for page in service.iter_export_pages(_all_users(), size=2)]
+
+    assert [len(page) for page in pages] == [2, 2, 1]
+
+
+async def test_export_stops_instead_of_asking_for_a_page_past_the_end(
+    service: UserService, async_session: AsyncSession
+) -> None:
+    async_session.add_all([make_user(id=index, username=f"u{index}") for index in range(2, 6)])
+    await async_session.commit()
+
+    pages = [page async for page in service.iter_export_pages(_all_users(), size=2)]
+
+    assert [user.username for page in pages for user in page] == ["u2", "u3", "u4", "u5"]
+
+
+async def test_exporting_an_empty_result_yields_nothing(service: UserService) -> None:
+    pages = [page async for page in service.iter_export_pages(_all_users(), size=2)]
+
+    assert pages == []
+
+
+def _all_users() -> UserListFilter:
+    return UserListFilter(page=PageWindow(current=1, size=10))

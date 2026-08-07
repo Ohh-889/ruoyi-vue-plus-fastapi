@@ -7,13 +7,16 @@
 `service.py` 一行不用动。
 
 一个契约一个文件。`post_update_request.py` 只是给新增的请求体加了个 id，所以继承着
-`post_save_request.py`——两个请求体的字段必须一起变，分开写会漏。
+`post_save_request.py`——两个请求体的字段必须一起变，分开写会漏。同理 `post_list_query.py`
+继承 `post_filter_query.py`，列表和导出的筛选项必须是同一套。
 
 包外一律从这里 import，不要点到子模块：换个文件名不该让调用方跟着改。
 """
 
 from app.modules.post.api.v1.schemas.dept_tree_query import DeptTreeQuery
 from app.modules.post.api.v1.schemas.dept_tree_response import DeptTreeResponse
+from app.modules.post.api.v1.schemas.post_export_row import PostExportRow
+from app.modules.post.api.v1.schemas.post_filter_query import PostFilterQuery
 from app.modules.post.api.v1.schemas.post_list_query import PostListQuery
 from app.modules.post.api.v1.schemas.post_option_query import PostOptionQuery
 from app.modules.post.api.v1.schemas.post_response import PostResponse
@@ -23,6 +26,8 @@ from app.modules.post.api.v1.schemas.post_update_request import PostUpdateReques
 __all__ = [
     "DeptTreeQuery",
     "DeptTreeResponse",
+    "PostExportRow",
+    "PostFilterQuery",
     "PostListQuery",
     "PostOptionQuery",
     "PostResponse",

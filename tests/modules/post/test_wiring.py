@@ -10,10 +10,12 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
+from io import BytesIO
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from python_calamine import load_workbook
 from sqlalchemy import create_engine, select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import Session
@@ -25,6 +27,7 @@ from app.main import app
 from app.modules.auth.api.deps import get_current_session
 from app.modules.auth.session import AuthSession
 from app.modules.dept.models import Dept
+from app.modules.dict.models import DictData
 from app.modules.post.models import Post
 from app.modules.user.constants import SUPER_ADMIN_ID
 from app.modules.user.models import User, UserPost
@@ -71,6 +74,14 @@ def db_path(tmp_path: Path) -> Path:
                     post_name="后端工程师",
                     post_sort=2,
                     status=Status.NORMAL,
+                ),
+                DictData(
+                    id=1,
+                    tenant_id=DEFAULT_TENANT_ID,
+                    dict_sort=1,
+                    dict_label="正常",
+                    dict_value="0",
+                    dict_type="sys_normal_disable",
                 ),
                 UserPost(user_id=NORMAL_USER_ID, post_id=HELD_POST_ID),
             ]
@@ -209,3 +220,16 @@ def test_a_normal_account_cannot_reach_the_management_endpoints(
     response = wired_client.get(f"{v1_prefix}/system/post/list")
 
     assert response.status_code == 403
+
+
+def test_the_export_walks_the_real_chain_and_translates_the_status(
+    wired_client: TestClient, v1_prefix: str
+) -> None:
+    """状态文案是从 dict 模块真查出来的，替身把那根线遮住了。"""
+    response = wired_client.post(f"{v1_prefix}/system/post/export", params={"postCode": "se"})
+
+    assert response.status_code == 200, response.text
+    rows = list(load_workbook(BytesIO(response.content)).get_sheet_by_index(0).iter_rows())
+    assert rows[0][:4] == ["岗位序号", "部门id", "岗位编码", "岗位名称"]
+    assert [row[3] for row in rows[1:]] == ["后端工程师"]
+    assert rows[1][6] == "正常"

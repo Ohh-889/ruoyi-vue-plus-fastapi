@@ -33,6 +33,7 @@ HTTP 接口都在 `/api/v1/system/post` 下，路径沿用 RuoYi 的驼峰写法
 | POST | `` | 新增岗位 |
 | PUT | `` | 修改岗位 |
 | DELETE | `/{postIds}` | 删除，逗号分隔可批量 |
+| POST | `/export` | 按筛选条件导出 xlsx |
 
 权限点模块接入前，这几个接口都由超级管理员门禁（`SuperAdminDep`）代管，RuoYi 那边是
 `@SaCheckPermission("system:post:*")`。
@@ -67,16 +68,31 @@ HTTP 接口都在 `/api/v1/system/post` 下，路径沿用 RuoYi 的驼峰写法
 `belongDeptId` 指向的部门不存在或已删除时返回空列表，而不是回全量——回全量会让操作者以为筛选
 没生效。
 
+## 导出
+
+`POST /export` 回的是 xlsx 文件流，本模块只有这一条不走 `R` 信封。表头和列顺序沿用 RuoYi
+`SysPostVo` 上的 `@ExcelProperty`，两边导出的文件对得上；`deptName` 在那边没标注解，所以文件里
+只有 `部门id` 这一列，没有部门名。
+
+筛选项和 `/list` 是同一套（`PostFilterQuery`，列表的 query 就是它加上分页），但不收 current/size：
+导的是条件命中的全部数据，收下来也不生效，只会让 Swagger 上多出两个填了没用的参数。
+
+状态导的是字典文案不是编号，取自 `sys_normal_disable`，和列表页显示的是同一份：部署方改了字典
+文案导出跟着变。字典里没配这一项时回落到原始值。
+
 ## 跨模块的两条线
 
 - `dept` 的 `DeptService` —— 部门名（列表和详情的 `deptName`）、归属部门的子树。
 - `user` 的 `UserService.assigned_post_ids` —— 这批岗位里还有人挂着的那几个。`sys_user_post`
   在那边，本模块不查它。
 
+导出还多一条：`dict` 的 `DictDataService` —— 状态文案。
+
 ## 已知缺口
 
-- **没有导出接口。** RuoYi 的 `POST /export` 回一个 Excel 文件流，本项目还没有 Excel 设施，也
-  还没有任何一个模块回过文件。做的时候连着操作日志的 `EXPORT` 类型一起补。
+- **导出分页取数，RuoYi 一次查全表。** 用 offset 翻页，所以导出期间有人增删岗位时，页边界上
+  可能重复或漏掉一行；换成按 id 游标能避免，但那样就不支持按任意列排序了，而导出要跟着列表页的
+  排序走。
 - **没有数据权限过滤。** RuoYi 的 `SysPostMapper` 上挂着 `@DataPermission`（按部门、按创建人），
   本项目的自动拼接只做了租户隔离，所以进得来的人看得见本租户全部岗位。
 - **停用岗位不影响已经挂着它的人**，和 RuoYi 一致：停用只是让它不再出现在下拉框里，历史关联

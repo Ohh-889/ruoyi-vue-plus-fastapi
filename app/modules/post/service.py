@@ -9,7 +9,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import AsyncIterator, Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.pagination import PageResult, PageWindow
 from app.modules.dept.service import DeptService
+from app.modules.post.constants import EXPORT_PAGE_SIZE
 from app.modules.post.exceptions import (
     PostAssignedToUser,
     PostCodeDuplicated,
@@ -106,6 +107,24 @@ class PostService:
             criteria, page, dept_ids=await self._belong_dept_ids(criteria)
         )
         return PageResult(records=await self._views(result.records), total=result.total)
+
+    async def iter_export_pages(
+        self, criteria: PostCriteria, *, size: int = EXPORT_PAGE_SIZE
+    ) -> AsyncIterator[list[PostView]]:
+        """按页交出导出数据，整张表不同时进内存。
+
+        用 offset 翻页，所以导出期间有人新增或删除岗位时，页边界上可能重复或漏掉一行。换成按
+        id 游标能避免，但那样就不支持按任意列排序了，而导出要跟着列表页的排序走。
+        """
+        current = 1
+        while True:
+            result = await self.list_posts(criteria, PageWindow(current, size))
+            if not result.records:
+                return
+            yield result.records
+            if current * size >= result.total:
+                return
+            current += 1
 
     async def options(self, *, dept_id: int | None, post_ids: Sequence[int]) -> list[PostView]:
         """岗位下拉框。给部门就取那个部门的岗位，给 id 就按 id 取，都没给是空列表。

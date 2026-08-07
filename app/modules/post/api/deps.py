@@ -15,6 +15,8 @@ from fastapi import Depends
 
 from app.api.deps import SessionDep
 from app.modules.dept.dependencies import DeptServiceDep
+from app.modules.dict.api.deps import DictDataServiceDep
+from app.modules.post.api.labels import PostLabels, load_post_labels
 from app.modules.post.repository import PostRepository
 from app.modules.post.service import PostService
 from app.modules.user.dependencies import UserServiceDep
@@ -28,3 +30,10 @@ def get_post_service(
 
 
 PostServiceDep = Annotated[PostService, Depends(get_post_service)]
+
+
+async def get_post_labels(dicts: DictDataServiceDep) -> PostLabels:
+    return await load_post_labels(dicts)
+
+
+PostLabelsDep = Annotated[PostLabels, Depends(get_post_labels)]

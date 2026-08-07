@@ -284,3 +284,56 @@ async def test_free_posts_are_deleted_for_real(service: PostService, session: As
     await service.delete([1, 2])
 
     assert (await session.scalars(select(Post))).all() == []
+
+
+# --- 导出分页 -----------------------------------------------------------------
+
+
+async def test_export_hands_over_every_page(service: PostService, session: AsyncSession) -> None:
+    for post_id in range(1, 6):
+        await store(session, a_post(post_id, code=f"p{post_id}", name=f"岗位{post_id}"))
+
+    pages = [page async for page in service.iter_export_pages(PostCriteria(), size=2)]
+
+    assert [len(page) for page in pages] == [2, 2, 1]
+
+
+async def test_export_stops_instead_of_asking_for_a_page_past_the_end(
+    service: PostService, session: AsyncSession
+) -> None:
+    for post_id in range(1, 5):
+        await store(session, a_post(post_id, code=f"p{post_id}", name=f"岗位{post_id}"))
+
+    pages = [page async for page in service.iter_export_pages(PostCriteria(), size=2)]
+
+    assert [view.id for page in pages for view in page] == [1, 2, 3, 4]
+
+
+async def test_exporting_an_empty_result_yields_nothing(service: PostService) -> None:
+    pages = [page async for page in service.iter_export_pages(PostCriteria(), size=2)]
+
+    assert pages == []
+
+
+async def test_export_carries_the_filters_through(
+    service: PostService, session: AsyncSession
+) -> None:
+    await store(session, a_post(1, code="ceo", name="董事长"), a_post(2, code="se", name="经理"))
+
+    pages = [
+        page async for page in service.iter_export_pages(PostCriteria(post_name="经理"), size=2)
+    ]
+
+    assert [view.post_name for page in pages for view in page] == ["经理"]
+
+
+async def test_export_fills_in_the_department_name(
+    service: PostService, session: AsyncSession
+) -> None:
+    """导出走的是同一个用例，部门名照样查得到。"""
+    await a_dept(session, 100, name="研发部")
+    await store(session, a_post(1, dept_id=100))
+
+    pages = [page async for page in service.iter_export_pages(PostCriteria(), size=2)]
+
+    assert [view.dept_name for page in pages for view in page] == ["研发部"]

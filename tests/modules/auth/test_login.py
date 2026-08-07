@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -23,6 +23,7 @@ from app.modules.auth.exceptions import (
     DeviceKicked,
     InvalidRefreshToken,
     NotAuthenticated,
+    SessionIdle,
 )
 from app.modules.auth.journal import Caller
 from app.modules.auth.online import DeviceFilter
@@ -1056,6 +1057,134 @@ async def test_the_last_seen_time_can_be_turned_off(
     await service.resolve(token.access_token)
 
     assert (await service.list_devices(me))[0].last_seen == before
+
+
+# --- 闲置超时 ---------------------------------------------------------------
+
+IDLE_TIMEOUT = timedelta(minutes=15)
+
+
+def make_idle_service(
+    users: FakeUserService, tenants: FakeTenantService, redis: FakePrefixedRedis
+) -> AuthService:
+    """配了闲置超时的一套。仓储自己重建一份，`tokens` 那个 fixture 没开这个开关。"""
+    tokens = TokenRepository(
+        redis,
+        refresh_ttl=timedelta(days=7),
+        access_ttl=timedelta(minutes=30),
+        idle_timeout=IDLE_TIMEOUT,
+    )
+    return make_service(users, tenants, FakeCaptchaService(enabled=False), tokens)
+
+
+async def go_idle(raw: FakeAsyncRedis, sid: str, *, minutes: int) -> None:
+    """把最近活跃时间改成 minutes 分钟前。等真的过这么久没法测。"""
+    stale = datetime.now(UTC) - timedelta(minutes=minutes)
+    await raw.set(f"{PREFIX}:global:auth:seen:{sid}", stale.isoformat())
+
+
+async def test_an_idle_session_stops_being_accepted(
+    users: FakeUserService,
+    tenants: FakeTenantService,
+    redis: FakePrefixedRedis,
+    raw: FakeAsyncRedis,
+) -> None:
+    service = make_idle_service(users, tenants, redis)
+    token = await service.login(a_login())
+    sid = (await service.resolve(token.access_token)).sid
+
+    await go_idle(raw, sid, minutes=20)
+
+    with pytest.raises(SessionIdle):
+        await service.resolve(token.access_token)
+
+
+async def test_an_idle_session_cannot_be_refreshed_back_to_life(
+    users: FakeUserService,
+    tenants: FakeTenantService,
+    redis: FakePrefixedRedis,
+    raw: FakeAsyncRedis,
+) -> None:
+    """只拦校验那条路不够：关掉页面放一夜的人，回来第一个动作就是拿刷新令牌续签。"""
+    service = make_idle_service(users, tenants, redis)
+    token = await service.login(a_login())
+    sid = (await service.resolve(token.access_token)).sid
+
+    await go_idle(raw, sid, minutes=20)
+
+    with pytest.raises(SessionIdle):
+        await service.refresh(token.refresh_token)
+
+
+async def test_an_active_session_survives_past_the_idle_window(
+    users: FakeUserService,
+    tenants: FakeTenantService,
+    redis: FakePrefixedRedis,
+    raw: FakeAsyncRedis,
+) -> None:
+    """每次请求都在续这条会话的命，一直在用的人不会因为登了很久被踢。"""
+    service = make_idle_service(users, tenants, redis)
+    token = await service.login(a_login())
+    sid = (await service.resolve(token.access_token)).sid
+
+    await go_idle(raw, sid, minutes=14)
+    await service.resolve(token.access_token)
+    await go_idle(raw, sid, minutes=14)
+
+    assert (await service.resolve(token.access_token)).user_id == ALICE.id
+
+
+async def test_refreshing_counts_as_activity(
+    users: FakeUserService,
+    tenants: FakeTenantService,
+    redis: FakePrefixedRedis,
+    raw: FakeAsyncRedis,
+) -> None:
+    """续签本身就是一次活跃，把活跃时间刷成此刻。
+
+    少了这一条，闲置时长会跨着一次次续签累积：每 30 分钟续一次的正常用户，续签那一刻的
+    活跃时间还停在上一次请求，早晚有一次被判成闲置。
+    """
+    service = make_idle_service(users, tenants, redis)
+    token = await service.login(a_login())
+    sid = (await service.resolve(token.access_token)).sid
+    await go_idle(raw, sid, minutes=14)
+
+    await service.refresh(token.refresh_token)
+
+    seen = datetime.fromisoformat(await raw.get(f"{PREFIX}:global:auth:seen:{sid}"))
+    assert datetime.now(UTC) - seen < timedelta(minutes=1)
+
+
+async def test_an_idle_session_takes_its_refresh_token_down_with_it(
+    users: FakeUserService,
+    tenants: FakeTenantService,
+    redis: FakePrefixedRedis,
+    raw: FakeAsyncRedis,
+) -> None:
+    """闲置超时要的是重新输一次密码。刷新令牌留着的话，下一次续签又把它救回来了。"""
+    service = make_idle_service(users, tenants, redis)
+    token = await service.login(a_login())
+    sid = (await service.resolve(token.access_token)).sid
+    await go_idle(raw, sid, minutes=20)
+
+    with pytest.raises(SessionIdle):
+        await service.resolve(token.access_token)
+
+    with pytest.raises(InvalidRefreshToken):
+        await service.refresh(token.refresh_token)
+
+
+async def test_without_the_setting_an_idle_session_still_works(
+    service: AuthService, raw: FakeAsyncRedis
+) -> None:
+    """默认不判闲置。开关关着时行为必须一点没变。"""
+    token = await service.login(a_login())
+    sid = (await service.resolve(token.access_token)).sid
+
+    await go_idle(raw, sid, minutes=60 * 24 * 3)
+
+    assert (await service.resolve(token.access_token)).user_id == ALICE.id
 
 
 async def test_a_kicked_device_does_not_come_back_through_last_seen(

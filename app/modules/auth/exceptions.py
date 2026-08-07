@@ -63,6 +63,14 @@ class DeviceKicked(NotAuthenticated):
     """
 
 
+class SessionIdle(NotAuthenticated):
+    """这条会话闲置太久，已经作废（`AUTH_IDLE_TIMEOUT_MINUTES`）。
+
+    继承 NotAuthenticated 拿同一个业务码（前端跳登录页）。手里的刷新令牌一起没了，续签也
+    换不回来 —— 闲置超时要的就是重新输一次密码。
+    """
+
+
 class InvalidRefreshToken(AuthError):
     """刷新令牌不存在、已过期，或者已经用过一次。"""
 
@@ -90,6 +98,10 @@ AUTH_ERROR_MAPPINGS: dict[type[Exception], ErrorMapping] = {
     # 映射表按类型精确匹配之后才回退到基类，不写这条就会拿到基类那句通用文案。
     DeviceKicked: ErrorMapping(
         HTTPStatus.UNAUTHORIZED, "该设备已被下线，请重新登录", code=Code.LOGOUT
+    ),
+    # 同上，单列一条只为把原因说清楚：用户离开太久这件事说出来，他才不会以为是系统抽风。
+    SessionIdle: ErrorMapping(
+        HTTPStatus.UNAUTHORIZED, "长时间未操作，请重新登录", code=Code.LOGOUT
     ),
     # 9999：前端自动续签并重放这次请求，用户无感。
     AccessTokenExpired: ErrorMapping(

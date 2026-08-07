@@ -1,7 +1,9 @@
+from __future__ import annotations
+
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -170,6 +172,11 @@ class Settings(BaseSettings):
     # **开了之后每个通过鉴权的请求都会多写一次 redis**，这是整套会话机制里唯一按请求量计费
     # 的地方（踢人和列表都只在写和查的时候花钱）。不看这一列就关掉。
     auth_track_last_seen: bool = True
+    # 闲置多少分钟算下线。0 表示不判，会话一直有效到刷新令牌过期为止。
+    # 开了之后，超过这个时长没发过请求的会话在下一次用到（校验令牌、续签、列在线设备）时
+    # 当场作废，用户要重新登录。对应 sa-token 的 activeTimeout。
+    # 配它必须同时开 AUTH_TRACK_LAST_SEEN：活跃时间是判定的唯一依据，不记就没得判。
+    auth_idle_timeout_minutes: int = Field(default=0, ge=0)
 
     # 邮件发送。默认关闭，关着时调用发信会抛错而不是静默丢弃，免得上线后以为发出去了。
     mail_enabled: bool = False
@@ -225,6 +232,17 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
     )
+
+    @model_validator(mode="after")
+    def _idle_timeout_needs_last_seen(self) -> Settings:
+        """闲置超时靠活跃时间判定，不记活跃时间就没得判。
+
+        启动时报错而不是悄悄不生效：那样部署方以为闲置会话会被清掉，实际上一条都不会掉线，
+        而且这件事不看在线列表根本发现不了。
+        """
+        if self.auth_idle_timeout_minutes > 0 and not self.auth_track_last_seen:
+            raise ValueError("AUTH_IDLE_TIMEOUT_MINUTES 要求同时开启 AUTH_TRACK_LAST_SEEN")
+        return self
 
 
 @lru_cache

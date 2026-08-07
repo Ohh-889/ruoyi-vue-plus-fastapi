@@ -86,6 +86,13 @@ def get_token_repository(redis: RedisDep) -> TokenRepository:
         redis,
         refresh_ttl=timedelta(days=settings.auth_refresh_token_expire_days),
         access_ttl=timedelta(minutes=settings.auth_access_token_expire_minutes),
+        # 0 表示不判闲置，传 None 而不是 timedelta(0)：后者会把每条会话都判成刚一有动静
+        # 就超时。
+        idle_timeout=(
+            timedelta(minutes=settings.auth_idle_timeout_minutes)
+            if settings.auth_idle_timeout_minutes > 0
+            else None
+        ),
     )
 
 

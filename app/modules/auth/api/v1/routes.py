@@ -48,6 +48,7 @@ from app.modules.auth.api.v1.schemas import (
     RegisterRequest,
     RegisterResponse,
     SmsCodeRequest,
+    UserInfoResponse,
     UserOnline,
 )
 
@@ -129,6 +130,12 @@ async def refresh_token(
     body: RefreshTokenRequest, service: AuthServiceDep
 ) -> R[LoginTokenResponse]:
     return R.ok(LoginTokenResponse.from_tokens(await service.refresh(body.refresh_token)))
+
+
+# 查询接口不标 @oper_log
+@router.get("/getUserInfo", response_model=R[UserInfoResponse], summary="当前登录用户")
+async def get_user_info(session: CurrentUserDep) -> R[UserInfoResponse]:
+    return R.ok(UserInfoResponse.from_session(session))
 
 
 # 查询接口不标 @oper_log

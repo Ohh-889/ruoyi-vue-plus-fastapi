@@ -22,10 +22,14 @@ redis），要么得先拿到全租户的用户 id。
 `auth:seen:<sid>` 只在开了 `AUTH_TRACK_LAST_SEEN` 时才更新，是唯一一处会给每个请求增加
 开销的地方。它单独一个 key，不进设备记录：那样每个请求都要把整条记录读出来再写回去，而且
 写回去的瞬间可能正好把刚被踢掉的设备复活。
+
+它同时是闲置超时（`AUTH_IDLE_TIMEOUT_MINUTES`）的判定依据 —— 判定统一在这一层，读列表、
+校验令牌、续签三条路各自都能碰到闲置会话，阈值散到用例里迟早配出两套规则。
 """
 
 from __future__ import annotations
 
+from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 
 from app.infra.redis import PrefixedRedis
@@ -60,11 +64,17 @@ return 1
 
 class TokenRepository:
     def __init__(
-        self, redis: PrefixedRedis, *, refresh_ttl: timedelta, access_ttl: timedelta
+        self,
+        redis: PrefixedRedis,
+        *,
+        refresh_ttl: timedelta,
+        access_ttl: timedelta,
+        idle_timeout: timedelta | None = None,
     ) -> None:
         self._redis = redis
         self._refresh_ttl = refresh_ttl
         self._access_ttl = access_ttl
+        self._idle_timeout = idle_timeout
 
     @property
     def refresh_ttl(self) -> timedelta:
@@ -172,15 +182,30 @@ class TokenRepository:
         """读一台设备当前的状态，已经下线返回 None。续签时用它把描述信息带到新令牌上。"""
         return await self._redis.get_model(self._device_key(sid), DeviceSession)
 
-    async def touch(self, sid: str) -> None:
-        """记一次活跃。开了 `AUTH_TRACK_LAST_SEEN` 时每个请求都会走这里。
+    async def keep_alive(self, sid: str) -> bool:
+        """记一次活跃，顺便回答这台设备还算不算在线。闲置超时的返回 False，并当场作废。
 
-        用 XX 只写已存在的 key，初值在签发令牌时一起写下。写不存在的 key 会给已经被踢掉的
-        设备留下一条活跃记录，在线列表里就多出一台早就下线的设备。
+        开了 `AUTH_TRACK_LAST_SEEN` 时每个请求都会走这里。用 XX 只写已存在的 key，初值在
+        签发令牌时一起写下。写不存在的 key 会给已经被踢掉的设备留下一条活跃记录，在线列表
+        里就多出一台早就下线的设备。
+
+        带 GET 一条命令拿到旧值再写新值：闲置判定要的正是"这次之前多久没动过"，分成 GET +
+        SET 两条的话每个请求都要多跑一次往返。
         """
-        await self._redis.set(
-            self._seen_key(sid), datetime.now(UTC).isoformat(), xx=True, keepttl=True
+        previous = await self._redis.set(
+            self._seen_key(sid), datetime.now(UTC).isoformat(), xx=True, keepttl=True, get=True
         )
+        # 读不到旧值就是这台设备已经不在了（被踢掉或到期），判它闲置没有意义 —— 调用方手里
+        # 那张令牌在校验时就过不去。列表那条路遇到同样的情况会退回登录时间，因为它看得到
+        # 设备记录还在不在，这里看不到。
+        if self._idle_timeout is None or previous is None:
+            return True
+
+        if datetime.now(UTC) - datetime.fromisoformat(previous) <= self._idle_timeout:
+            return True
+
+        await self._forget_sid(sid)
+        return False
 
     async def list_devices(self, tenant_id: str, user_id: int) -> list[OnlineDevice]:
         """列出这个用户所有还在线的设备，最近登录的排在前面。"""
@@ -198,11 +223,26 @@ class TokenRepository:
         """
         return await self._read_index(self._tenant_key(tenant_id))
 
+    def _is_idle(self, online: OnlineDevice) -> bool:
+        """这台设备是不是已经闲置超时。没配 `AUTH_IDLE_TIMEOUT_MINUTES` 时永远不是。
+
+        活跃时间的初值在签发令牌时就写下了，正常总读得到；万一没有（key 被人工删过），拿
+        登录时间兜底 —— 判成"从登录起就没动过"，比当成永远活跃安全。
+        """
+        if self._idle_timeout is None:
+            return False
+
+        last_seen = online.last_seen or online.device.login_at
+        return datetime.now(UTC) - last_seen > self._idle_timeout
+
     async def _read_index(self, index_key: str) -> list[OnlineDevice]:
-        """按索引读出还活着的设备，顺手清掉脏 sid。
+        """按索引读出还活着的设备，顺手清掉脏 sid 和闲置超时的会话。
 
         脏 sid 的来源：设备 key 到点自己过期了，它的 sid 还留在有序集合里（成员不会跟着
         别的 key 过期）。读到空值就顺手摘掉，不需要清理任务。
+
+        闲置超时的不是从列表里藏起来，是当场作废：它手里那两张令牌本来就不该还能用，只滤
+        不删的话，列表说他下线了，他手里的刷新令牌却还能换出一对新的。
         """
         sids: list[str] = await self._redis.zrevrange(index_key, 0, -1)
         if not sids:
@@ -214,19 +254,22 @@ class TokenRepository:
 
         alive: list[OnlineDevice] = []
         stale: list[str] = []
+        idle: list[OnlineDevice] = []
         for sid, raw, seen in zip(sids, devices, seens, strict=True):
             if raw is None:
                 stale.append(sid)
                 continue
-            alive.append(
-                OnlineDevice(
-                    sid=sid,
-                    device=DeviceSession.model_validate_json(raw),
-                    last_seen=datetime.fromisoformat(seen) if seen else None,
-                )
+            online = OnlineDevice(
+                sid=sid,
+                device=DeviceSession.model_validate_json(raw),
+                last_seen=datetime.fromisoformat(seen) if seen else None,
             )
+            (idle if self._is_idle(online) else alive).append(online)
+
         if stale:
             await self._redis.zrem(index_key, *stale)
+        if idle:
+            await self._forget(idle)
         return alive
 
     async def revoke(self, tenant_id: str, user_id: int, sid: str) -> bool:
@@ -244,7 +287,7 @@ class TokenRepository:
             await self._drop_from_indexes(tenant_id, user_id, [sid])
             return False
 
-        await self._forget(tenant_id, user_id, [OnlineDevice(sid, device, last_seen=None)])
+        await self._forget([OnlineDevice(sid, device, last_seen=None)])
         return True
 
     async def revoke_session(self, tenant_id: str, sid: str) -> bool:
@@ -257,7 +300,7 @@ class TokenRepository:
         if device is None or device.tenant_id != tenant_id:
             return False
 
-        await self._forget(tenant_id, device.user_id, [OnlineDevice(sid, device, last_seen=None)])
+        await self._forget([OnlineDevice(sid, device, last_seen=None)])
         return True
 
     async def revoke_others(self, tenant_id: str, user_id: int, keep_sid: str) -> int:
@@ -270,17 +313,31 @@ class TokenRepository:
             for online in await self.list_devices(tenant_id, user_id)
             if online.sid != keep_sid
         ]
-        return await self._forget(tenant_id, user_id, victims)
+        return await self._forget(victims)
 
     async def revoke_all(self, tenant_id: str, user_id: int) -> int:
         """下线这个账号的全部设备，返回下线了几台。停用账号、管理员强退走这一条。"""
-        return await self._forget(tenant_id, user_id, await self.list_devices(tenant_id, user_id))
+        return await self._forget(await self.list_devices(tenant_id, user_id))
 
-    async def _forget(self, tenant_id: str, user_id: int, devices: list[OnlineDevice]) -> int:
-        """把这几台设备的痕迹全部删掉。一次往返，删到一半失败会留下能用的令牌。"""
+    async def _forget_sid(self, sid: str) -> bool:
+        """按 sid 下线一台设备，不核对它属于谁。只给调用方已经确认过身份的路径用。"""
+        device = await self._redis.get_model(self._device_key(sid), DeviceSession)
+        if device is None:
+            return False
+
+        await self._forget([OnlineDevice(sid, device, last_seen=None)])
+        return True
+
+    async def _forget(self, devices: list[OnlineDevice]) -> int:
+        """把这几台设备的痕迹全部删掉。一次往返，删到一半失败会留下能用的令牌。
+
+        索引按每台设备自己记着的租户和用户摘：租户索引上的一批设备属于不同账号，拿其中
+        一个人的 user_id 去 zrem 只摘得掉他那几台，剩下的会留在按用户的那份索引里。
+        """
         if not devices:
             return 0
 
+        owners: dict[tuple[str, int], list[str]] = defaultdict(list)
         async with self._redis.pipeline() as pipe:
             for online in devices:
                 pipe.delete(
@@ -289,9 +346,10 @@ class TokenRepository:
                     self._device_key(online.sid),
                     self._seen_key(online.sid),
                 )
-            sids = [online.sid for online in devices]
-            pipe.zrem(self._user_key(tenant_id, user_id), *sids)
-            pipe.zrem(self._tenant_key(tenant_id), *sids)
+                owners[(online.device.tenant_id, online.device.user_id)].append(online.sid)
+            for (tenant_id, user_id), sids in owners.items():
+                pipe.zrem(self._user_key(tenant_id, user_id), *sids)
+                pipe.zrem(self._tenant_key(tenant_id), *sids)
             await pipe.execute()
         return len(devices)
 

@@ -24,6 +24,8 @@ def test_named_codes_never_overlap_the_reserved_range() -> None:
 FLOW_CODE_USERS = {
     "NotAuthenticated": Code.LOGOUT,
     "DeviceKicked": Code.LOGOUT,
+    # 8888 不是 9999：闲置超时时刷新令牌也一起作废了，让前端跑去续签只会绕一圈再回登录页。
+    "SessionIdle": Code.LOGOUT,
     "InvalidRefreshToken": Code.LOGOUT,
     "SessionUserGone": Code.LOGOUT,
     "AccessTokenExpired": Code.TOKEN_EXPIRED,

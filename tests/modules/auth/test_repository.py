@@ -8,11 +8,12 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from fakeredis import FakeAsyncRedis
 
 from app.modules.auth.repository import TokenRepository
 from app.modules.auth.session import AuthSession, DeviceSession, RefreshRecord
-from tests.infra.redis.conftest import PREFIX
+from tests.infra.redis.conftest import PREFIX, FakePrefixedRedis
 
 ACCESS_DIGEST = "a" * 64
 REFRESH_DIGEST = "r" * 64
@@ -94,6 +95,26 @@ async def save_device(
             login_at=login_at,
         ),
     )
+
+
+IDLE_TIMEOUT = timedelta(minutes=15)
+
+
+@pytest.fixture
+def idle_tokens(redis: FakePrefixedRedis) -> TokenRepository:
+    """配了闲置超时的仓储，和 `tokens` 共用同一个 fakeredis，可以互相看到对方写的数据。"""
+    return TokenRepository(
+        redis,
+        refresh_ttl=timedelta(days=7),
+        access_ttl=timedelta(minutes=30),
+        idle_timeout=IDLE_TIMEOUT,
+    )
+
+
+async def go_idle(raw: FakeAsyncRedis, sid: str, *, minutes: int) -> None:
+    """把最近活跃时间改成 minutes 分钟前。等真的过这么久没法测。"""
+    stale = datetime.now(UTC) - timedelta(minutes=minutes)
+    await raw.set(f"{PREFIX}:global:auth:seen:{sid}", stale.isoformat())
 
 
 async def test_a_saved_session_reads_back_whole(tokens: TokenRepository) -> None:
@@ -335,6 +356,120 @@ async def test_a_session_in_another_tenant_cannot_be_revoked(tokens: TokenReposi
 
 async def test_revoking_a_session_that_is_already_gone_is_fine(tokens: TokenRepository) -> None:
     assert await tokens.revoke_session(TENANT_ID, "never-existed") is False
+
+
+# --- 闲置超时 ---------------------------------------------------------------
+
+
+async def test_an_idle_session_drops_off_the_device_list(
+    tokens: TokenRepository, idle_tokens: TokenRepository, raw: FakeAsyncRedis
+) -> None:
+    await save(tokens)
+    await go_idle(raw, SID, minutes=20)
+
+    devices = await idle_tokens.list_devices(TENANT_ID, USER_ID)
+
+    assert devices == []
+
+
+async def test_an_idle_session_is_really_revoked_not_just_hidden(
+    tokens: TokenRepository, idle_tokens: TokenRepository, raw: FakeAsyncRedis
+) -> None:
+    """只从列表里滤掉的话，列表说他下线了，他手里的刷新令牌还能换出一对新的。"""
+    await save(tokens)
+    await go_idle(raw, SID, minutes=20)
+
+    await idle_tokens.list_devices(TENANT_ID, USER_ID)
+
+    assert await tokens.load(ACCESS_DIGEST) is None
+    assert await tokens.take_refresh(REFRESH_DIGEST) is None
+    assert await tokens.load_device(SID) is None
+
+
+async def test_a_session_that_moved_recently_stays(
+    tokens: TokenRepository, idle_tokens: TokenRepository, raw: FakeAsyncRedis
+) -> None:
+    await save(tokens)
+    await go_idle(raw, SID, minutes=10)
+
+    devices = await idle_tokens.list_devices(TENANT_ID, USER_ID)
+
+    assert [online.sid for online in devices] == [SID]
+
+
+async def test_without_the_setting_an_idle_session_stays_forever(
+    tokens: TokenRepository, raw: FakeAsyncRedis
+) -> None:
+    """默认不判闲置，会话一直有效到刷新令牌过期。开关关着时行为必须一点没变。"""
+    await save(tokens)
+    await go_idle(raw, SID, minutes=60 * 24 * 3)
+
+    devices = await tokens.list_devices(TENANT_ID, USER_ID)
+
+    assert [online.sid for online in devices] == [SID]
+
+
+async def test_clearing_an_idle_session_drops_it_from_its_owners_index(
+    tokens: TokenRepository, idle_tokens: TokenRepository, raw: FakeAsyncRedis
+) -> None:
+    """全站列表上的一批设备属于不同账号，索引要按设备自己记的那个 user_id 摘。
+
+    拿读列表的人当作主人的话，闲置会话只会从租户索引里消失，它自己那份用户索引里还留着。
+    """
+    await save_device(tokens, "mine")
+    await save_device(tokens, "someone-else", user_id=99)
+    await go_idle(raw, "someone-else", minutes=20)
+
+    await idle_tokens.list_tenant_devices(TENANT_ID)
+
+    victim_index = f"{PREFIX}:global:auth:online:user:{TENANT_ID}:99"
+    assert await raw.zscore(victim_index, "someone-else") is None
+    assert [online.sid for online in await idle_tokens.list_devices(TENANT_ID, USER_ID)] == ["mine"]
+
+
+async def test_keeping_a_session_alive_reports_it_is_still_there(
+    tokens: TokenRepository, idle_tokens: TokenRepository, raw: FakeAsyncRedis
+) -> None:
+    await save(tokens)
+    await go_idle(raw, SID, minutes=10)
+
+    assert await idle_tokens.keep_alive(SID) is True
+
+    assert await tokens.load(ACCESS_DIGEST) is not None
+
+
+async def test_keeping_an_idle_session_alive_kills_it_instead(
+    tokens: TokenRepository, idle_tokens: TokenRepository, raw: FakeAsyncRedis
+) -> None:
+    await save(tokens)
+    await go_idle(raw, SID, minutes=20)
+
+    assert await idle_tokens.keep_alive(SID) is False
+
+    assert await tokens.load(ACCESS_DIGEST) is None
+    assert await tokens.list_devices(TENANT_ID, USER_ID) == []
+
+
+async def test_a_long_lived_but_active_session_is_not_idle(
+    tokens: TokenRepository, idle_tokens: TokenRepository, raw: FakeAsyncRedis
+) -> None:
+    """判的是"上次来过之后多久"，不是"登录到现在多久"：登了一整天但一直在用的人不该被踢。"""
+    await save_device(tokens, "pc", login_at=datetime.now(UTC) - timedelta(days=1))
+    await go_idle(raw, "pc", minutes=1)
+
+    assert await idle_tokens.keep_alive("pc") is True
+
+    assert [online.sid for online in await idle_tokens.list_devices(TENANT_ID, USER_ID)] == ["pc"]
+
+
+async def test_a_session_with_no_activity_record_falls_back_to_its_login_time(
+    tokens: TokenRepository, idle_tokens: TokenRepository, raw: FakeAsyncRedis
+) -> None:
+    """活跃时间的 key 被人工删过时，判成"从登录起就没动过"，比当成永远活跃安全。"""
+    await save_device(tokens, "pc", login_at=datetime.now(UTC) - timedelta(hours=2))
+    await raw.delete(f"{PREFIX}:global:auth:seen:pc")
+
+    assert await idle_tokens.list_devices(TENANT_ID, USER_ID) == []
 
 
 async def test_revoking_the_others_keeps_the_current_one(tokens: TokenRepository) -> None:

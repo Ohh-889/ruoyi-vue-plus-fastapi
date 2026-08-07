@@ -27,6 +27,7 @@ from app.modules.auth.exceptions import (
     DeviceKicked,
     InvalidRefreshToken,
     NotAuthenticated,
+    SessionIdle,
 )
 from app.modules.auth.journal import (
     LOGIN_SUCCESS_MESSAGE,
@@ -188,6 +189,12 @@ class AuthService:
             if record.sid and previous is None:
                 raise DeviceKicked("这台设备已经被下线")
 
+            # 闲置超时也要拦在这里，不能只拦在校验令牌那条路上：关掉页面放一夜再回来的人，
+            # 手里的访问令牌早过期了，前端第一个动作就是拿刷新令牌来续签。放过这一次，闲置
+            # 超时就形同虚设。判定必须在签发之前——续签本身会把活跃时间刷成此刻。
+            if record.sid and not await self._tokens.keep_alive(record.sid):
+                raise SessionIdle("会话闲置过久，已作废")
+
             # 加设备索引之前签发的刷新令牌没有 sid，给它开一台新设备。当成"已被下线"的话，
             # 升级上线的那一刻，所有还登着的人都会在下一次续签时被踢回登录页。
             sid = record.sid or new_sid()
@@ -255,9 +262,10 @@ class AuthService:
             raise AccessTokenExpired("访问令牌已过期")
 
         # 整套会话机制里唯一按请求量花钱的一步，所以给了开关。放在校验通过之后：拿着废令牌
-        # 来的请求不该把任何东西写进 redis。
-        if self._track_last_seen and session.sid:
-            await self._tokens.touch(session.sid)
+        # 来的请求不该把任何东西写进 redis。闲置超时也在这一步判——判定要的"上次什么时候来
+        # 过"正是这次要覆盖掉的值，分开读会多跑一次往返。
+        if self._track_last_seen and session.sid and not await self._tokens.keep_alive(session.sid):
+            raise SessionIdle("会话闲置过久，已作废")
         return session
 
     async def resolve_for_connection(

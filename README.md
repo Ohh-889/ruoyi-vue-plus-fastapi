@@ -131,8 +131,9 @@ app/modules/captcha/
 
 平铺**不等于不分层**，只是业务那几层不落成目录，职责对应关系一点没变。`api/` 下按
 "会不会因为发 v2 而出现第二份"分：会的进 `v1/`，装配不随版本变所以留在 `api/` 根上。
-**一个 HTTP 接口都没有的模块**（`user` / `tenant` / `client`）不建 `api/`，装配放模块根上的
-`dependencies.py`。
+**一个 HTTP 接口都没有的模块**（`tenant`）不建 `api/`，装配放模块根上的 `dependencies.py`；
+被别的模块依赖的模块（`user` / `role` / `client`）装配同样放在那里，因为跨模块 import 对方的
+`api/` 是不允许的。
 
 **复杂档：模块内分四层。** 适用于有状态机、多条不变量、要发领域事件的核心业务。
 现成范例 `app/modules/order/`（下单 / 支付 / 取消 / 查询，接真业务时可以整个删掉）：
@@ -153,12 +154,13 @@ app/modules/order/              # 一个限界上下文
 新增一个模块时，模块外只动两处：`app/api/v1/router.py` 挂路由，`app/main.py` 登记异常映射。
 带 ORM 模型的模块还要去 `migrations/env.py` 的 import 清单补一行。
 
-`app/modules/user/`、`app/modules/tenant/`、`app/modules/client/` 有模型和用例那两层，对外只
-暴露 `service.py`，还没有自己的接口；`app/modules/emailcode/`（邮箱验证码）和
+`app/modules/tenant/` 有模型和用例那两层，对外只暴露 `service.py`，还没有自己的接口；
+`app/modules/client/`（授权客户端）除了给 auth 用的授权校验，还挂着 `/system/client` 那几条
+增删改查、状态修改和导出；`app/modules/emailcode/`（邮箱验证码）和
 `app/modules/smscode/`（手机验证码）没有模型，发码的接口挂在 auth 那边；
 `app/modules/dept/` 也是这两层（登录时拿它把部门名填进会话）。缺口列在各自的 `README.md` 里。
 `app/modules/logininfor/`（登录日志）由 auth 写入，自己挂着 `/monitor/logininfor` 那几条查、
-删、清空的管理接口。
+导出、删、清空的管理接口。
 `app/modules/auth/` 做了注册和登录（见下文），它额外暴露一个 `CurrentUserDep`：别的模块要
 "当前登录的是谁"就声明它，不要自己去解 `Authorization` 头。
 
@@ -991,6 +993,7 @@ CPU 活（约 1ms/张），接上限流设施后要补。细节见 `app/modules/
 | `AUTH_MAX_DEVICES` | `0` | 一个账号最多同时登几台，超了挤掉最早的。`0` 不限，`1` 就是"顶号" |
 | `AUTH_EXCLUSIVE_DEVICE_TYPE` | `false` | 同端互斥：同一种 `deviceType` 上新登录顶掉旧的，手机和电脑并存 |
 | `AUTH_TRACK_LAST_SEEN` | `true` | 在线列表显示"最近活跃时间"。**开着时每个鉴权请求多写一次 redis** |
+| `AUTH_IDLE_TIMEOUT_MINUTES` | `0` | 闲置多久算下线，`0` 不判。开了要同时开 `AUTH_TRACK_LAST_SEEN`，否则启动报错 |
 
 令牌是随机串不是 JWT，服务端存着才算数，所以登出和封号删一个 key 就立刻生效；redis 里存的
 是它的 sha256，dump 出去也登不进来。刷新令牌一次性，用过即作废并连带作废旧的访问令牌。

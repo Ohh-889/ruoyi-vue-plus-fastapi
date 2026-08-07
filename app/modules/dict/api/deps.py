@@ -11,6 +11,7 @@ from typing import Annotated
 from fastapi import Depends
 
 from app.api.deps import RedisDep, SessionDep
+from app.modules.dict.api.labels import DictLabels, load_dict_labels
 from app.modules.dict.cache import DictCache
 from app.modules.dict.repository import DictDataRepository, DictTypeRepository
 from app.modules.dict.service import DictDataService, DictTypeService
@@ -31,3 +32,10 @@ def get_dict_data_service(session: SessionDep, redis: RedisDep) -> DictDataServi
 
 DictTypeServiceDep = Annotated[DictTypeService, Depends(get_dict_type_service)]
 DictDataServiceDep = Annotated[DictDataService, Depends(get_dict_data_service)]
+
+
+async def get_dict_labels(dicts: DictDataServiceDep) -> DictLabels:
+    return await load_dict_labels(dicts)
+
+
+DictLabelsDep = Annotated[DictLabels, Depends(get_dict_labels)]

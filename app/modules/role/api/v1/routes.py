@@ -30,6 +30,7 @@ from app.modules.role.api.v1.schemas import (
     RoleDataScopeRequest,
     RoleDeptTreeResponse,
     RoleExportRow,
+    RoleFilterQuery,
     RoleListQuery,
     RoleOptionQuery,
     RoleResponse,
@@ -93,7 +94,7 @@ async def allocated_list(
     users: UserServiceDep,
 ) -> R[Page[AuthUserResponse]]:
     """挂着这个角色的人。`sys_user_role` 在 user 模块，列表由它的用例查。"""
-    result = await users.list_users(query.to_allocated_filter())
+    result = await users.list_users(query.to_allocated_filter(), query.to_window())
     return R.ok(Page.from_result(result.map(AuthUserResponse.from_item), query=query))
 
 
@@ -109,7 +110,7 @@ async def unallocated_list(
     users: UserServiceDep,
 ) -> R[Page[AuthUserResponse]]:
     """还没挂这个角色的人，给授权穿梭框用。"""
-    result = await users.list_users(query.to_unallocated_filter())
+    result = await users.list_users(query.to_unallocated_filter(), query.to_window())
     return R.ok(Page.from_result(result.map(AuthUserResponse.from_item), query=query))
 
 
@@ -212,12 +213,15 @@ async def delete_roles(
 )
 @oper_log("角色管理", business_type=BusinessType.EXPORT)
 async def export_roles(
-    query: Annotated[RoleListQuery, Query()],
+    query: Annotated[RoleFilterQuery, Query()],
     _admin: SuperAdminDep,
     service: RoleServiceDep,
     labels: RoleLabelsDep,
 ) -> Response:
-    """按列表页的筛选条件导出，条件和 `/list` 是同一套。
+    """按列表页的筛选条件导出，筛选和排序和 `/list` 是同一套，但不收分页参数。
+
+    导出的是条件命中的全部数据，收下 current/size 只会让 Swagger 上多出两个填了不生效的
+    参数，让人以为能按页导。要"只导这几行"得靠一批显式的 id，不能靠列表页翻到第几页。
 
     这是本模块唯一不走 `R` 信封的接口：xlsx 是二进制文件，没有信封可包。所以显式写了
     `response_model=None` 并在 `responses` 里声明 content type，Swagger 上画的和真实返回

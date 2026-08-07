@@ -29,6 +29,7 @@ set_recorder(OperLogRecorder(DbSink(get_session_factory())))
 | 接口 | 说明 |
 | --- | --- |
 | `GET /monitor/operlog/list` | 分页查，条件和 RuoYi `buildQueryWrapper` 一致 |
+| `POST /monitor/operlog/export` | 导出 xlsx，筛选和排序同上，不收分页参数 |
 | `DELETE /monitor/operlog/{operIds}` | 批量删，逗号分隔 |
 | `DELETE /monitor/operlog/clean` | 清空当前租户的日志 |
 
@@ -44,6 +45,11 @@ set_recorder(OperLogRecorder(DbSink(get_session_factory())))
 
 RuoYi 的 `businessType > 0` 才拼条件，所以在它那里选"其它"筛出来的是全部日志。这里 0 照常
 当条件用。
+
+**只有导出翻译成文案**，理由是导出文件是给人看的，一列 "1"、"3" 谁都读不懂。文案取自字典
+（`api/labels.py` 调 dict 模块的用例入口），和列表页显示的是同一份；字典里没有这一项时回落到
+原始数字，还没配字典的部署照样导得出东西。操作类别没有字典可查，RuoYi 那边也是写死在
+`readConverterExp` 里的，所以那三个文案在 `api/labels.py` 自带一份。
 
 ## 清空为什么不是 TRUNCATE
 
@@ -110,8 +116,8 @@ core 定义端口、外层实现，这本来就是依赖倒置该有的样子—
 
 ## 已知缺口
 
-- **导不出。** RuoYi 的 `POST /monitor/operlog/export` 没迁，本项目还没有 Excel 设施
-  （user 模块的导出、导入、下载模板也一样缺）。
+- **导出里的请求参数、返回参数可能是半截 JSON。** 落库时就截到 4000 字符了，导出照原样写出来，
+  不在导出这一层再截一刀。
 - **清空没有分布式锁。** RuoYi 在那条接口上挂了 `@Lock4j`。并发点两次的后果是白删一遍，删不掉
   别人的东西，所以先不挡；等有了锁设施再补。
 - **列表把 `operParam` / `jsonResult` 整列带出来。** 和 RuoYi 一样，前端的详情弹窗直接读这一

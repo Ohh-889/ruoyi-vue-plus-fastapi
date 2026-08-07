@@ -48,3 +48,7 @@ OPER_URL_MAX_LENGTH = 255
 OPER_IP_MAX_LENGTH = 128
 OPER_LOCATION_MAX_LENGTH = 255
 TEXT_MAX_LENGTH = 4000
+
+# 导出时一次取多少行。这张表每行带着两列 4000 字符的文本，取得比别的模块小一点：一页的实体
+# 和转换结果同时压在内存里，500 行就是 4MB 上下。
+EXPORT_PAGE_SIZE = 200

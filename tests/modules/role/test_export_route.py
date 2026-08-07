@@ -153,6 +153,33 @@ def test_export_walks_every_page(client: TestClient, v1_prefix: str) -> None:
     app.dependency_overrides.clear()
 
 
+def test_paging_parameters_are_ignored_instead_of_refused(
+    client: TestClient, v1_prefix: str
+) -> None:
+    """列表页和导出复用同一套 query，前端还在带 current/size。
+
+    收下不生效比 422 更重要：照旧带着分页参数的前端不该突然导不出东西。传了也仍然是全量，
+    不是只导那一页。
+    """
+    override(FakeRoleService([[a_view(2)], [a_view(3, role_name="访客")]]))
+
+    response = client.post(f"{v1_prefix}/system/role/export", params={"current": 2, "size": 1})
+
+    app.dependency_overrides.clear()
+    assert response.status_code == 200
+    assert [row[1] for row in rows_of(response.content)] == ["角色名称", "运维", "访客"]
+
+
+def test_export_does_not_advertise_paging_parameters(client: TestClient, v1_prefix: str) -> None:
+    """Swagger 上不该出现填了不生效的分页参数，排序照旧要有。"""
+    spec = client.get("/openapi.json").json()
+    parameters = spec["paths"][f"{v1_prefix}/system/role/export"]["post"]["parameters"]
+
+    names = {parameter["name"] for parameter in parameters}
+    assert "orderByColumn" in names
+    assert names.isdisjoint({"current", "size", "pageNum", "pageSize"})
+
+
 def test_a_column_the_query_cannot_sort_on_is_refused(
     client: TestClient, v1_prefix: str, roles: FakeRoleService
 ) -> None:

@@ -9,10 +9,14 @@
 包外一律从这里 import，不要点到子模块：换个文件名不该让调用方跟着改。
 """
 
+from app.modules.logininfor.api.v1.schemas.login_info_export_row import LoginInfoExportRow
+from app.modules.logininfor.api.v1.schemas.login_info_filter_query import LoginInfoFilterQuery
 from app.modules.logininfor.api.v1.schemas.login_info_list_query import LoginInfoListQuery
 from app.modules.logininfor.api.v1.schemas.login_info_response import LoginInfoResponse
 
 __all__ = [
+    "LoginInfoExportRow",
+    "LoginInfoFilterQuery",
     "LoginInfoListQuery",
     "LoginInfoResponse",
 ]

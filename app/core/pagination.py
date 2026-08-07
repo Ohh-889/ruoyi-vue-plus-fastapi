@@ -85,8 +85,12 @@ class PageQuery(BaseModel):
         return PageWindow(current=self.current, size=self.size)
 
 
-class SortablePageQuery(PageQuery):
-    """支持 RuoYi `orderByColumn/isAsc` 协议的分页入参。"""
+class SortQuery(BaseModel):
+    """RuoYi `orderByColumn/isAsc` 排序协议，不含分页。
+
+    和分页分开是因为导出接口要排序但不要分页：导出的是筛选条件命中的全部数据，收下
+    current/size 只会让 Swagger 上多出两个填了不生效的参数。
+    """
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -104,7 +108,7 @@ class SortablePageQuery(PageQuery):
     )
 
     @model_validator(mode="after")
-    def _validate_sort(self) -> SortablePageQuery:
+    def _validate_sort(self) -> SortQuery:
         _parse_sort_items(self.order_by_column, self.is_asc)
         return self
 
@@ -121,6 +125,10 @@ class SortablePageQuery(PageQuery):
         unsupported = [item.field for item in self.to_sort() if item.field not in allowed]
         if unsupported:
             raise ValueError(f"不支持按 {','.join(unsupported)} 排序")
+
+
+class SortablePageQuery(PageQuery, SortQuery):
+    """支持 RuoYi `orderByColumn/isAsc` 协议的分页入参。"""
 
 
 class RuoYiBaseQuery(BaseModel):

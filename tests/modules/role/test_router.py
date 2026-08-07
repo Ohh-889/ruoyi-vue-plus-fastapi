@@ -146,9 +146,13 @@ class FakeRoleAdminService:
 class FakeUserService:
     def __init__(self) -> None:
         self.filters: list[UserListFilter] = []
+        self.windows: list[PageWindow] = []
 
-    async def list_users(self, criteria: UserListFilter) -> PageResult[UserListItem]:
+    async def list_users(
+        self, criteria: UserListFilter, window: PageWindow
+    ) -> PageResult[UserListItem]:
         self.filters.append(criteria)
+        self.windows.append(window)
         return PageResult(records=[a_user_item()], total=1)
 
 

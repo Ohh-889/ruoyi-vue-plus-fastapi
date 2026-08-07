@@ -43,6 +43,7 @@ from app.modules.user.api.v1.schemas import (
     UserAuthRoleQuery,
     UserDetailResponse,
     UserExportRow,
+    UserFilterQuery,
     UserImportResponse,
     UserImportRow,
     UserInfoResponse,
@@ -79,7 +80,7 @@ async def list_users(
     loader: UserBindingLoaderDep,
 ) -> R[Page[UserResponse]]:
     """查询当前租户的用户；权限点模块接入前由超级管理员门禁代管。"""
-    result = await service.list_users(query.to_filter())
+    result = await service.list_users(query.to_filter(), query.to_window())
     bindings = await loader.load(result.records)
     return R.ok(
         Page.from_result(
@@ -239,12 +240,15 @@ async def delete_users(
 )
 @oper_log("用户管理", business_type=BusinessType.EXPORT)
 async def export_users(
-    query: Annotated[UserListQuery, Query()],
+    query: Annotated[UserFilterQuery, Query()],
     _admin: SuperAdminDep,
     service: UserServiceDep,
     labels: UserLabelsDep,
 ) -> Response:
-    """按列表页的筛选条件导出，条件和 `/list` 是同一套。
+    """按列表页的筛选条件导出，筛选和排序和 `/list` 是同一套，但不收分页参数。
+
+    导出的是条件命中的全部数据，收下 current/size 只会让 Swagger 上多出两个填了不生效的
+    参数，让人以为能按页导。要"只导这几行"得靠一批显式的 id，不能靠列表页翻到第几页。
 
     这是本模块唯一不走 `R` 信封的接口：xlsx 是二进制文件，没有信封可包。所以显式写了
     `response_model=None` 并在 `responses` 里声明 content type，Swagger 上画的和真实返回

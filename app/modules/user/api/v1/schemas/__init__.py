@@ -20,6 +20,7 @@ from app.modules.user.api.v1.schemas.role_response import RoleResponse
 from app.modules.user.api.v1.schemas.user_auth_role_query import UserAuthRoleQuery
 from app.modules.user.api.v1.schemas.user_detail_response import UserDetailResponse
 from app.modules.user.api.v1.schemas.user_export_row import UserExportRow
+from app.modules.user.api.v1.schemas.user_filter_query import UserFilterQuery
 from app.modules.user.api.v1.schemas.user_import_response import (
     ImportFailureResponse,
     UserImportResponse,
@@ -48,6 +49,7 @@ __all__ = [
     "UserImportResponse",
     "UserImportRow",
     "UserInfoResponse",
+    "UserFilterQuery",
     "UserListQuery",
     "UserOptionQuery",
     "UserPasswordRequest",

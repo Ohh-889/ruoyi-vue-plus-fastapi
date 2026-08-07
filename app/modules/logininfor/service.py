@@ -16,7 +16,7 @@ IP 归属地查询（一个外部 HTTP 请求）；这里没有那一步，一�
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -30,6 +30,7 @@ from app.modules.logininfor.constants import (
     BROWSER_MAX_LENGTH,
     CLIENT_KEY_MAX_LENGTH,
     DEVICE_TYPE_MAX_LENGTH,
+    EXPORT_PAGE_SIZE,
     IP_MAX_LENGTH,
     LOCATION_MAX_LENGTH,
     MESSAGE_MAX_LENGTH,
@@ -107,6 +108,25 @@ class LoginInfoService:
         """分页查登录日志。"""
         result = await self._repository.page(criteria, page)
         return result.map(_view)
+
+    async def iter_export_pages(
+        self, criteria: LoginInfoCriteria, *, size: int = EXPORT_PAGE_SIZE
+    ) -> AsyncIterator[list[LoginInfoView]]:
+        """按页交出导出数据，整张表不同时进内存。
+
+        用 offset 翻页，所以导出期间新登录的记录会把后面的行往后推，页边界上可能重复一行。
+        这张表一直在追加，换成按 id 游标能避免，但那样就不支持按任意列排序了，而导出要跟着
+        列表页的排序走。
+        """
+        current = 1
+        while True:
+            result = await self.list_logins(criteria, PageWindow(current, size))
+            if not result.records:
+                return
+            yield result.records
+            if current * size >= result.total:
+                return
+            current += 1
 
     async def delete(self, info_ids: Sequence[int]) -> None:
         """删一批登录日志。一次调用一个事务，有一条不存在就整批都不删。

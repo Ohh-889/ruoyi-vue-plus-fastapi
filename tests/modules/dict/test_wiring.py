@@ -10,11 +10,13 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
+from io import BytesIO
 from pathlib import Path
 
 import pytest
 from fakeredis import FakeServer
 from fastapi.testclient import TestClient
+from python_calamine import load_workbook
 from sqlalchemy import create_engine, select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import Session
@@ -67,6 +69,29 @@ def db_path(tmp_path: Path) -> Path:
                     list_class="primary",
                     is_default="Y",
                 ),
+                # 导出时"是否默认"那一列要靠它翻译成中文，走的是本模块自己的 data_of_type
+                DictType(
+                    id=2,
+                    tenant_id=DEFAULT_TENANT_ID,
+                    dict_name="系统是否",
+                    dict_type="sys_yes_no",
+                ),
+                DictData(
+                    id=20,
+                    tenant_id=DEFAULT_TENANT_ID,
+                    dict_type="sys_yes_no",
+                    dict_label="是",
+                    dict_value="Y",
+                    dict_sort=1,
+                ),
+                DictData(
+                    id=21,
+                    tenant_id=DEFAULT_TENANT_ID,
+                    dict_type="sys_yes_no",
+                    dict_label="否",
+                    dict_value="N",
+                    dict_sort=2,
+                ),
             ]
         )
         session.commit()
@@ -110,10 +135,11 @@ def wired_client(client: TestClient, db_path: Path) -> Iterator[TestClient]:
     app.dependency_overrides.clear()
 
 
-def data_in(db_path: Path) -> list[DictData]:
+def data_in(db_path: Path, dict_type: str = "sys_normal_disable") -> list[DictData]:
+    """库里某个类型下的字典数据。默认只看被测的那个类型，别把 sys_yes_no 那几条算进来。"""
     engine = create_engine(f"sqlite:///{db_path}")
     with Session(engine) as session:
-        rows = list(session.scalars(select(DictData)).all())
+        rows = list(session.scalars(select(DictData).where(DictData.dict_type == dict_type)).all())
     engine.dispose()
     return rows
 
@@ -203,3 +229,28 @@ def test_a_normal_account_can_read_dicts_but_not_manage_them(
 
     assert readable.status_code == 200
     assert manageable.status_code == 403
+
+
+def test_the_export_walks_the_real_chain_and_translates_the_default_flag(
+    wired_client: TestClient, v1_prefix: str
+) -> None:
+    """ "是否默认"那一列是从 sys_yes_no 真查出来的，替身把那根线遮住了。"""
+    response = wired_client.post(
+        f"{v1_prefix}/system/dict/data/export", params={"dictType": "sys_normal_disable"}
+    )
+
+    assert response.status_code == 200, response.text
+    rows = list(load_workbook(BytesIO(response.content)).get_sheet_by_index(0).iter_rows())
+    assert rows[0][:5] == ["字典编码", "字典排序", "字典标签", "字典键值", "字典类型"]
+    assert [row[2] for row in rows[1:]] == ["正常"]
+    assert rows[1][5] == "是"
+
+
+def test_the_type_export_walks_the_real_chain(wired_client: TestClient, v1_prefix: str) -> None:
+    response = wired_client.post(
+        f"{v1_prefix}/system/dict/type/export", params={"dictType": "sys_normal"}
+    )
+
+    assert response.status_code == 200, response.text
+    rows = list(load_workbook(BytesIO(response.content)).get_sheet_by_index(0).iter_rows())
+    assert [row[2] for row in rows[1:]] == ["sys_normal_disable"]

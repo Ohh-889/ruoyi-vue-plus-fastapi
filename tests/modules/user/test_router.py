@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 import pytest
 from fastapi.testclient import TestClient
 
-from app.core.pagination import PageResult
+from app.core.pagination import PageResult, PageWindow
 from app.main import app
 from app.modules.auth.api.deps import get_super_admin
 from app.modules.menu.api.deps import get_menu_service
@@ -126,14 +126,18 @@ def a_post(post_id: int = 4) -> PostView:
 class FakeUserService:
     def __init__(self) -> None:
         self.filters: list[UserListFilter] = []
+        self.windows: list[PageWindow] = []
         self.selectable_asked: list[tuple[Collection[int] | None, int | None]] = []
         self.dept_asked: list[int] = []
         self.profiles_asked: list[int] = []
         self.details_asked: list[int] = []
         self.bindings_asked: list[list[int]] = []
 
-    async def list_users(self, criteria: UserListFilter) -> PageResult[UserListItem]:
+    async def list_users(
+        self, criteria: UserListFilter, window: PageWindow
+    ) -> PageResult[UserListItem]:
         self.filters.append(criteria)
+        self.windows.append(window)
         return PageResult(records=[a_user_item()], total=11)
 
     async def list_selectable(
@@ -340,7 +344,7 @@ def test_the_list_uses_ruoyi_filters_and_returns_the_shared_page_shape(
         "posts": [post_payload()],
     }
     criteria = users.filters[0]
-    assert (criteria.page.current, criteria.page.size) == (2, 5)
+    assert users.windows[0] == PageWindow(current=2, size=5)
     assert criteria.user_ids == (1, 2, 3)
     assert criteria.exclude_user_ids == (2,)
     assert criteria.dept_id == 100

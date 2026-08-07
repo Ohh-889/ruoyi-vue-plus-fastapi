@@ -5,15 +5,18 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 
-from app.core.pagination import PageWindow, SortItem
+from app.core.pagination import SortItem
 from app.shared.enums import Status
 
 
 @dataclass(frozen=True, slots=True)
 class UserListFilter:
-    """用户列表支持的筛选条件，字段语义与传输协议无关。"""
+    """用户列表支持的筛选条件，字段语义与传输协议无关。
 
-    page: PageWindow
+    不含分页：翻页由调用方另传 `PageWindow`。导出要按同一套条件一页页扫完整张表，条件和
+    窗口混在一个对象里的话，每翻一页都得把筛选条件整个复制一遍。
+    """
+
     user_id: int | None = None
     dept_id: int | None = None
     username: str | None = None

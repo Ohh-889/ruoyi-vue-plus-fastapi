@@ -162,9 +162,7 @@ async def test_user_list_filters_by_department_subtree_and_batches_names(
     )
     await async_session.commit()
 
-    page = await service.list_users(
-        UserListFilter(page=PageWindow(current=1, size=10), dept_id=100)
-    )
+    page = await service.list_users(UserListFilter(dept_id=100), PageWindow(current=1, size=10))
 
     assert page.total == 2
     assert [(user.username, user.dept_name) for user in page.records] == [
@@ -174,9 +172,7 @@ async def test_user_list_filters_by_department_subtree_and_batches_names(
 
 
 async def test_an_unknown_department_returns_an_empty_user_page(service: UserService) -> None:
-    page = await service.list_users(
-        UserListFilter(page=PageWindow(current=1, size=10), dept_id=999)
-    )
+    page = await service.list_users(UserListFilter(dept_id=999), PageWindow(current=1, size=10))
 
     assert page.total == 0
     assert page.records == []
@@ -540,4 +536,4 @@ async def test_exporting_an_empty_result_yields_nothing(service: UserService) ->
 
 
 def _all_users() -> UserListFilter:
-    return UserListFilter(page=PageWindow(current=1, size=10))
+    return UserListFilter()

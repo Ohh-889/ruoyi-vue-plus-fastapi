@@ -7,13 +7,14 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.pagination import PageResult, PageWindow
+from app.modules.operlog.constants import EXPORT_PAGE_SIZE
 from app.modules.operlog.exceptions import OperLogNotFound
 from app.modules.operlog.listing import OperLogCriteria
 from app.modules.operlog.models import OperLog
@@ -84,6 +85,25 @@ class OperLogService:
         """分页查日志。"""
         result = await self._repository.page(criteria, page)
         return PageResult(records=[_view(entry) for entry in result.records], total=result.total)
+
+    async def iter_export_pages(
+        self, criteria: OperLogCriteria, *, size: int = EXPORT_PAGE_SIZE
+    ) -> AsyncIterator[list[OperLogView]]:
+        """按页交出导出数据，整张表不同时进内存。
+
+        用 offset 翻页，所以导出期间新写进来的日志会把后面的行往后推，页边界上可能重复一行。
+        这张表一直在追加，换成按 id 游标能避免，但那样就不支持按任意列排序了，而导出要跟着
+        列表页的排序走。
+        """
+        current = 1
+        while True:
+            result = await self.list_oper_logs(criteria, PageWindow(current, size))
+            if not result.records:
+                return
+            yield result.records
+            if current * size >= result.total:
+                return
+            current += 1
 
     async def delete(self, oper_ids: Sequence[int]) -> None:
         """删一批日志。一次调用一个事务，有一条不存在就整批都不删。

@@ -10,24 +10,30 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
+from io import BytesIO
 from pathlib import Path
 
 import pytest
+from fakeredis import FakeServer
 from fastapi.testclient import TestClient
+from python_calamine import load_workbook
 from sqlalchemy import create_engine, select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
+from app.api.deps import get_redis
 from app.core.tenant import DEFAULT_TENANT_ID
 from app.infra.db import Base, session_scope
 from app.main import app
 from app.modules.auth.api.deps import get_current_session
 from app.modules.auth.session import AuthSession
+from app.modules.dict.models import DictData
 from app.modules.logininfor.constants import LoginStatus
 from app.modules.logininfor.models import LoginInfo
 from app.modules.user.constants import SUPER_ADMIN_ID
 from app.modules.user.models import User
+from tests.infra.redis.conftest import FakePrefixedRedis
 
 NORMAL_USER_ID = 7
 
@@ -66,6 +72,22 @@ def db_path(tmp_path: Path) -> Path:
                 User(id=NORMAL_USER_ID, tenant_id=DEFAULT_TENANT_ID, username="alice"),
                 a_row(1, user_name="admin", status=LoginStatus.SUCCESS),
                 a_row(2, user_name="alice", status=LoginStatus.FAIL),
+                DictData(
+                    id=1,
+                    tenant_id=DEFAULT_TENANT_ID,
+                    dict_sort=1,
+                    dict_label="失败",
+                    dict_value="1",
+                    dict_type="sys_common_status",
+                ),
+                DictData(
+                    id=2,
+                    tenant_id=DEFAULT_TENANT_ID,
+                    dict_sort=1,
+                    dict_label="PC",
+                    dict_value="pc",
+                    dict_type="sys_device_type",
+                ),
             ]
         )
         session.commit()
@@ -95,8 +117,11 @@ def wired_client(client: TestClient, db_path: Path) -> Iterator[TestClient]:
         async with AsyncSession(engine, expire_on_commit=False) as session:
             yield session
 
+    redis = FakePrefixedRedis(server=FakeServer(), key_prefix="test", decode_responses=True)
+
     app.dependency_overrides[session_scope] = override_session
     app.dependency_overrides[get_current_session] = lambda: as_user(SUPER_ADMIN_ID)
+    app.dependency_overrides[get_redis] = lambda: redis
 
     yield client
 
@@ -152,6 +177,19 @@ def test_cleaning_really_empties_the_table(
 
     assert response.status_code == 200
     assert records_in(db_path) == []
+
+
+def test_the_export_walks_the_real_chain_and_translates_the_codes(
+    wired_client: TestClient, v1_prefix: str
+) -> None:
+    """字典文案是从 dict 模块真查出来的，替身把那根线遮住了。"""
+    response = wired_client.post(f"{v1_prefix}/monitor/logininfor/export", params={"status": "1"})
+
+    assert response.status_code == 200, response.text
+    rows = list(load_workbook(BytesIO(response.content)).get_sheet_by_index(0).iter_rows())
+    assert rows[0][:3] == ["序号", "用户账号", "客户端"]
+    assert [row[1] for row in rows[1:]] == ["alice"]
+    assert rows[1][3:5] == ["PC", "失败"]
 
 
 def test_a_normal_account_cannot_reach_the_management_endpoints(

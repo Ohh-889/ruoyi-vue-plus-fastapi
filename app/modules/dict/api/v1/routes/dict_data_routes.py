@@ -5,6 +5,8 @@
 当前会话补，不挂的话这个端点回的是所有租户的字典。
 
 固定路径都声明在 `/{dict_code}` 前面，理由同字典类型那个模块。
+
+导出回的是 xlsx 文件流，本模块只有这一条不走 `R` 信封，理由写在 `export_dict_data` 上。
 """
 
 from __future__ import annotations
@@ -13,13 +15,17 @@ from http import HTTPStatus
 from typing import Annotated
 
 from fastapi import APIRouter, Path, Query
+from starlette.responses import Response
 
+from app.core.excel import XLSX_MEDIA_TYPE, open_workbook, xlsx_response
 from app.core.operlog import BusinessType, OperLogRoute, oper_log
 from app.core.pagination import Page
 from app.core.response import R
 from app.modules.auth.api.deps import CurrentUserDep, SuperAdminDep
-from app.modules.dict.api.deps import DictDataServiceDep
+from app.modules.dict.api.deps import DictDataServiceDep, DictLabelsDep
 from app.modules.dict.api.v1.schemas import (
+    DictDataExportRow,
+    DictDataFilterQuery,
     DictDataListQuery,
     DictDataResponse,
     DictDataSaveRequest,
@@ -72,6 +78,36 @@ async def list_dict_data_by_type(
     """
     views = await service.data_of_type(dict_type)
     return R.ok([DictDataResponse.from_view(view) for view in views])
+
+
+@router.post(
+    "/export",
+    response_model=None,
+    responses={HTTPStatus.OK: {"content": {XLSX_MEDIA_TYPE: {}}, "description": "xlsx 文件"}},
+    summary="导出字典数据列表",
+)
+@oper_log("字典数据", business_type=BusinessType.EXPORT)
+async def export_dict_data(
+    query: Annotated[DictDataFilterQuery, Query()],
+    _admin: SuperAdminDep,
+    service: DictDataServiceDep,
+    labels: DictLabelsDep,
+) -> Response:
+    """按列表页的筛选条件导出，筛选项和 `/list` 是同一套，但不收分页。
+
+    导出的是筛选条件命中的全部数据，收下 `current` / `size` 也不会生效，只会让 Swagger 上多出
+    两个填了没用的参数。翻页在 `iter_export_pages` 里自己做。
+
+    这是本模块唯一不走 `R` 信封的接口：xlsx 是二进制文件，没有信封可包。所以显式写了
+    `response_model=None` 并在 `responses` 里声明 content type，Swagger 上画的和真实返回
+    仍然是同一件事。
+
+    一页一页取、一页一页写，整张表不进内存。文件落在磁盘上，发完由响应的后台任务删掉。
+    """
+    async with open_workbook(DictDataExportRow, sheet_name="字典数据") as writer:
+        async for page in service.iter_export_pages(query.to_criteria()):
+            await writer.add([DictDataExportRow.from_view(view, labels) for view in page])
+    return xlsx_response(writer.path, "字典数据.xlsx")
 
 
 @router.post(

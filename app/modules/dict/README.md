@@ -24,12 +24,14 @@ HTTP 接口在 `/api/v1/system/dict` 下，路径沿用 RuoYi 的写法，前端
 | PUT | `/type` | 修改字典类型 |
 | DELETE | `/type/{dictIds}` | 删除，逗号分隔可批量 |
 | DELETE | `/type/refreshCache` | 清空本租户的字典缓存 |
+| POST | `/type/export` | 导出字典类型，xlsx |
 | GET | `/data/list` | 字典数据分页列表 |
 | GET | `/data/type/{dictType}` | **按类型取字典数据，前端最常打的那个** |
 | GET | `/data/{dictCode}` | 字典数据详情 |
 | POST | `/data` | 新增字典数据 |
 | PUT | `/data` | 修改字典数据 |
 | DELETE | `/data/{dictCodes}` | 删除，逗号分隔可批量 |
+| POST | `/data/export` | 导出字典数据，xlsx |
 
 `/data/type/{dictType}` 只要求登录（`CurrentUserDep`），所有用户都得用它渲染页面。**但登录这一层
 不能省**：租户条件靠当前会话补，不挂的话这个端点回的是所有租户的字典。
@@ -101,10 +103,26 @@ HTTP 接口在 `/api/v1/system/dict` 下，路径沿用 RuoYi 的写法，前端
 - **字典数据列表不收时间范围。** RuoYi 的 `buildQueryWrapper` 没有拼它，收一个不往 where 里放的
   参数，等于让前端以为筛得动。字典类型列表照常支持（RuoYi 那边拼了）。
 
+## 导出
+
+两条 `/export` 都是 POST，回的是 xlsx 文件流（本模块仅有的不走 `R` 信封的接口），一页一页取一页
+一页写，整张表不进内存。
+
+**收的是 `*FilterQuery` 而不是 `*ListQuery`**：筛选项和排序和对应的 `/list` 完全一样，但不收
+`current` / `size`。导出的是筛选条件命中的全部数据，分页参数收下来不生效，画在 Swagger 上只会让
+前端以为能只导某一页。旧前端照旧带着分页参数也不会 422，多余的查询参数直接忽略。
+
+表头沿用 RuoYi 那两个 Vo 上的 `@ExcelProperty`。`cssClass` 和 `listClass` 不导出，RuoYi 那边也
+没标——它们是给前端渲染用的样式名，导出文件是给人看的。
+
+"是否默认"那一列导的是文案不是 `Y` / `N`，文案查 `sys_yes_no` 字典（对应 RuoYi 的
+`@ExcelDictFormat`），所以字典在导出自己的时候顺带用了自己那份缓存。字典里没配这一项时回落到
+原始值，一个还没配字典的部署照样导得出东西。
+
 ## 已知缺口
 
-- **没有导出接口。** RuoYi 的两个 Controller 都有 `/export`，本项目还没有导出这一层设施，等它到位
-  再补，两个接口的筛选条件和列表一样。
+- **没有导入接口。** RuoYi 也没有（那两个 Controller 只有 `/export`）。字典数据要批量灌的话，
+  走迁移比走导入靠谱：它是配置数据，该跟着版本走。
 - **没有数据权限过滤。** 本项目的自动拼接只做了租户隔离，所以进得来的人看得见本租户全部字典。
 - **改字典类型名不是幂等的。** 中途失败会回滚，但两张表的改动落在一个事务里靠的是同一个会话——
   换成分库分表之后要重新想。

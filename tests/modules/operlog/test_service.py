@@ -221,3 +221,33 @@ async def test_cleaning_leaves_the_other_tenants_logs_alone(
         )
     ).scalars()
     assert list(remaining.all()) == [1]
+
+
+# --- 导出分页 -----------------------------------------------------------------
+
+
+async def test_export_hands_over_every_page(service: OperLogService, session: AsyncSession) -> None:
+    await store(session, *(a_log(index) for index in range(1, 6)))
+
+    pages = [page async for page in service.iter_export_pages(OperLogCriteria(), size=2)]
+
+    assert [len(page) for page in pages] == [2, 2, 1]
+    assert [entry.id for page in pages for entry in page] == [5, 4, 3, 2, 1]
+
+
+async def test_exporting_an_empty_result_yields_nothing(service: OperLogService) -> None:
+    pages = [page async for page in service.iter_export_pages(OperLogCriteria(), size=2)]
+
+    assert pages == []
+
+
+async def test_export_carries_the_filters_through(
+    service: OperLogService, session: AsyncSession
+) -> None:
+    await store(session, a_log(1, title="用户管理"), a_log(2, title="角色管理"))
+
+    pages = [
+        page async for page in service.iter_export_pages(OperLogCriteria(title="角色"), size=2)
+    ]
+
+    assert [entry.title for page in pages for entry in page] == ["角色管理"]

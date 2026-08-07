@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Collection, Iterable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -351,13 +351,15 @@ class UserService:
         """租户下的用户数。租户模块判人数上限要用它，那边不查用户表。"""
         return await self._repository.count_by_tenant(tenant_id)
 
-    async def list_users(self, criteria: UserListFilter) -> PageResult[UserListItem]:
+    async def list_users(
+        self, criteria: UserListFilter, window: PageWindow
+    ) -> PageResult[UserListItem]:
         """分页查询当前租户的用户，并批量补齐部门名。"""
         dept_ids = None
         if criteria.dept_id is not None:
             dept_ids = await self._depts.subtree_ids(criteria.dept_id)
 
-        page = await self._repository.page(criteria, dept_ids=dept_ids)
+        page = await self._repository.page(criteria, window, dept_ids=dept_ids)
         return PageResult(records=await self._items(page.records), total=page.total)
 
     async def iter_export_pages(
@@ -370,7 +372,7 @@ class UserService:
         """
         current = 1
         while True:
-            result = await self.list_users(replace(criteria, page=PageWindow(current, size)))
+            result = await self.list_users(criteria, PageWindow(current, size))
             if not result.records:
                 return
             yield result.records

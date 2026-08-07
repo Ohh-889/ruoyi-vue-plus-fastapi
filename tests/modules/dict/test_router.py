@@ -164,7 +164,7 @@ def test_every_dict_route_still_collects_operation_logs() -> None:
 
     routes = list(walk(dict_router))
 
-    assert len(routes) == 13
+    assert len(routes) == 15
     assert all(isinstance(route, OperLogRoute) for route in routes)
 
 

@@ -11,6 +11,7 @@ from app.core.pagination import (
     SortablePageQuery,
     SortDirection,
     SortItem,
+    SortQuery,
 )
 
 
@@ -104,6 +105,18 @@ def test_frontend_sort_direction_names_are_accepted() -> None:
         SortDirection.ASC,
         SortDirection.DESC,
     ]
+
+
+def test_sorting_alone_carries_no_paging_fields() -> None:
+    """导出接口收的就是它：要排序，不要 current/size。"""
+    assert set(SortQuery.model_fields) == {"order_by_column", "is_asc"}
+
+
+def test_the_sortable_page_query_still_carries_both() -> None:
+    query = SortablePageQuery(orderByColumn="userName", isAsc="asc", current=2, size=5)
+
+    assert query.to_window() == PageWindow(current=2, size=5)
+    assert query.to_sort() == (SortItem(field="userName", direction=SortDirection.ASC),)
 
 
 def test_ruoyi_page_names_are_normalized_to_the_shared_window() -> None:

@@ -218,6 +218,36 @@ def test_export_walks_every_page(client: TestClient, v1_prefix: str) -> None:
     app.dependency_overrides.clear()
 
 
+def test_paging_parameters_are_ignored_instead_of_refused(
+    client: TestClient, v1_prefix: str
+) -> None:
+    """列表页和导出复用同一套 query，前端还在带 current/size。
+
+    收下不生效比 422 更重要：照旧带着分页参数的前端不该突然导不出东西。传了也仍然是全量，
+    不是只导那一页。
+    """
+    service = FakeUserService([[a_user_item(3)], [a_user_item(4, username="bob")]])
+    app.dependency_overrides[get_user_service] = lambda: service
+    app.dependency_overrides[get_super_admin] = Session
+    app.dependency_overrides[get_user_labels] = labels
+
+    response = client.post(f"{v1_prefix}/system/user/export", params={"current": 2, "size": 1})
+
+    app.dependency_overrides.clear()
+    assert response.status_code == 200
+    assert [row[1] for row in rows_of(response.content)] == ["登录名称", "alice", "bob"]
+
+
+def test_export_does_not_advertise_paging_parameters(client: TestClient, v1_prefix: str) -> None:
+    """Swagger 上不该出现填了不生效的分页参数，排序照旧要有。"""
+    spec = client.get("/openapi.json").json()
+    parameters = spec["paths"][f"{v1_prefix}/system/user/export"]["post"]["parameters"]
+
+    names = {parameter["name"] for parameter in parameters}
+    assert "orderByColumn" in names
+    assert names.isdisjoint({"current", "size", "pageNum", "pageSize"})
+
+
 def test_the_template_carries_the_headers_and_no_data(
     client: TestClient, v1_prefix: str, users: FakeUserService
 ) -> None:

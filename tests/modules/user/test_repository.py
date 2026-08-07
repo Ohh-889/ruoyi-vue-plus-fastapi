@@ -85,11 +85,8 @@ async def test_user_list_filters_and_pages_in_primary_key_order(
     await async_session.commit()
 
     page = await repository.page(
-        UserListFilter(
-            page=PageWindow(current=2, size=1),
-            username="ali",
-            status=Status.NORMAL,
-        )
+        UserListFilter(username="ali", status=Status.NORMAL),
+        PageWindow(current=2, size=1),
     )
 
     assert page.total == 2
@@ -106,10 +103,8 @@ async def test_user_list_respects_department_and_excluded_ids(
     await async_session.commit()
 
     page = await repository.page(
-        UserListFilter(
-            page=PageWindow(current=1, size=10),
-            exclude_user_ids=(first.id,),
-        ),
+        UserListFilter(exclude_user_ids=(first.id,)),
+        PageWindow(current=1, size=10),
         dept_ids=[100, 101],
     )
 
@@ -130,10 +125,8 @@ async def test_user_list_applies_whitelisted_dynamic_sorting(
     await async_session.commit()
 
     page = await repository.page(
-        UserListFilter(
-            page=PageWindow(current=1, size=10),
-            sort=(SortItem(field="userName", direction=SortDirection.DESC),),
-        )
+        UserListFilter(sort=(SortItem(field="userName", direction=SortDirection.DESC),)),
+        PageWindow(current=1, size=10),
     )
 
     assert [user.username for user in page.records] == ["carol", "bob", "alice"]

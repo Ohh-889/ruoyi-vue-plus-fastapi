@@ -47,7 +47,6 @@ class AuthUserQuery(RuoYiPageQuery):
 
     def _filter(self, *, in_role: int | None, not_in_role: int | None) -> UserListFilter:
         return UserListFilter(
-            page=self.to_window(),
             username=self.username,
             phone=self.phone,
             status=self.status,

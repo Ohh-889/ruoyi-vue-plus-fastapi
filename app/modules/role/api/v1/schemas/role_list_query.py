@@ -1,52 +1,10 @@
-"""角色列表的查询条件。"""
+"""角色列表的查询条件：筛选项加分页。"""
 
 from __future__ import annotations
 
-from pydantic import Field, model_validator
-
-from app.core.pagination import RuoYiBaseQuery, RuoYiPageQuery
-from app.core.serialization import to_database_time
-from app.modules.role.constants import ROLE_KEY_MAX_LENGTH, ROLE_NAME_MAX_LENGTH
-from app.modules.role.listing import RoleCriteria
-from app.shared.enums import Status
-
-# 能拿来排序的字段。前端传别的名字直接 422，不去猜它想排哪一列——猜错了返回的是另一种顺序，
-# 而不是一个错。
-_SORT_FIELDS = {
-    "roleId",
-    "roleName",
-    "roleKey",
-    "roleSort",
-    "dataScope",
-    "status",
-    "createTime",
-}
+from app.core.pagination import RuoYiPageQuery
+from app.modules.role.api.v1.schemas.role_filter_query import RoleFilterQuery
 
 
-class RoleListQuery(RuoYiPageQuery, RuoYiBaseQuery):
-    """`GET /system/role/list` 的筛选条件，对应 RuoYi SysRoleBo + PageQuery。
-
-    SysRoleBo 上 `roleName` / `roleKey` / `roleSort` 标着不能为空，那是写入时的校验；查询时
-    它们都是可选的筛选项。
-    """
-
-    role_id: int | None = Field(None, alias="roleId", gt=0)
-    role_name: str | None = Field(None, alias="roleName", max_length=ROLE_NAME_MAX_LENGTH)
-    role_key: str | None = Field(None, alias="roleKey", max_length=ROLE_KEY_MAX_LENGTH)
-    status: Status | None = None
-
-    @model_validator(mode="after")
-    def _validate_sort_fields(self) -> RoleListQuery:
-        self.check_sort_fields(_SORT_FIELDS)
-        return self
-
-    def to_criteria(self) -> RoleCriteria:
-        return RoleCriteria(
-            role_id=self.role_id,
-            role_name=self.role_name,
-            role_key=self.role_key,
-            status=self.status,
-            created_from=to_database_time(self.range_begin),
-            created_to=to_database_time(self.range_end),
-            sort=self.to_sort(),
-        )
+class RoleListQuery(RoleFilterQuery, RuoYiPageQuery):
+    """`GET /system/role/list` 的入参，对应 RuoYi SysRoleBo + PageQuery。"""

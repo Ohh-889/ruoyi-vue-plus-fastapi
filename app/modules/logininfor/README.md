@@ -13,17 +13,45 @@
 
 - `record(attempt)` —— 记一条，自成一个事务。入参是 `LoginAttempt`（同样在 `service.py`）。
   调用方只有 `app/modules/auth/`。
-- `list_logins(criteria, page)` / `delete(info_ids)` / `clean()` —— 后台管理用，接口层调。
+- `list_logins(criteria, page)` / `iter_export_pages(criteria)` / `delete(info_ids)` / `clean()`
+  —— 导出只收筛选条件，翻页是它自己的事
+  —— 后台管理用，接口层调。
 
-`api/v1/routes.py` 挂着三条接口，路径沿用 RuoYi：
+`api/v1/routes.py` 挂着四条接口，路径沿用 RuoYi：
 
 | 接口 | 说明 |
 | --- | --- |
 | `GET /monitor/logininfor/list` | 分页查，条件和 RuoYi `selectPageLogininforList` 一致 |
+| `POST /monitor/logininfor/export` | 按同一套条件导出 xlsx |
 | `DELETE /monitor/logininfor/{infoIds}` | 批量删，逗号分隔 |
 | `DELETE /monitor/logininfor/clean` | 清空当前租户的记录 |
 
 **没有新增和修改**：这张表由认证流程写，能手工补一条或者改一条的审计记录不叫审计记录。
+
+## 导出
+
+`POST /export` 是本模块唯一不走 `R` 信封的接口，回的是 xlsx 文件流。
+
+筛选和排序和 `/list` 是同一套（`LoginInfoFilterQuery`，`LoginInfoListQuery` 就是它加分页），
+但导出**不收分页参数**：导出的是条件命中的全部数据，声明 current/size 只会让 Swagger 上多出
+两个填了不生效的参数。前端复用列表页的 query、照旧把它们带上，会被忽略而不是 422。
+要"只导这几行"得传一批显式的 id，靠列表页翻到第几页定位不可靠。
+
+`iter_export_pages()` 一页一页交出数据，写一页刷一页（`app/core/excel`），整张表不进内存。
+翻页用 offset，所以导出期间新登录的记录会把后面的行往后推，页边界上可能重复一行 —— 换成按
+id 游标能避免，但那样就不支持按任意列排序了，而导出要跟着列表页的排序走。
+
+登录状态和设备类型导的是文案不是编号，翻译表在 `api/labels.py`，取自字典表：
+
+| 列 | 字典类型 |
+| --- | --- |
+| `status` | `sys_common_status`（0 成功 1 失败） |
+| `device_type` | `sys_device_type` |
+
+状态用的**不是** `sys_normal_disable`（0 正常 1 停用）：两张字典的键一样、文案不一样，配错了
+导出的每一行都在说另一件事。字典里没有的取值回落到原始值，一个还没配字典的部署照样导得出
+东西。表头文案沿用 RuoYi `SysLogininforVo` 上的 `@ExcelProperty`，`tenantId` 没标，导出文件里
+也没有租户号。
 
 ## 解锁接口在 auth，不在这里
 
@@ -73,8 +101,6 @@ RuoYi 的监听器里要调一次 IP 归属地查询（`AddressUtils.getRealAddr
 
 ## 已知缺口
 
-- **没有导出接口。** RuoYi 的 `POST /export` 回一个 Excel 文件流，本项目还没有 Excel 设施，也
-  没有别的模块开了这个头。要做的话先在 `infra/` 里加导出能力，再在这里挂一条。
 - **公网 IP 的归属地是"未知"。** 内网和非法 IP 判得出来（`内网IP` / `XX XX`），公网地址要接
   一个地址库才有城市名，见 `app/infra/ipregion.py`。
 - **登录、登出、注册三种事件只能靠 `msg` 分辨。** `status` 只有成功/失败两个值，跟着 RuoYi

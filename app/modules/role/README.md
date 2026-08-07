@@ -121,7 +121,8 @@ SysRoleVo 上那几个 `@ExcelProperty`，两边导出的文件对得上；`flag
   所以实际行为一致。
 - **导出分页取数，RuoYi 一次查全表。** 表头和列顺序一致。分页用 offset，所以导出期间有人增删
   角色时页边界上可能重复或漏掉一行；换成按 id 游标能避免，但那样就不支持按任意列排序了，而导出
-  要跟着列表页的排序走。
+  要跟着列表页的排序走。这里的翻页是取数方式，不是对外参数：`/export` 收的
+  `RoleFilterQuery` 没有 current/size，导的是条件命中的全部数据。
 - **导出的状态文案查字典表，数据范围用常量表。** 和 RuoYi 一致：它的 `status` 标的是
   `dictType = "sys_normal_disable"`，`dataScope` 标的是写死的 `readConverterExp`。数据范围的
   取值由枚举定死，加一项要连过滤逻辑一起改，不是部署方配得出来的东西。

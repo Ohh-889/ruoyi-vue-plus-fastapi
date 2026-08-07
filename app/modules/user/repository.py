@@ -14,7 +14,7 @@ from sqlalchemy import ColumnElement, Row, Select, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped
 
-from app.core.pagination import PageResult
+from app.core.pagination import PageResult, PageWindow
 from app.infra.db.mixins import DelFlag
 from app.infra.db.pagination import paginate_scalars
 from app.infra.db.sorting import apply_sort
@@ -378,6 +378,7 @@ class UserRepository:
     async def page(
         self,
         criteria: UserListFilter,
+        window: PageWindow,
         *,
         dept_ids: Collection[int] | None = None,
     ) -> PageResult[User]:
@@ -413,7 +414,7 @@ class UserRepository:
 
         # 没给排序时按主键，和 RuoYi 用户列表一致。
         stmt = apply_sort(stmt, criteria.sort, columns=_SORT_COLUMNS, tiebreak_field="userId")
-        return await paginate_scalars(self._session, stmt, criteria.page)
+        return await paginate_scalars(self._session, stmt, window)
 
     async def add(self, user: User) -> None:
         """写进当前事务，不提交。

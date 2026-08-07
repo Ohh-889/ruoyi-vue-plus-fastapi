@@ -68,8 +68,9 @@ HTTP。路径沿用 RuoYi 的驼峰写法，前端不用改；权限点模块接
   角色模块停用、删除角色前要问人数，分配角色时要挂人和摘人。`sys_user_role` 在本模块，那边
   不直接写它。`assign_role` 会跳过已经挂着的人，重复授权不报错：前端把已授权的人再勾一次撞主键
   的话，操作者收到的是"授权失败"，可他要的结果本来就已经成立了。
-- `list_users(criteria)` 的 `UserListFilter` 带 `in_role` / `not_in_role` 两个筛选，角色模块
-  的已分配 / 未分配用户列表走的就是它。
+- `list_users(criteria, window)` 的 `UserListFilter` 带 `in_role` / `not_in_role` 两个筛选，
+  角色模块的已分配 / 未分配用户列表走的就是它。翻页另传 `PageWindow`，不揉进筛选条件：导出
+  要按同一套条件一页页扫完整张表，混在一起的话每翻一页都得把筛选条件整个复制一遍。
 - `assigned_post_ids(post_ids)` —— 这批岗位里还有人挂着的那几个。post 模块停用、删除岗位前
   要问它，`sys_user_post` 在本模块。回 id 集合不回人数：调用方只要知道"能不能动"。
 - `record_login(user_id, ip)` —— 记最后登录的 IP 和时间，自成一个事务。
@@ -174,6 +175,9 @@ select(User).where(User.del_flag == DelFlag.EXISTS)
   导不出东西。
 - **导出是本模块唯一不走 `R` 信封的响应**（xlsx 二进制没有信封可包）。端点写了
   `response_model=None` 并在 `responses` 里声明 content type，Swagger 上画的仍然是真实返回。
+- **导出不收分页参数。** 收的是 `UserFilterQuery`（`UserListQuery` 就是它加分页），导出的是
+  条件命中的全部数据。前端复用列表页的 query、照旧带着 current/size，会被忽略而不是 422。
+  要"只导这几行"得传一批显式的 id，靠列表页翻到第几页定位不可靠。
 - **一批一次查重、一次插入、一次提交**，失败明细带行号和原因回在响应体里。导入的 multipart
   请求体不进操作日志，这次导入发生了什么全靠这份响应体留痕。
 

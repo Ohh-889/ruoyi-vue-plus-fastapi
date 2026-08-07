@@ -26,3 +26,6 @@ LOCATION_MAX_LENGTH = 255
 BROWSER_MAX_LENGTH = 50
 OS_MAX_LENGTH = 50
 MESSAGE_MAX_LENGTH = 255
+
+# 导出时一次取多少行。取大了这一页的实体和转换结果同时压在内存里，取小了往返次数上去。
+EXPORT_PAGE_SIZE = 500

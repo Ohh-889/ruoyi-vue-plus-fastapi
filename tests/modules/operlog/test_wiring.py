@@ -3,30 +3,36 @@
 test_router.py 把 service 换成了替身，test_service.py 自己 new 出对象，两边都验不到
 api/deps.py 那几根线：少接一个它们照样全绿。
 
-只有认证被换掉（不起 redis），超管判定走真实实现。
+只有认证被换掉，缓存用 fakeredis，其余都是真实实现：超管判定、导出的字典文案都真跑一遍。
 """
 
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
+from io import BytesIO
 from pathlib import Path
 
 import pytest
+from fakeredis import FakeServer
 from fastapi.testclient import TestClient
+from python_calamine import load_workbook
 from sqlalchemy import create_engine, select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
+from app.api.deps import get_redis
 from app.core.tenant import DEFAULT_TENANT_ID
 from app.infra.db import Base, session_scope
 from app.main import app
 from app.modules.auth.api.deps import get_current_session
 from app.modules.auth.session import AuthSession
+from app.modules.dict.models import DictData
 from app.modules.operlog.models import OperLog
 from app.modules.user.constants import SUPER_ADMIN_ID
 from app.modules.user.models import User
+from tests.infra.redis.conftest import FakePrefixedRedis
 
 NORMAL_USER_ID = 7
 
@@ -48,6 +54,22 @@ def db_path(tmp_path: Path) -> Path:
                 User(id=NORMAL_USER_ID, tenant_id=DEFAULT_TENANT_ID, username="alice"),
                 a_row(1, title="用户管理", business_type=1),
                 a_row(2, title="角色管理", business_type=3),
+                DictData(
+                    id=1,
+                    tenant_id=DEFAULT_TENANT_ID,
+                    dict_sort=1,
+                    dict_label="删除",
+                    dict_value="3",
+                    dict_type="sys_oper_type",
+                ),
+                DictData(
+                    id=2,
+                    tenant_id=DEFAULT_TENANT_ID,
+                    dict_sort=1,
+                    dict_label="成功",
+                    dict_value="0",
+                    dict_type="sys_common_status",
+                ),
             ]
         )
         session.commit()
@@ -91,8 +113,12 @@ def wired_client(client: TestClient, db_path: Path) -> Iterator[TestClient]:
         async with AsyncSession(engine, expire_on_commit=False) as session:
             yield session
 
+    redis = FakePrefixedRedis(server=FakeServer(), key_prefix="test", decode_responses=True)
+
     app.dependency_overrides[session_scope] = override_session
     app.dependency_overrides[get_current_session] = lambda: as_user(SUPER_ADMIN_ID)
+    # 导出的字典文案要过 dict 模块的缓存，那一层认真进出 redis
+    app.dependency_overrides[get_redis] = lambda: redis
 
     yield client
 
@@ -148,6 +174,20 @@ def test_cleaning_really_empties_the_table(
 
     assert response.status_code == 200
     assert logs_in(db_path) == []
+
+
+def test_the_export_walks_the_real_chain_and_translates_the_codes(
+    wired_client: TestClient, v1_prefix: str
+) -> None:
+    """字典文案是从 dict 模块真查出来的，替身把那根线遮住了。"""
+    response = wired_client.post(f"{v1_prefix}/monitor/operlog/export", params={"businessType": 3})
+
+    assert response.status_code == 200, response.text
+    rows = list(load_workbook(BytesIO(response.content)).get_sheet_by_index(0).iter_rows())
+    assert rows[0][:3] == ["日志主键", "操作模块", "业务类型"]
+    assert [row[1] for row in rows[1:]] == ["角色管理"]
+    assert rows[1][2] == "删除"
+    assert rows[1][13] == "成功"
 
 
 def test_a_normal_account_cannot_reach_the_management_endpoints(

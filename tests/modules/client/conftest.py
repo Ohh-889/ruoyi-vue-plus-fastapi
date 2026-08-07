@@ -7,7 +7,7 @@ from sqlalchemy.pool import StaticPool
 from app.infra.db import Base
 from app.modules.client.models import Client
 from app.modules.client.repository import ClientRepository
-from app.modules.client.service import ClientService
+from app.modules.client.service import ClientAdminService, ClientService
 from app.shared.enums import Status
 
 # 种子数据里的 PC 端
@@ -22,6 +22,10 @@ async def session() -> AsyncIterator[AsyncSession]:
     就没了。
     """
     engine = create_async_engine("sqlite+aiosqlite://", poolclass=StaticPool)
+    # 关掉 RETURNING，让 sqlite 的写入行为和 MySQL 一致：服务端默认值在 INSERT 之后不会跟着
+    # 回来，用例要读就得自己回读。开着的话这一类问题在测试里全绿，一上 MySQL 就是
+    # MissingGreenlet。
+    engine.dialect.insert_returning = False
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
@@ -34,6 +38,11 @@ async def session() -> AsyncIterator[AsyncSession]:
 @pytest.fixture
 def service(session: AsyncSession) -> ClientService:
     return ClientService(ClientRepository(session))
+
+
+@pytest.fixture
+def admin(session: AsyncSession) -> ClientAdminService:
+    return ClientAdminService(session, ClientRepository(session))
 
 
 def make_client(

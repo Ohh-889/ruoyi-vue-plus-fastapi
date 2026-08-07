@@ -1,23 +1,55 @@
 # client
 
-授权客户端上下文。对应 RuoYi 的 `sys_client` 和 `ISysClientService`。
+授权客户端上下文。对应 RuoYi 的 `sys_client`、`ISysClientService` 和 `SysClientController`。
 
 一行 `sys_client` 是一个"端"：PC 后台、App、小程序各一行，各自开通哪些登录方式、令牌配多久、
-停不停用，都记在这一行上。当前有表结构和用例两层，还没有自己的 HTTP 接口。
+停不停用，都记在这一行上。
 
 ## 对外入口
 
-`service.py` 的 `ClientService`，外部模块只调它，不要 import `models.py` / `repository.py`：
+模块内两个 service，装配在模块根上的 `dependencies.py`（不是 `api/deps.py`：auth 模块要拿
+`ClientServiceDep`，跨模块 import 对方的 `api/` 是不允许的）。外部模块只调它们，不要 import
+`models.py` / `repository.py`：
 
-- `ensure_grant_allowed(client_id, grant_type)` —— 客户端存在、开通了这种授权类型、没被停用。
-  三条里任意一条不满足都抛异常，通过时不返回任何东西。
+- `ClientService.ensure_grant_allowed(client_id, grant_type)` —— 客户端存在、开通了这种授权
+  类型、没被停用。三条里任意一条不满足都抛异常，通过时返回这个端是谁。调用方是
+  `app/modules/auth/`（登录）。
+- `ClientService` 的 `list_clients` / `get` / `iter_export_pages` —— 客户端管理页的查询。
+- `ClientAdminService` —— 客户端管理的增删改，一次调用一个事务。
 
-现在的调用方是 `app/modules/auth/`（登录）。客户端管理的增删改查随后台管理一起做。
+HTTP 接口在 `api/v1/routes.py`，路径和 RuoYi 的 `/system/client` 一一对应：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/system/client/list` | 分页列表 |
+| POST | `/system/client/export` | 导出 xlsx |
+| GET | `/system/client/{id}` | 详情 |
+| POST | `/system/client` | 新增 |
+| PUT | `/system/client` | 修改 |
+| PUT | `/system/client/changeStatus` | 状态修改，按 clientId 定位 |
+| DELETE | `/system/client/{ids}` | 批量软删除 |
+
+权限点模块接入之前，这几条都由超级管理员门禁（`SuperAdminDep`）代管。
+
+## client_id 是怎么来的
+
+新增时按 RuoYi 的算法算出来：`md5(clientKey + clientSecret)`。请求体不收 `clientId`，让调用
+方指定的话，两个端可以拿同一串登录，登录时取到哪一行全看数据库的心情。
+
+**修改不重算。** 改了 key 或秘钥，`client_id` 保持新增时那一串：已经装出去的端拿的就是它，
+跟着变等于让它们下一次登录全部被拒。所以这一列只在新增的那一刻和 key、秘钥有关系，之后是一个
+不透明的标识。
+
+客户端 key 全表唯一（RuoYi 的 `checkClickKeyUnique`），重复时 409。软删除掉的行不占用 key。
 
 ## grant_type 存成逗号分隔的字符串
 
 一个端可以开通多种登录方式，种子数据里 PC 是 `password,social`，App 是 `password,sms,social`。
 形状跟着 RuoYi 走，改成关联表就和存量数据、前端提交的格式都对不上了。
+
+接口收的是 `grantTypeList` 数组（和 RuoYi 的 SysClientBo 一致），拼接在 `ClientAdminService`
+里做。每一项都按 `^[a-z][a-z0-9_]*$` 卡格式：混进逗号或空白的话，存下来那一行会被
+`Client.grant_types` 切成谁也匹配不上的碎片，而且只有登录时才发现。
 
 **这一列决定的是"这个端开通了什么"，不是"服务端实现了什么"。** 后者在
 `app/modules/auth/constants.py` 的 `GrantType`，两者都满足才登得进来。所以给 PC 端开邮箱
@@ -30,25 +62,39 @@
 
 `models.py` 上一条：`Client.ensure_grant_allowed(grant_type)` —— 没开通抛
 `GrantTypeNotAllowed`，停用抛 `ClientDisabled`。查不到那行是 `ClientService` 抛的
-`ClientNotFound`，因为没有行也就没有实体。
+`ClientNotFound`，因为没有行也就没有实体。写那一路的两条在 `ClientAdminService`：key 唯一
+（`ClientKeyDuplicated`）、要改的行得在（`ClientRecordNotFound`）。
 
-前两个异常对外是**同一句话**（"客户端认证类型异常"，400）。分开写的话，拿一堆 client_id 挨个
-发一次登录，就能把这个部署开了哪些端、每个端开通了哪些登录方式全问出来。是哪一种只写进异常
-消息，进日志不进响应。停用是 403：请求本身没毛病，是这个端被管理员停了，换参数重发也没用。
+登录路上的三个异常对外都很含糊：`ClientNotFound` 和 `GrantTypeNotAllowed` 共用一句
+"客户端认证类型异常"（400）。分开写的话，拿一堆 client_id 挨个发一次登录，就能把这个部署开了
+哪些端、每个端开通了哪些登录方式全问出来。是哪一种只写进异常消息，进日志不进响应。停用是
+403：请求本身没毛病，是这个端被管理员停了，换参数重发也没用。
+
+管理接口的 `ClientRecordNotFound` 就直说 404 了：那些接口只有超管进得来，含糊回一句只会让人
+以为自己删成功了。
+
+## 和 RuoYi 的差异
+
+- **列表不支持按客户端秘钥筛。** RuoYi 的 `buildQueryWrapper` 有这么一条等值条件，但管理页
+  没有这个输入框，留着等于给出一个能逐个验证秘钥猜测的接口。前端照旧带这个参数不报错，不生效。
+- **批量删除有一条不存在就整批都不删**（RuoYi 静默跳过）。批量删是从列表页勾出来的，勾中的行
+  已经不在库里说明这一页的数据过期了，静默成功会让操作者以为自己删掉了别的东西。
+- **导出的"授权类型"这一列有内容。** RuoYi 的 `queryList` 没像列表那样把 `grantType` 切开，
+  它那边导出来这一列是空的。
 
 ## 已知缺口
 
-- **没有接口层。** 客户端的增删改查、启用停用都还没做，只能直接改库或者跑迁移。
-- **`client_secret` 从来没被校验过。** 表里存着明文的 `pc123` / `app123`，登录只认 `client_id`。
-  真正要用它得先定下这是哪一种协议（OAuth2 client credentials？签名？），并且不能明文存。
-- **`active_timeout` / `timeout` 两列没人读。** 令牌有效期目前是全局配置
-  （`AUTH_ACCESS_TOKEN_EXPIRE_MINUTES` / `AUTH_REFRESH_TOKEN_EXPIRE_DAYS`），不按端区分。
-  要按端配，得让 auth 在签发时拿到这两个值。
-- **`device_type` 没人读。** 在线会话列表（`auth/api/v1/schemas/user_online.py` 的 `UserOnline.deviceType`）要显示
-  它，现在填不出来：会话里没记是哪个端登的。
-- **停用一个端不会立刻踢下线。** 登录时查一次，之后会话躺在 redis 里不再校验，续签也不查
+- **`client_secret` 从来没被校验过。** 表里存的是明文（`pc123` / `app123`），登录只认
+  `client_id`，管理接口和导出文件也照原样把它交出去（和 RuoYi 的 SysClientVo 一致）。真正要用
+  它得先定下这是哪一种协议（OAuth2 client credentials？签名？），并且不能明文存。
+- **`active_timeout` / `timeout` 两列没人读。** 接口收得下、存得进，但令牌有效期目前是全局配置
+  （`AUTH_ACCESS_TOKEN_EXPIRE_MINUTES` / `AUTH_REFRESH_TOKEN_EXPIRE_DAYS`），不按端区分。要按端
+  配，得让 auth 在签发时拿到这两个值。取值允许 -1（永不过期，沿用 sa-token 的约定），同样还没人读。
+- **`device_type` 没人读。** 在线会话列表（`auth/api/v1/schemas/user_online.py` 的
+  `UserOnline.deviceType`）要显示它，现在填不出来：会话里没记是哪个端登的。
+- **停用或删除一个端不会立刻踢下线。** 登录时查一次，之后会话躺在 redis 里不再校验，续签也不查
   （auth 的会话里没存 client_id）。最长会多撑一个刷新令牌的有效期。
-- **客户端 id 没建唯一索引**，沿用 RuoYi 的表结构。重复的行会被 `find_by_client_id` 随机取到
-  一行。
+- **客户端 id 没建唯一索引**，沿用 RuoYi 的表结构。应用侧靠 key 唯一 + 生成算法保证不重，直接
+  改库塞进两行同 id 的话，`find_by_client_id` 会随机取到一行。
 - `54dee4ab8dd7_seed_initial_clients.py` 初始化 PC 和 App 两个端，`client_id` 和 RuoYi 的种子
-  数据一致。
+  数据一致（那两串是 RuoYi 手写进 SQL 的，不是用上面那个算法算出来的）。

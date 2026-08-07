@@ -21,6 +21,7 @@ from app.infra.sms import SMS_ERROR_MAPPINGS, get_sms_sender
 from app.modules.auth.exceptions import AUTH_ERROR_MAPPINGS
 from app.modules.captcha.exceptions import CAPTCHA_ERROR_MAPPINGS
 from app.modules.client.exceptions import CLIENT_ERROR_MAPPINGS
+from app.modules.config.exceptions import CONFIG_ERROR_MAPPINGS
 from app.modules.dept.exceptions import DEPT_ERROR_MAPPINGS
 from app.modules.dict.exceptions import DICT_ERROR_MAPPINGS
 from app.modules.emailcode.exceptions import EMAIL_CODE_ERROR_MAPPINGS
@@ -84,6 +85,7 @@ register_error_mappings(ORDER_ERROR_MAPPINGS)
 register_error_mappings(MAIL_ERROR_MAPPINGS)
 register_error_mappings(USER_ERROR_MAPPINGS)
 register_error_mappings(DEPT_ERROR_MAPPINGS)
+register_error_mappings(CONFIG_ERROR_MAPPINGS)
 register_error_mappings(DICT_ERROR_MAPPINGS)
 register_error_mappings(MENU_ERROR_MAPPINGS)
 register_error_mappings(NOTICE_ERROR_MAPPINGS)

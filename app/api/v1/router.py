@@ -7,6 +7,7 @@ from app.modules.auth.api.v1.routes import router as auth_router
 from app.modules.cache.api.v1.routes import router as cache_router
 from app.modules.captcha.api.v1.routes import router as captcha_router
 from app.modules.client.api.v1.routes import router as client_router
+from app.modules.config.api.v1.routes import router as config_router
 from app.modules.dept.api.v1.routes import router as dept_router
 from app.modules.dict.api.v1.routes import router as dict_router
 from app.modules.logininfor.api.v1.routes import router as logininfor_router
@@ -29,6 +30,7 @@ router.include_router(auth_router)
 router.include_router(cache_router)
 router.include_router(captcha_router)
 router.include_router(client_router)
+router.include_router(config_router)
 router.include_router(dept_router)
 router.include_router(dict_router)
 router.include_router(logininfor_router)

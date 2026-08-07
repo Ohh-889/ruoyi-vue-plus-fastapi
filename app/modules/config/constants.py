@@ -1,0 +1,39 @@
+"""参数配置模块使用的固定取值和长度上限。"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from enum import StrEnum
+
+
+class ConfigType(StrEnum):
+    """系统内置标记。取值和字典 sys_yes_no 一致，导出时靠它翻译成"是 / 否"。
+
+    内置参数是随初始化数据一起装进来的，代码会按键名读它们，所以删不掉；键值照常允许改。
+    """
+
+    BUILTIN = "Y"
+    CUSTOM = "N"
+
+
+# 新增和修改时允许的键名格式：字母开头，往后是字母、数字、点、下划线和连字符。
+# 键名会拼进 redis 的缓存 key，放开 `*` 和 `?` 会让按模式清缓存那条路径误伤别的 key。
+# 只卡写入，按键名查询那条不卡：接管一个已经装了怪键名的库时，那些参数仍然读得出来。
+CONFIG_KEY_PATTERN = r"^[A-Za-z][A-Za-z0-9._-]*$"
+
+# 参数在 redis 里的命名空间，真实 key 还会带上客户端的全局前缀。
+# 不用 global 开头：参数是登录之后才读的业务数据，各租户可以配不同的值，必须隔离。
+CACHE_NAMESPACE = "config"
+
+# 缓存的兜底过期时间。写入路径每次都会主动失效，这个 TTL 只在失效漏掉时兜底（比如进程在
+# 提交之后、失效之前被杀）。给得短会让参数白查库，给得长会让一次漏掉的失效拖很久。
+CACHE_TTL = timedelta(hours=12)
+
+# 导出时一次从库里取多少行。整张表不同时进内存，代价是页数多一点。
+EXPORT_PAGE_SIZE = 500
+
+# 长度上限和建表时的列宽一致，改一个要两处一起改。
+CONFIG_NAME_MAX_LENGTH = 100
+CONFIG_KEY_MAX_LENGTH = 100
+CONFIG_VALUE_MAX_LENGTH = 500
+REMARK_MAX_LENGTH = 500

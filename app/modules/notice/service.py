@@ -18,7 +18,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.pagination import PageResult, PageWindow
 from app.core.tenant import get_current_tenant_id
 from app.infra.realtime import send_to_all
-from app.modules.notice.constants import NOTICE_TYPE_LABELS, NoticeStatus, NoticeType
+from app.modules.notice.constants import (
+    NOTICE_PUBLISHED,
+    NOTICE_TYPE_LABELS,
+    NoticeStatus,
+    NoticeType,
+)
 from app.modules.notice.exceptions import NoticeNotFound
 from app.modules.notice.listing import NoticeCriteria
 from app.modules.notice.models import Notice
@@ -156,7 +161,11 @@ class NoticeService:
             return
         text = f"[{NOTICE_TYPE_LABELS[draft.notice_type]}] {draft.notice_title}"
         try:
-            await send_to_all(text, tenant_id=get_current_tenant_id())
+            await send_to_all(
+                text,
+                message_type=NOTICE_PUBLISHED,
+                tenant_id=get_current_tenant_id(),
+            )
         except Exception:
             logger.exception("公告推送失败：%s", text)
 

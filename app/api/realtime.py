@@ -64,6 +64,7 @@ def principal(session: AuthSession) -> RealtimePrincipal:
         user_id=session.user_id,
         tenant_id=session.tenant_id,
         expires_at=session.expires_at,
+        dept_id=session.dept_id,
     )
 
 

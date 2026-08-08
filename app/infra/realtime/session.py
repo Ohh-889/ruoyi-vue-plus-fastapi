@@ -28,9 +28,17 @@ class RealtimePrincipal:
     的内容推给 B 租户的在线用户。
     """
 
+    # 注册表按它索引连接，投递也只认它。
     user_id: int
+    # 群发按它收口，见 ConnectionRegistry.broadcast。
     tenant_id: str
+    # 这张令牌什么时候到点。消息循环拿它精确掐断，不等下一次复核。
     expires_at: datetime
+    # 审计列 create_dept 记的是它。上行消息要写库时得靠它把审计上下文补齐，可选是因为加这个
+    # 字段之前签发的会话里没有。
+    dept_id: int | None = None
 
 
+# 复核回调。返回最新的身份，或者抛上面那两种异常之一。由接口层用握手时那张令牌闭包好，
+# 所以这一层不需要知道令牌长什么样。
 SessionValidator = Callable[[], Awaitable[RealtimePrincipal]]

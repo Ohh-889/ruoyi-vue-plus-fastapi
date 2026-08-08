@@ -20,6 +20,9 @@ NOTICE_TYPE_LABELS = {
     NoticeType.ANNOUNCEMENT: "公告",
 }
 
+# 新公告推送在实时协议上的类型，前端按它决定渲染成什么。跨仓库契约，改一个字两边要一起发版。
+NOTICE_PUBLISHED = "notice.announcement.published"
+
 
 class NoticeStatus(StrEnum):
     """公告状态。取值范围和 `Status` 一样，含义不同：这里是正常/关闭，不是启用/停用。

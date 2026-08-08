@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from app.config import get_settings
 from app.core.response import R
 from app.infra.realtime import send_to_user
+from app.infra.realtime.constants import DEBUG_PUSHED
 from app.modules.auth.api.deps import CurrentUserDep
 
 router = APIRouter(prefix="/websocket", tags=["websocket"])
@@ -55,6 +56,7 @@ async def push_to_current_user(
     local_connections = await send_to_user(
         session.user_id,
         body.model_dump(),
+        message_type=DEBUG_PUSHED,
         msg="消息已发布",
     )
     return R.ok(

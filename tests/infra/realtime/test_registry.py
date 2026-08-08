@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 
@@ -10,6 +11,7 @@ from app.infra.realtime import (
     ConnectionSendError,
     OutboundBufferFull,
     OutboundMessageTooLarge,
+    encode_message,
 )
 from app.infra.realtime.constants import POLICY_VIOLATION, REALTIME_TOPIC, TRY_AGAIN_LATER
 from app.infra.websocket.constants import PING, PONG
@@ -63,6 +65,33 @@ async def test_two_transports_of_the_same_user_share_one_registry() -> None:
 
     assert websocket.messages == ["hello"]
     assert sse.messages == ["hello"]
+
+
+async def test_both_transports_of_one_user_receive_the_same_msg_id() -> None:
+    """前端为不同用途同时挂 WebSocket 和 SSE 时，靠 msg_id 认出重复的那条。
+
+    两条连接收到的必须是同一个 id。send_to_users 只调 encode_message 一次就是为了这个，
+    改成每条连接各编码一遍会退化成两个 id，前端把一条消息当成两条。
+    """
+    registry = ConnectionRegistry()
+    websocket = FakeSink()
+    sse = FakeSink()
+    await registry.connect(
+        websocket,  # type: ignore[arg-type]
+        7,
+        tenant_id=DEFAULT_TENANT_ID,
+        transport="websocket",
+    )
+    await registry.connect(
+        sse,  # type: ignore[arg-type]
+        7,
+        tenant_id=DEFAULT_TENANT_ID,
+        transport="sse",
+    )
+
+    await registry.send_to_user(7, encode_message("message.direct.created", {"content": "hello"}))
+
+    assert json.loads(websocket.messages[0])["msg_id"] == json.loads(sse.messages[0])["msg_id"]
 
 
 async def test_every_connection_gets_its_own_generated_id() -> None:

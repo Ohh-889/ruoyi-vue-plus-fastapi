@@ -8,11 +8,13 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.api.deps import get_publisher
+from app.api.deps import get_inbound_dispatcher
 from app.api.websocket import router as websocket_router
 from app.api.websocket import websocket_endpoint
 from app.config import get_settings
 from app.core.codes import Code
+from app.infra.realtime import InboundDispatcher, InboundMessage
+from app.infra.realtime.constants import MESSAGE_ERROR
 from app.infra.websocket.constants import INTERNAL_ERROR, POLICY_VIOLATION
 from app.modules.auth.api.deps import get_auth_service
 from app.modules.auth.exceptions import ClientIdMismatch, NotAuthenticated
@@ -165,29 +167,158 @@ async def test_a_disallowed_origin_is_closed_with_a_policy_violation(
     assert reason == "Origin 不在允许列表"
 
 
-def test_the_publisher_and_manager_can_be_swapped_through_dependency_overrides() -> None:
-    """设施走 Depends 而不是直接 import，测试才能换成替身而不去 monkeypatch 模块属性。"""
-    published: list[tuple[list[int], object]] = []
+TYPE = "message.direct.send"
+COMMAND = {"id": "c_001", "type": TYPE, "data": {"recipients": [42], "body": {"content": "hi"}}}
 
-    async def recording_publish(user_ids, data: object, *, msg: str = "ok") -> int:
-        published.append((list(user_ids), data))
-        return 1
 
+def _app_with_handler(handler, message_type: str = TYPE) -> FastAPI:
     app = FastAPI()
     app.include_router(websocket_router)
     app.dependency_overrides[get_auth_service] = lambda: _StubAuthService(_session())
-    app.dependency_overrides[get_publisher] = lambda: recording_publish
+    dispatcher = InboundDispatcher()
+    dispatcher.register(message_type, handler)
+    app.dependency_overrides[get_inbound_dispatcher] = lambda: dispatcher
+    return app
+
+
+def test_a_command_reaches_the_handler_registered_for_its_type() -> None:
+    """设施走 Depends 而不是直接 import，测试才能换成替身而不去 monkeypatch 模块属性。"""
+    received: list[InboundMessage] = []
+
+    async def recording_handler(message: InboundMessage) -> None:
+        received.append(message)
+
+    app = _app_with_handler(recording_handler)
 
     with TestClient(app) as client:
         with client.websocket_connect(
             f"{get_settings().websocket_path}?Authorization=ok&clientid=web"
         ) as websocket:
             assert json.loads(websocket.receive_text())["code"] == Code.CONNECTED
-            websocket.send_json({"content": "hello"})
+            websocket.send_json(COMMAND)
+            # 下一条必须是 pong 而不是刚发的那条：服务端不再把上行消息回发给客户端
             websocket.send_text("ping")
             assert websocket.receive_text() == "pong"
 
-    assert published == [([42], {"content": "hello"})]
+    assert len(received) == 1
+    assert received[0].type == TYPE
+    assert received[0].request_id == "c_001"
+    assert received[0].data == {"recipients": [42], "body": {"content": "hi"}}
+    assert received[0].user_id == 42
+    assert received[0].tenant_id == "000000"
+
+
+def test_a_reply_carries_the_result_type_and_the_request_id() -> None:
+    """客户端并发发两条命令时靠 request_id 对上回执，靠不了发送顺序。"""
+
+    async def replying_handler(message: InboundMessage) -> None:
+        await message.reply({"message_id": "m1"})
+
+    app = _app_with_handler(replying_handler)
+
+    with TestClient(app) as client:
+        with client.websocket_connect(
+            f"{get_settings().websocket_path}?Authorization=ok&clientid=web"
+        ) as websocket:
+            websocket.receive_text()
+            websocket.send_json(COMMAND)
+            result = json.loads(websocket.receive_text())
+
+            assert result["type"] == "message.direct.send.result"
+            assert result["request_id"] == "c_001"
+            assert result["data"] == {"message_id": "m1"}
+
+
+def test_an_unregistered_type_is_rejected_without_dropping_the_connection() -> None:
+    """客户端发错一条不代表这条连接坏了，前端通常还挂着通知在同一条连接上。"""
+
+    async def never(message: InboundMessage) -> None:
+        raise AssertionError("不该被调用")
+
+    app = _app_with_handler(never)
+
+    with TestClient(app) as client:
+        with client.websocket_connect(
+            f"{get_settings().websocket_path}?Authorization=ok&clientid=web"
+        ) as websocket:
+            websocket.receive_text()
+            websocket.send_json({"id": "c_9", "type": "nobody.claims.this", "data": {}})
+            error = json.loads(websocket.receive_text())
+            websocket.send_text("ping")
+
+            assert error["type"] == MESSAGE_ERROR
+            assert error["code"] == "400"
+            assert error["request_id"] == "c_9"
+            assert websocket.receive_text() == "pong"
+
+
+def test_a_command_is_not_echoed_back_to_the_sender() -> None:
+    """回归：上行消息曾被原样投给该用户的全部在线连接，含他自己这条和他的 SSE 连接。"""
+
+    async def silent_handler(message: InboundMessage) -> None:
+        return None
+
+    app = _app_with_handler(silent_handler)
+
+    with TestClient(app) as client:
+        with client.websocket_connect(
+            f"{get_settings().websocket_path}?Authorization=ok&clientid=web"
+        ) as websocket:
+            websocket.receive_text()
+            websocket.send_json(COMMAND)
+            websocket.send_text("ping")
+
+            assert websocket.receive_text() == "pong"
+
+
+def test_a_failing_handler_reports_an_error_and_keeps_the_connection() -> None:
+    """一条消息处理失败不该断开连接，否则前端会当成网络故障进入重连退避。"""
+
+    async def failing_handler(message: InboundMessage) -> None:
+        raise RuntimeError("用例炸了")
+
+    app = _app_with_handler(failing_handler)
+
+    with TestClient(app) as client:
+        with client.websocket_connect(
+            f"{get_settings().websocket_path}?Authorization=ok&clientid=web"
+        ) as websocket:
+            websocket.receive_text()
+            websocket.send_json(COMMAND)
+            error = json.loads(websocket.receive_text())
+            websocket.send_text("ping")
+
+            assert error["type"] == MESSAGE_ERROR
+            assert error["code"] == "500"
+            assert error["msg"] == "消息处理失败"
+            assert websocket.receive_text() == "pong"
+
+
+@pytest.mark.parametrize(
+    "frame",
+    [
+        "[1, 2]",
+        "not json at all",
+        '{"data": {}}',
+        '{"type": "", "data": {}}',
+    ],
+)
+def test_a_frame_that_is_not_a_typed_envelope_never_reaches_a_handler(frame: str) -> None:
+    async def never(message: InboundMessage) -> None:
+        raise AssertionError("不该被调用")
+
+    app = _app_with_handler(never)
+
+    with TestClient(app) as client:
+        with client.websocket_connect(
+            f"{get_settings().websocket_path}?Authorization=ok&clientid=web"
+        ) as websocket:
+            websocket.receive_text()
+            websocket.send_text(frame)
+            error = json.loads(websocket.receive_text())
+
+            assert error["type"] == MESSAGE_ERROR
+            assert error["code"] == "400"
 
 
 def test_the_endpoint_is_registered_on_the_configured_path() -> None:

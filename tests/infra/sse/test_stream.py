@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 
+from app.infra.realtime.constants import CONNECTION_CLOSED
 from app.infra.sse.stream import (
     SSE_HEADERS,
     format_close,
@@ -32,10 +33,11 @@ def test_the_close_event_carries_the_code_the_frontend_branches_on() -> None:
     frame = format_close(1008, "登录状态已失效")
 
     assert frame.startswith("event: close\ndata: ")
-    assert json.loads(frame.removeprefix("event: close\ndata: ").strip()) == {
-        "code": 1008,
-        "reason": "登录状态已失效",
-    }
+
+    envelope = json.loads(frame.removeprefix("event: close\ndata: ").strip())
+
+    assert envelope["type"] == CONNECTION_CLOSED
+    assert envelope["data"] == {"code": 1008, "reason": "登录状态已失效"}
 
 
 def test_buffering_is_turned_off_for_proxies() -> None:

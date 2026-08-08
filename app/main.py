@@ -27,6 +27,8 @@ from app.modules.dict.exceptions import DICT_ERROR_MAPPINGS
 from app.modules.emailcode.exceptions import EMAIL_CODE_ERROR_MAPPINGS
 from app.modules.logininfor.exceptions import LOGIN_INFO_ERROR_MAPPINGS
 from app.modules.menu.exceptions import MENU_ERROR_MAPPINGS
+from app.modules.message.dependencies import register_message_handlers
+from app.modules.message.exceptions import MESSAGE_ERROR_MAPPINGS
 from app.modules.notice.exceptions import NOTICE_ERROR_MAPPINGS
 from app.modules.operlog.exceptions import OPER_LOG_ERROR_MAPPINGS
 from app.modules.operlog.sink import DbSink
@@ -37,12 +39,15 @@ from app.modules.smscode.exceptions import SMS_CODE_ERROR_MAPPINGS
 from app.modules.tenant.exceptions import TENANT_ERROR_MAPPINGS
 from app.modules.user.exceptions import USER_ERROR_MAPPINGS
 
-# Uvicorn 默认只配置 uvicorn.* logger，app.* 会继承根 logger 的 WARNING，导致业务 INFO
-# 日志全部被过滤。根 logger 保持 WARNING 避免第三方库刷屏，只单独开启本项目的 INFO。
-logging.basicConfig(level=logging.WARNING)
-logging.getLogger("app").setLevel(logging.INFO)
-
 settings = get_settings()
+
+# Uvicorn 默认只配置 uvicorn.* logger，app.* 会继承根 logger 的 WARNING，导致业务日志全部
+# 被过滤。根 logger 保持 WARNING 避免第三方库刷屏，只单独开本项目这一档（LOG_LEVEL）。
+#
+# 根 logger 的 WARNING 不会挡住 app 的 DEBUG：过滤发生在产生记录的那个 logger 上，之后只看
+# handler 的级别，祖先 logger 的级别不再参与判断。
+logging.basicConfig(level=logging.WARNING)
+logging.getLogger("app").setLevel(settings.log_level)
 
 
 @asynccontextmanager
@@ -99,7 +104,14 @@ register_error_mappings(EMAIL_CODE_ERROR_MAPPINGS)
 register_error_mappings(SMS_ERROR_MAPPINGS)
 register_error_mappings(SMS_CODE_ERROR_MAPPINGS)
 register_error_mappings(RATE_LIMIT_ERROR_MAPPINGS)
+register_error_mappings(MESSAGE_ERROR_MAPPINGS)
 register_exception_handlers(app)
+
+# 上行命令的装配：谁认领哪种 type。
+#
+# 和上面的异常映射一样放在 import 期而不是 lifespan：这两张表都是进程级的，而 lifespan
+# 在测试里会随每个 TestClient 跑一遍，重复登记会撞上 DuplicateHandler。
+register_message_handlers()
 
 
 app.include_router(router, prefix=settings.api_prefix)

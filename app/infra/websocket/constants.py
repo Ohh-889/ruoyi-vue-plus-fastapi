@@ -13,7 +13,8 @@ from app.infra.realtime.constants import (
     TRY_AGAIN_LATER,
 )
 
-# 前端心跳命令及服务端响应。
+# 前端心跳命令及服务端响应。都是纯文本，不套信封：每几十秒一个来回，套一层 JSON 只是白烧
+# 带宽和解析。SSE 那边没有对应的东西，它是单向的，心跳只能由服务端发注释行。
 PING = "ping"
 PONG = "pong"
 

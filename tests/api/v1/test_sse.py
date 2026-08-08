@@ -98,7 +98,7 @@ def test_push_publishes_to_the_current_user(
 ) -> None:
     published: list[tuple[int, object, str]] = []
 
-    async def fake_send(user_id: int, data: object, *, msg: str = "ok") -> int:
+    async def fake_send(user_id: int, data: object, *, message_type: str, msg: str = "ok") -> int:
         published.append((user_id, data, msg))
         return 2
 

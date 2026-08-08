@@ -32,24 +32,37 @@ class ConnectionRegistry:
     """
 
     def __init__(self) -> None:
+        # user_id -> connection_id -> 连接。分两层是为了让 disconnect 能按 connection_id
+        # 精确删除：平铺成 user_id -> 连接列表的话，摘除要靠对象相等或者线性查找，
+        # 旧连接的清理回调有机会误删刚建立的新连接。
         self._connections: dict[int, dict[str, ManagedConnection]] = {}
+        # 只护这两层字典的读写，不覆盖发送。发送要 await，持锁发送会让一个慢客户端
+        # 堵住进程里所有的连接登记和摘除。
         self._lock = asyncio.Lock()
 
     async def connect(
         self,
+        # 这条连接怎么把文本交出去。WebSocketSink 或 SseSink，注册表不关心是哪个。
         sink: ConnectionSink,
         user_id: int,
         *,
         tenant_id: str,
+        # "websocket" / "sse"。只进日志和写协程的名字，不参与寻址 —— 投递按人找连接。
         transport: str,
+        # 单条消息交给传输端的超时。超了算慢客户端，这条连接会被踢掉。
         send_timeout: float = 10.0,
+        # 等待发送的消息累计字节上限，背压的主闸。
         buffer_size_limit: int = 64_000,
+        # 等待发送的消息条数上限。和字节数双限制：几万条小消息也能撑爆内存。
         queue_size_limit: int = 100,
     ) -> ManagedConnection:
-        """登记一条连接。
+        """登记一条连接。调用方拿到 ManagedConnection 之后才能往它上面发东西。
 
         `tenant_id` 没有默认值：漏传的连接收不到本租户的群发，而那种漏投不会报错，只会变成
         "有的人收得到有的人收不到"，从日志里看不出来。
+
+        `sink.open()` 在登记之前调：WebSocket 要先 accept 才能收发，而没 accept 的连接
+        进了注册表就会被群发挑中、然后发失败。
         """
         await sink.open()
         connection = ManagedConnection(
@@ -70,6 +83,8 @@ class ConnectionRegistry:
         self,
         connection: ManagedConnection,
         *,
+        # 给了就顺带关闭传输端并把这个码送到前端；不给只摘表、停写协程。
+        # 客户端自己断开的场景用 None：socket 已经没了，再发关闭帧只会抛异常。
         code: int | None = None,
         reason: str = "",
     ) -> None:
@@ -93,6 +108,7 @@ class ConnectionRegistry:
         self,
         user_id: int,
         *,
+        # 默认 1008，前端拿到它会停止重连。要让前端换令牌重连就传 TOKEN_STALE。
         code: int = POLICY_VIOLATION,
         reason: str = "",
     ) -> int:
@@ -119,10 +135,20 @@ class ConnectionRegistry:
             return set(self._connections)
 
     async def has_user(self, user_id: int) -> bool:
+        """这个人在本进程有没有连接。同样只是瞬时快照，别拿它做"发之前先判断"。
+
+        判断完到真的发之间连接可能已经断了，而 send_to_user 对没有连接的用户本来就是
+        安全的（返回 0），先判断只是多一次加锁。
+        """
         async with self._lock:
             return bool(self._connections.get(user_id))
 
     async def connection_count(self, user_id: int | None = None) -> int:
+        """连接条数。给了 user_id 数这个人的，不给数本进程全部。
+
+        一个人可能有多条（多设备、多标签页、WebSocket 和 SSE 各一条），所以这个数
+        不等于在线人数。
+        """
         async with self._lock:
             if user_id is not None:
                 return len(self._connections.get(user_id, {}))
@@ -148,6 +174,11 @@ class ConnectionRegistry:
         return await self._send(connections, message)
 
     async def close_all(self) -> None:
+        """应用关闭时清空整张表。在 lifespan 里由 close_realtime 调。
+
+        先清表再关连接，两步之间新来的 connect 不会被这次关闭波及（它会登记进已经清空的
+        字典，然后正常存活到进程真的退出）。
+        """
         async with self._lock:
             connections = [
                 connection
@@ -164,7 +195,12 @@ class ConnectionRegistry:
         )
 
     async def _snapshot(
-        self, user_id: int | None = None, *, tenant_id: str | None = None
+        self,
+        # 给了就只取这个人的连接（定向投递）；不给取全部（群发）。
+        user_id: int | None = None,
+        *,
+        # 群发时限定租户。只在 user_id 为空时起作用。
+        tenant_id: str | None = None,
     ) -> list[ManagedConnection]:
         """把目标连接拷成列表，让后续的发送可以在锁外进行。
 
@@ -212,6 +248,7 @@ class ConnectionRegistry:
         return len(connections) - len(failed)
 
     async def _handle_failure(self, connection: ManagedConnection, error: BaseException) -> None:
+        """一条连接发失败之后怎么办。按责任方分两种，不能混。"""
         if isinstance(error, OutboundMessageTooLarge):
             # 服务端推了超预算的消息，连接本身是好的。踢掉它等于把服务端的 bug 转嫁成
             # 一次全员掉线，而重连之后同样发不出去。

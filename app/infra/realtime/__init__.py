@@ -13,7 +13,25 @@ from app.infra.realtime.connection import (
     OutboundBufferFull,
     OutboundMessageTooLarge,
 )
-from app.infra.realtime.models import RealtimeDelivery, encode_message, encode_ready
+from app.infra.realtime.dispatcher import (
+    DuplicateHandler,
+    InboundDispatcher,
+    UnsupportedMessageType,
+    get_dispatcher,
+    set_dispatcher,
+)
+from app.infra.realtime.inbound import (
+    InboundCommand,
+    InboundHandler,
+    InboundMessage,
+    Reply,
+)
+from app.infra.realtime.models import (
+    RealtimeDelivery,
+    RealtimeEnvelope,
+    encode_message,
+    encode_ready,
+)
 from app.infra.realtime.registry import ConnectionRegistry
 from app.infra.realtime.runtime import (
     close_realtime,
@@ -36,20 +54,30 @@ __all__ = [
     "ConnectionSendError",
     "ConnectionSink",
     "CredentialStale",
+    "DuplicateHandler",
+    "InboundCommand",
+    "InboundDispatcher",
+    "InboundHandler",
+    "InboundMessage",
     "ManagedConnection",
     "OutboundBufferFull",
     "OutboundMessageTooLarge",
     "RealtimeDelivery",
+    "RealtimeEnvelope",
     "RealtimePrincipal",
+    "Reply",
     "SessionInvalid",
     "SessionValidator",
+    "UnsupportedMessageType",
     "close_realtime",
     "encode_message",
     "encode_ready",
+    "get_dispatcher",
     "get_registry",
     "send_to_all",
     "send_to_user",
     "send_to_users",
+    "set_dispatcher",
     "set_registry",
     "start_realtime",
 ]

@@ -3,7 +3,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -12,6 +12,21 @@ class Settings(BaseSettings):
     app_env: str = "development"
     app_debug: bool = False
     api_prefix: str = "/api"
+
+    # 本项目 `app.*` 日志的级别。根 logger 固定 WARNING，第三方库不受这里影响。
+    #
+    # `uvicorn --log-level` 管不到这一档：它只配 `uvicorn.*` 那几个 logger，业务日志的级别
+    # 由这里说了算。
+    #
+    # DEBUG 会额外打出 WebSocket 心跳、redis 回环跳过这类每条连接每几十秒一次的细节，只在本地
+    # 排查用；生产开着会把真正的故障淹掉。SQL 是独立开关，见 `database_echo`。
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
+
+    @field_validator("log_level", mode="before")
+    @classmethod
+    def _normalize_log_level(cls, value: object) -> object:
+        # 允许 LOG_LEVEL=debug 这种写法，不然大小写写错要在启动时才炸
+        return value.upper() if isinstance(value, str) else value
 
     # 驱动固定 asyncmy（异步）。charset 必须是 utf8mb4：MySQL 的 utf8 只有 3 字节，
     # 存 emoji 和部分生僻字会直接报错。
@@ -109,8 +124,9 @@ class Settings(BaseSettings):
     # 这个部署是不是多租户。默认关闭：关着时 GET /auth/tenant/list 只回一个
     # tenant_enabled=false，前端不显示租户下拉框，所有人都登默认租户。
     #
-    # 它同时控制数据隔离：开着时 app/infra/db/scoping.py 会给每条 ORM 查询自动补
-    # tenant_id 条件，关着时不补——单租户部署里所有数据都落在默认租户下，补了也是恒真。
+    # 它同时控制另外三件事：数据隔离（开着时 app/infra/db/scoping.py 会给每条 ORM 查询自动
+    # 补 tenant_id 条件，关着时不补——单租户部署里所有数据都落在默认租户下，补了也是恒真）、
+    # /system/tenant 那一整套租户管理接口挂不挂、以及动态租户切换生不生效。
     # 已经装过数据的部署不要从开改成关：关掉之后按租户隔离的接口会把所有租户的数据一起
     # 返回，而这不会有任何地方报错。
     tenant_enabled: bool = False

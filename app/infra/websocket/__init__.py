@@ -4,15 +4,10 @@
 这个包只负责 WebSocket 自己的事：怎么把消息交给 socket，以及连上之后的收消息循环。
 """
 
-from app.infra.websocket.handler import (
-    MessagePublisher,
-    WebSocketHandlerOptions,
-    handle_websocket,
-)
+from app.infra.websocket.handler import WebSocketHandlerOptions, handle_websocket
 from app.infra.websocket.sink import WebSocketSink
 
 __all__ = [
-    "MessagePublisher",
     "WebSocketHandlerOptions",
     "WebSocketSink",
     "handle_websocket",

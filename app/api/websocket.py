@@ -10,7 +10,7 @@ import logging
 
 from fastapi import APIRouter, WebSocket
 
-from app.api.deps import PublisherDep, RegistryDep
+from app.api.deps import DispatcherDep, RegistryDep
 from app.api.realtime import (
     allowed_origin,
     credential,
@@ -45,7 +45,7 @@ async def websocket_endpoint(
     websocket: WebSocket,
     service: AuthServiceDep,
     registry: RegistryDep,
-    publish: PublisherDep,
+    dispatcher: DispatcherDep,
 ) -> None:
     if not allowed_origin(websocket, settings.websocket_allowed_origins):
         await _reject(websocket, POLICY_VIOLATION, "Origin 不在允许列表")
@@ -79,7 +79,7 @@ async def websocket_endpoint(
         principal=principal(session),
         validate_session=session_validator(service, token),
         registry=registry,
-        publish_message=publish,
+        dispatcher=dispatcher,
         options=WebSocketHandlerOptions(
             max_message_size=settings.websocket_max_message_size,
             send_timeout=settings.websocket_send_timeout_seconds,

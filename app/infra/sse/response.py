@@ -35,6 +35,8 @@ ERROR_EVENT = "error"
 # 而且和别处一样，对外文案是与异常无关的固定句子，真正的原因只进日志。
 _FAILED_MESSAGE = "内容生成失败，请重试"
 
+# 队列里的结束标记。用哨兵对象而不是 None：产出端可能合法地产出空串或 None，用它们当
+# 标记会让内容提前截断。
 _END = object()
 
 
@@ -48,6 +50,7 @@ class TextStreamOptions:
 
 
 async def text_event_stream(
+    # 内容来源，产出多细由它决定。接真实模型时换成模型 SDK 的流式响应，这一层不用改。
     source: AsyncIterator[str],
     *,
     options: TextStreamOptions | None = None,
@@ -58,10 +61,18 @@ async def text_event_stream(
     就发多少）。空串会被跳过：SSE 里一条空 data 没有意义，只是白占一次往返。
     """
     options = options or TextStreamOptions()
+    # 有界队列。满了 produce 里的 put 会阻塞，产出端自然降速，一个字都不会丢 —— 和通知
+    # 那条链路相反，那边读得慢是直接踢掉。
     queue: asyncio.Queue[str | object] = asyncio.Queue(maxsize=options.queue_size)
+    # 产出端的异常先存这里，等队列排空之后再发 error 事件。当场发的话，已经排在队列里的
+    # 内容会被丢掉，前端看到的是残缺的一半内容加一个错误。
     failure: BaseException | None = None
 
     async def produce() -> None:
+        """把 source 的产出搬进队列，结束或出错都以 _END 收尾。
+
+        独立成一个任务，是为了让消费侧能在等内容的同时按时发心跳。
+        """
         nonlocal failure
         try:
             async for piece in source:
@@ -75,6 +86,7 @@ async def text_event_stream(
             await queue.put(_END)
 
     producer = asyncio.create_task(produce(), name="sse-text-producer")
+    # 已经发出去的段数，done 事件带上它，前端能自查有没有漏收
     delivered = 0
     try:
         while True:

@@ -15,7 +15,13 @@ from app.infra.realtime import (
     RealtimePrincipal,
     SessionInvalid,
 )
-from app.infra.realtime.constants import POLICY_VIOLATION, SERVICE_RESTART, TOKEN_STALE
+from app.infra.realtime.constants import (
+    CONNECTION_CLOSED,
+    CONNECTION_READY,
+    POLICY_VIOLATION,
+    SERVICE_RESTART,
+    TOKEN_STALE,
+)
 from app.infra.sse import SseHandlerOptions, sse_events
 
 USER_ID = 7
@@ -80,8 +86,14 @@ async def test_the_stream_opens_with_a_retry_hint_then_a_ready_event() -> None:
     assert await anext(events) == "retry: 5000\n\n"
     ready = await anext(events)
 
+    announcement = json.loads(ready.removeprefix("event: ready\ndata: ").strip())
+
     assert ready.startswith("event: ready\ndata: ")
-    assert json.loads(ready.removeprefix("event: ready\ndata: ").strip()) == {
+    # msg_id 每条都不一样，只确认它在：前端同时挂 WebSocket 和 SSE 时靠它去重
+    assert announcement.pop("msg_id")
+    assert announcement == {
+        "type": CONNECTION_READY,
+        "request_id": None,
         "code": "0001",
         "msg": "连接成功",
         "data": {
@@ -236,7 +248,12 @@ async def _first_close(events: AsyncIterator[str]) -> str:
 
 
 def _close_payload(frame: str) -> dict[str, object]:
-    return json.loads(frame.removeprefix("event: close\ndata: ").strip())
+    """close 事件的 data 也是信封，取出它的业务数据。"""
+    envelope = json.loads(frame.removeprefix("event: close\ndata: ").strip())
+
+    assert envelope["type"] == CONNECTION_CLOSED
+
+    return envelope["data"]
 
 
 def _only_connection_id(registry: ConnectionRegistry) -> str:

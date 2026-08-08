@@ -12,7 +12,7 @@ from app.api.exception_handlers import register_exception_handlers
 from app.api.sse import router as sse_router
 from app.config import get_settings
 from app.core.exceptions import register_error_mappings
-from app.infra.realtime.constants import TOKEN_STALE
+from app.infra.realtime.constants import CONNECTION_CLOSED, CONNECTION_READY, TOKEN_STALE
 from app.modules.auth.api.deps import get_auth_service
 from app.modules.auth.exceptions import AUTH_ERROR_MAPPINGS, ClientIdMismatch, NotAuthenticated
 from app.modules.auth.session import AuthSession
@@ -128,8 +128,12 @@ def test_an_authenticated_handshake_opens_an_event_stream(sse_path: str) -> None
     retry, ready = response.text.split("\n\n")[:2]
     assert retry == "retry: 5000"
     assert json.loads(ready.removeprefix("event: ready\ndata: ")) == {
+        "type": CONNECTION_READY,
+        "request_id": None,
         "code": "0001",
         "msg": "连接成功",
+        # 前端同时挂着 WebSocket 和 SSE 时靠 msg_id 去重
+        "msg_id": ANY,
         "data": {"connection_id": ANY, "user_id": 42, "transport": "sse"},
     }
 
@@ -140,7 +144,10 @@ def test_an_expired_token_ends_the_stream_with_a_close_event(sse_path: str) -> N
         response = client.get(sse_path, params={"Authorization": "ok", "clientid": "web"})
 
     frame = response.text.rsplit("event: close\ndata: ", 1)[-1]
-    assert json.loads(frame.strip()) == {"code": TOKEN_STALE, "reason": "登录已过期"}
+    envelope = json.loads(frame.strip())
+
+    assert envelope["type"] == CONNECTION_CLOSED
+    assert envelope["data"] == {"code": TOKEN_STALE, "reason": "登录已过期"}
 
 
 def test_the_stream_carries_no_cors_header(sse_path: str) -> None:

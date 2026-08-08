@@ -39,7 +39,8 @@ from app.modules.client.dependencies import ClientServiceDep
 from app.modules.emailcode.dependencies import EmailCodeServiceDep
 from app.modules.logininfor.dependencies import LoginInfoServiceDep
 from app.modules.smscode.dependencies import SmsCodeServiceDep
-from app.modules.tenant.dependencies import TenantServiceDep
+from app.modules.tenant.dependencies import DynamicTenantServiceDep, TenantServiceDep
+from app.modules.tenant.service import DynamicTenantService
 from app.modules.user.dependencies import UserServiceDep
 
 # auto_error=False 是为了自己抛 NotAuthenticated。HTTPBearer 默认抛的 HTTPException 走通用
@@ -232,20 +233,30 @@ def get_optional_bearer_token(
 OptionalBearerTokenDep = Annotated[str | None, Depends(get_optional_bearer_token)]
 
 
-def _enter_data_scope(session: AuthSession) -> None:
+async def _enter_data_scope(session: AuthSession, dynamic: DynamicTenantService) -> None:
     """把身份放进数据层的上下文：查询自动补租户条件，写入自动填审计列。
 
     设在解析令牌这一步，因为这里是唯一确定"这次请求是谁"的地方。匿名接口不会走到这里，
     它们的查询一个租户条件都不带，得自己把租户当参数传（见 `infra/db/scoping.py`）。
 
+    租户取的不一定是会话里那个：超管调过 `/system/tenant/dynamic/{tenantId}` 之后，后续请求
+    都按他切过去的那家算。操作人不跟着变，审计列记的仍然是他本人。单租户部署下这一步不查
+    redis，直接用会话里的租户。
+
     不用复位：每个请求跑在自己的 task 上，上下文跟着 task 一起销毁。
     """
-    set_current_tenant_id(session.tenant_id)
+    tenant_id = await dynamic.effective_tenant_id(
+        user_id=session.user_id, session_tenant_id=session.tenant_id
+    )
+    set_current_tenant_id(tenant_id)
     set_current_operator(Operator(user_id=session.user_id, dept_id=session.dept_id))
 
 
 async def get_current_session(
-    request: Request, token: BearerTokenDep, service: AuthServiceDep
+    request: Request,
+    token: BearerTokenDep,
+    service: AuthServiceDep,
+    dynamic: DynamicTenantServiceDep,
 ) -> AuthSession:
     """当前请求是谁。需要登录的接口声明 `CurrentUserDep` 就有了。
 
@@ -255,7 +266,7 @@ async def get_current_session(
     """
     session = await service.resolve(token)
     request.state.user = session
-    _enter_data_scope(session)
+    await _enter_data_scope(session, dynamic)
     return session
 
 
@@ -263,7 +274,7 @@ CurrentUserDep = Annotated[AuthSession, Depends(get_current_session)]
 
 
 async def get_optional_session(
-    token: OptionalBearerTokenDep, service: AuthServiceDep
+    token: OptionalBearerTokenDep, service: AuthServiceDep, dynamic: DynamicTenantServiceDep
 ) -> AuthSession | None:
     """当前请求是谁，匿名就给 None。只有对外开放、但登录后能多看到一点内容的接口用它。
 
@@ -279,7 +290,7 @@ async def get_optional_session(
         logger.debug("匿名视图：令牌未通过校验 %s", exc)
         return None
 
-    _enter_data_scope(session)
+    await _enter_data_scope(session, dynamic)
     return session
 
 

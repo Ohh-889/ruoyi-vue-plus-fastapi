@@ -63,7 +63,23 @@ key 不带 `global:` 前缀，所以多租户部署下自动按租户隔离。
 写入路径只让缓存失效，不把新值回填进去：回填要额外维护一条"写进缓存的和库里的一致"的路径，而
 下一次读自己会把它建回来。改键名时新旧两个 key 都失效。
 
-## 和 RuoYi 不一样的三处
+## 初始数据
+
+`migrations/versions/f3b18c2a7d64_seed_initial_configs.py` 装 RuoYi 的那五条，键名、键值和主键
+都照搬（主键的空档一样照搬，两边的库才对得上）。五条都是内置参数，删不掉，键值照常允许改。
+
+| 键名 | 现在谁在读 |
+| --- | --- |
+| `sys.index.skinName` | 没有代码读，RuoYi 前端的主题设置 |
+| `sys.index.sideTheme` | 同上 |
+| `sys.oss.previewListResource` | 没有代码读，等 oss 模块接上预览 |
+| `sys.account.registerUser` | 没有代码读，本项目读的是 `REGISTER_ENABLED` |
+| `sys.user.initPassword` | 没有代码读，本项目读的是 `USER_IMPORT_DEFAULT_PASSWORD` |
+
+**这五条现在改了都不生效**，管理页上看得见、改得动，但没有任何行为跟着变。装进来是为了和 RuoYi
+的初始库对齐，接下来要按下面那条缺口把读取路径换过来。
+
+## 和 RuoYi 不一样的两处
 
 - **`PUT /updateByKey` 只收 `configKey` + `configValue`。** RuoYi 那条收整个 Bo 而且没标
   `@Validated`，于是一次"把某个开关打开"的调用能顺带把参数名称和备注清空。要改名称、是否内置
@@ -72,13 +88,10 @@ key 不带 `global:` 前缀，所以多租户部署下自动按租户隔离。
   连字符）。键名会拼进 redis 的缓存 key，也会被代码写死引用，混进空格和通配符之后排查起来没有
   任何线索。只卡新增和修改，`/configKey/{configKey}` 那条不卡：接管一个已经装了怪键名的库时，
   那些参数仍然读得出来。
-- **不预置 RuoYi 的那五条初始参数**（`sys.index.skinName`、`sys.user.initPassword`、
-  `sys.index.sideTheme`、`sys.account.registerUser`、`sys.oss.previewListResource`）。本项目没有
-  任何代码读它们，装进去等于给管理员五个改了不生效的开关——那比空列表难排查得多。对应的开关
-  目前在 `app/config.py`：`register_enabled`、`user_import_default_password`。
 
 ## 已知缺口
 
-- 上面那几个 `app/config.py` 里的全局开关还没有搬到这张表上。搬过来才能按租户配，但那要连
-  auth、user 两个模块的读取路径一起改，不在本次范围内。
+- `REGISTER_ENABLED` 和 `USER_IMPORT_DEFAULT_PASSWORD` 还在 `app/config.py` 里，没有换成读这张
+  表。换过来才能按租户配，而且不用重启，但那要改 auth、user 两个模块的读取路径，还要决定环境
+  变量和表里的值谁优先。在那之前，上面表格里那两条键值是摆设。
 - 权限点还没接，管理接口暂时由超管门禁代管，和其他管理模块一样。

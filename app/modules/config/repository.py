@@ -86,6 +86,45 @@ class ConfigRepository:
         self._session.add(config)
         await self._session.flush()
 
+    async def add_all(self, configs: Collection[Config]) -> None:
+        """一次写进去一批，不提交。租户同步一次要灌几十行，一行一条 INSERT 太亏。"""
+        if not configs:
+            return
+        self._session.add_all(configs)
+        await self._session.flush()
+
+    async def find_of_tenant(self, tenant_id: str) -> list[Config]:
+        """指定租户的全部参数，按主键排。**显式跨租户**，不受当前上下文影响。
+
+        租户同步要读默认租户那一套当模板，而那时上下文已经切到目标租户了，自动补的条件正好
+        是反的。所以这里关掉自动过滤，自己写 tenant_id。
+        """
+        stmt = (
+            select(Config)
+            .where(Config.tenant_id == tenant_id)
+            .order_by(Config.id)
+            .execution_options(skip_tenant_filter=True)
+        )
+        return list((await self._session.scalars(stmt)).all())
+
+    async def keys_of_tenants(self, tenant_ids: Collection[str]) -> dict[str, set[str]]:
+        """这些租户各自已经有哪些键名。**显式跨租户**，理由同上。
+
+        一次问清楚所有目标租户，而不是每家一条查询：同步一次要过几十家租户，那样是几十个
+        往返，而这张表整体也就几百行。
+        """
+        if not tenant_ids:
+            return {}
+        stmt = (
+            select(Config.tenant_id, Config.config_key)
+            .where(Config.tenant_id.in_(tenant_ids))
+            .execution_options(skip_tenant_filter=True)
+        )
+        owned: dict[str, set[str]] = {tenant_id: set() for tenant_id in tenant_ids}
+        for tenant_id, config_key in await self._session.execute(stmt):
+            owned[tenant_id].add(config_key)
+        return owned
+
     async def delete_by_ids(self, config_ids: Collection[int]) -> None:
         """物理删除，不提交。参数表没有软删除列，和 RuoYi 一致。"""
         if not config_ids:

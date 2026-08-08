@@ -117,6 +117,45 @@ class DictTypeRepository:
         self._session.add(dict_type)
         await self._session.flush()
 
+    async def add_all(self, dict_types: Collection[DictType]) -> None:
+        """一次写进去一批，不提交。租户同步一次要灌几十行，一行一条 INSERT 太亏。"""
+        if not dict_types:
+            return
+        self._session.add_all(dict_types)
+        await self._session.flush()
+
+    async def find_of_tenant(self, tenant_id: str) -> list[DictType]:
+        """指定租户的全部字典类型，按主键排。**显式跨租户**，不受当前上下文影响。
+
+        租户同步要读默认租户那一套当模板，而那时上下文已经切到目标租户了，自动补的条件正好
+        是反的。所以这里关掉自动过滤，自己写 tenant_id。
+        """
+        stmt = (
+            select(DictType)
+            .where(DictType.tenant_id == tenant_id)
+            .order_by(DictType.id)
+            .execution_options(skip_tenant_filter=True)
+        )
+        return list((await self._session.scalars(stmt)).all())
+
+    async def types_of_tenants(self, tenant_ids: Collection[str]) -> dict[str, set[str]]:
+        """这些租户各自已经有哪些字典类型。**显式跨租户**，理由同上。
+
+        一次问清楚所有目标租户，而不是每家一条查询：同步一次要过几十家租户，那样是几十个
+        往返，而这张表整体也就几百行。
+        """
+        if not tenant_ids:
+            return {}
+        stmt = (
+            select(DictType.tenant_id, DictType.dict_type)
+            .where(DictType.tenant_id.in_(tenant_ids))
+            .execution_options(skip_tenant_filter=True)
+        )
+        owned: dict[str, set[str]] = {tenant_id: set() for tenant_id in tenant_ids}
+        for tenant_id, dict_type in await self._session.execute(stmt):
+            owned[tenant_id].add(dict_type)
+        return owned
+
     async def delete_by_ids(self, dict_ids: Collection[int]) -> None:
         """物理删除，不提交。字典类型表没有软删除列，和 RuoYi 一致。"""
         if not dict_ids:
@@ -170,6 +209,47 @@ class DictDataRepository:
     async def add(self, data: DictData) -> None:
         self._session.add(data)
         await self._session.flush()
+
+    async def add_all(self, rows: Collection[DictData]) -> None:
+        """一次写进去一批，不提交。"""
+        if not rows:
+            return
+        self._session.add_all(rows)
+        await self._session.flush()
+
+    async def find_of_tenant(self, tenant_id: str) -> list[DictData]:
+        """指定租户的全部字典数据，按显示顺序。**显式跨租户**，不受当前上下文影响。
+
+        理由和 `DictTypeRepository.find_of_tenant` 一样：同步时上下文已经是目标租户，
+        自动补的条件正好是反的。
+        """
+        stmt = (
+            select(DictData)
+            .where(DictData.tenant_id == tenant_id)
+            .order_by(DictData.dict_sort, DictData.id)
+            .execution_options(skip_tenant_filter=True)
+        )
+        return list((await self._session.scalars(stmt)).all())
+
+    async def entries_of_tenants(
+        self, tenant_ids: Collection[str]
+    ) -> dict[str, set[tuple[str, str]]]:
+        """这些租户各自已经有哪些 (字典类型, 键值)。**显式跨租户**，理由同上。
+
+        判重看的是键值不是标签：同一项被部署方改过文案时，标签对不上而键值一样，按标签判会
+        再插一条重复的选项进去。
+        """
+        if not tenant_ids:
+            return {}
+        stmt = (
+            select(DictData.tenant_id, DictData.dict_type, DictData.dict_value)
+            .where(DictData.tenant_id.in_(tenant_ids))
+            .execution_options(skip_tenant_filter=True)
+        )
+        owned: dict[str, set[tuple[str, str]]] = {tenant_id: set() for tenant_id in tenant_ids}
+        for tenant_id, dict_type, dict_value in await self._session.execute(stmt):
+            owned[tenant_id].add((dict_type, dict_value))
+        return owned
 
     async def rename_type(self, *, old: str, new: str) -> None:
         """字典类型改名时把数据行上的冗余列一起改掉，不提交。

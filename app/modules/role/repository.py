@@ -158,6 +158,29 @@ class RoleRepository:
         self._session.add(role)
         await self._session.flush()
 
+    async def find_all_in_tenant(self) -> list[Role]:
+        """当前租户的全部角色，停用的也算，按主键排。
+
+        租户条件是自动补的，所以调用方切到哪个租户上下文，这里查的就是哪一家。套餐重算要连
+        停用的角色一起收窄：它现在不生效，重新启用时不该带着已经不在套餐里的菜单回来。
+        """
+        stmt = select(Role).where(Role.del_flag == DelFlag.EXISTS).order_by(Role.id)
+        return list((await self._session.scalars(stmt)).all())
+
+    async def delete_menu_bindings_outside(
+        self, role_ids: Collection[int], menu_ids: Collection[int]
+    ) -> None:
+        """把这些角色身上不在 `menu_ids` 里的菜单授权摘掉，不提交。
+
+        `menu_ids` 为空表示套餐一个菜单都不含，这些角色的授权全部清空。
+        """
+        if not role_ids:
+            return
+        stmt = delete(RoleMenu).where(RoleMenu.role_id.in_(role_ids))
+        if menu_ids:
+            stmt = stmt.where(RoleMenu.menu_id.not_in(menu_ids))
+        await self._session.execute(stmt)
+
     async def find_menu_ids(self, role_ids: Collection[int]) -> list[int]:
         """这些角色一共授予了哪些菜单。停用和已删除的角色不算数。
 

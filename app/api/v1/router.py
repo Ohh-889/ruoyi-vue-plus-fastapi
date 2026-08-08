@@ -3,6 +3,7 @@
 from fastapi import APIRouter
 
 from app.api.v1.endpoints import general, health, sse, websocket
+from app.config import get_settings
 from app.modules.auth.api.v1.routes import router as auth_router
 from app.modules.cache.api.v1.routes import router as cache_router
 from app.modules.captcha.api.v1.routes import router as captcha_router
@@ -17,6 +18,7 @@ from app.modules.operlog.api.v1.routes import router as oper_log_router
 from app.modules.order.api.v1.routes import router as order_router
 from app.modules.post.api.v1.routes import router as post_router
 from app.modules.role.api.v1.routes import router as role_router
+from app.modules.tenant.api.v1.routes import router as tenant_router
 from app.modules.user.api.v1.routes import router as user_router
 
 router = APIRouter()
@@ -41,3 +43,8 @@ router.include_router(order_router)
 router.include_router(post_router)
 router.include_router(role_router)
 router.include_router(user_router)
+# 租户管理只在多租户部署下存在，对齐 RuoYi 那个
+# @ConditionalOnProperty(value = "tenant.enable", havingValue = "true")。单租户部署里所有数据
+# 都在默认租户下，摆出一套建租户、切租户的接口只会让人以为隔离已经生效了。
+if get_settings().tenant_enabled:
+    router.include_router(tenant_router)

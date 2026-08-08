@@ -22,6 +22,18 @@ class TenantNotFound(TenantError):
         self.tenant_id = tenant_id
 
 
+class TenantRecordNotFound(TenantError):
+    """按主键取租户时没有对应的行，或者那一行已经被软删除。
+
+    和 `TenantNotFound` 分开是因为定位方式不同：这个按管理页的主键找，那个按别的表用来标记
+    归属的租户编号找。两者的对外状态码也不一样。
+    """
+
+    def __init__(self, record_id: int) -> None:
+        super().__init__(f"租户不存在：{record_id}")
+        self.record_id = record_id
+
+
 class TenantPackageNotFound(TenantError):
     """套餐 id 在库里没有对应的行，或者那一行已经被软删除。"""
 
@@ -55,6 +67,34 @@ class TenantAccountLimitReached(TenantError):
         self.limit = limit
 
 
+class CompanyNameTaken(TenantError):
+    """企业名称已经被别的租户占了。"""
+
+    def __init__(self, company_name: str) -> None:
+        super().__init__(f"企业名称已存在：{company_name}")
+        self.company_name = company_name
+
+
+class ManagementTenantProtected(TenantError):
+    """想改或者想删管理租户。
+
+    管理租户是超管所在的那一家，它的数据里躺着全平台的菜单和初始字典。停用它等于让所有人
+    登不进后台，删掉它连"再建一个租户"这件事都做不了。
+    """
+
+    def __init__(self, subject: str) -> None:
+        super().__init__(f"不允许操作管理租户：{subject}")
+        self.subject = subject
+
+
+class TenantIdExhausted(TenantError):
+    """连着几次都随机到已经用过的租户编号。"""
+
+    def __init__(self, attempts: int) -> None:
+        super().__init__(f"连续 {attempts} 次都没能生成未被占用的租户编号")
+        self.attempts = attempts
+
+
 # 由 app/main.py 在启动时登记进全局映射表。
 #
 # 停用和过期都用 403：凭据是对的，是这个租户不让用，重新登录也没有意义。两者分开是因为
@@ -62,10 +102,17 @@ class TenantAccountLimitReached(TenantError):
 TENANT_ERROR_MAPPINGS: dict[type[Exception], ErrorMapping] = {
     # 400 而不是 404：路径上没有这个租户，是请求里带的编号不对。404 会让前端以为接口不存在。
     TenantNotFound: ErrorMapping(HTTPStatus.BAD_REQUEST, "租户不存在"),
-    # 404：套餐 id 在路径上，指向的东西不存在。
+    # 404：主键在路径上，指向的东西不存在。
+    TenantRecordNotFound: ErrorMapping(HTTPStatus.NOT_FOUND, "租户不存在"),
     TenantPackageNotFound: ErrorMapping(HTTPStatus.NOT_FOUND, "租户套餐不存在"),
     TenantDisabled: ErrorMapping(HTTPStatus.FORBIDDEN, "租户已停用，请联系管理员"),
     TenantExpired: ErrorMapping(HTTPStatus.FORBIDDEN, "租户已过期，请联系管理员续期"),
     # 409：请求本身没毛病，是和当前租户已有的用户数冲突。
     TenantAccountLimitReached: ErrorMapping(HTTPStatus.CONFLICT, "租户的用户数已达上限"),
+    CompanyNameTaken: ErrorMapping(HTTPStatus.CONFLICT, "企业名称已存在"),
+    ManagementTenantProtected: ErrorMapping(HTTPStatus.FORBIDDEN, "不允许操作管理租户"),
+    # 500：一百万个取值全被占满是运维问题，不是这次请求填错了什么。
+    TenantIdExhausted: ErrorMapping(
+        HTTPStatus.INTERNAL_SERVER_ERROR, "租户编号已用尽，请联系管理员"
+    ),
 }

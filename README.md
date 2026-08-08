@@ -20,6 +20,22 @@ uv run uvicorn app.main:app --reload
 - Swagger: http://127.0.0.1:8000/docs
 - 健康检查: http://127.0.0.1:8000/api/v1/health
 
+### 日志级别
+
+本项目 `app.*` 的日志级别由 `LOG_LEVEL` 控制，默认 `INFO`。排查问题时开到最低：
+
+```bash
+LOG_LEVEL=DEBUG uv run uvicorn app.main:app --reload
+```
+
+**`uvicorn --log-level debug` 管不到业务日志** —— 它只配 `uvicorn.*` 那几个 logger。反过来
+`LOG_LEVEL` 也只管我们自己的代码，第三方库固定在 WARNING，免得 SQLAlchemy、httpx 之类刷屏。
+
+DEBUG 会打出 WebSocket 心跳、跳过自己的 redis 回环消息这类每条连接每几十秒一次的细节，
+**只在本地用**：生产开着会把真正的故障淹掉。
+
+SQL 是独立开关：`DATABASE_ECHO=true`（会把明文参数写进日志，同样只在本地用）。
+
 ## 目录结构
 
 接口按版本划分，新增版本时在 `app/api/` 下新建 `v2/`，并在 `app/api/router.py` 中挂载即可，v1 保持不变。
@@ -76,6 +92,8 @@ app/
 │   │   ├── connection.py      # 出站缓冲、背压判定、ConnectionSink 端口
 │   │   ├── broker.py          # Redis Pub/Sub 订阅与投递
 │   │   ├── models.py          # 跨实例消息协议
+│   │   ├── inbound.py         # 上行信封、处理端口、回执
+│   │   ├── dispatcher.py      # 上行消息按 type 找处理器的路由表
 │   │   ├── session.py         # 长连接复核登录状态的最小契约
 │   │   └── runtime.py         # lifespan 装配及 send_to_user / send_to_all
 │   ├── websocket/             # WebSocket 传输
@@ -161,6 +179,9 @@ app/modules/order/              # 一个限界上下文
 `app/modules/dept/` 也是这两层（登录时拿它把部门名填进会话）。缺口列在各自的 `README.md` 里。
 `app/modules/logininfor/`（登录日志）由 auth 写入，自己挂着 `/monitor/logininfor` 那几条查、
 导出、删、清空的管理接口。
+`app/modules/message/`（实时消息）只有两条规则 —— 客户端从 WebSocket 上行请求"发给某些人"或
+"发给所有人"时准不准发，没有模型也没有 HTTP 接口；它把两条上行命令的处理器登记进 dispatcher，
+消息类型在 `dependencies.py` 绑，用例本身不认识线上协议。
 `app/modules/auth/` 做了注册和登录（见下文），它额外暴露一个 `CurrentUserDep`：别的模块要
 "当前登录的是谁"就声明它，不要自己去解 `Authorization` 头。
 
@@ -583,7 +604,7 @@ Redisson 那种自动续期，`timeout` 要选得比临界区长，否则锁会�
 
 - 握手校验登录 token 和 `clientid`，两者都是先看请求头再看查询参数（浏览器设不了请求头）；
 - 按用户定向发送、全部连接群发（群发可按租户收口），一个用户允许多个设备或标签页同时连接；
-- 收到 `ping` 返回 `pong`，普通文本转发给该用户的全部在线连接；
+- 收到 `ping` 返回 `pong`，上行的 JSON 业务消息交给 `message` 模块授权后再投递（见下）；
 - 二进制消息对齐 Spring 默认空实现直接忽略，接收和发送异常统一记录；
 - 单次发送默认 10 秒超时，每连接使用有界出站队列和 64KB 累计缓冲；
 - Redis Pub/Sub 跨 worker、跨实例转发；channel 自动加 `REDIS_PREFIX`，避免项目间串消息；
@@ -607,8 +628,11 @@ ws://127.0.0.1:8000/resource/websocket?Authorization=<token>&clientid=<client-id
 
 ```json
 {
+  "type": "system.connection.ready",
+  "request_id": null,
   "code": "0001",
   "msg": "连接成功",
+  "msg_id": "3f9c1d7a…",
   "data": { "connection_id": "8d30f14b…", "user_id": 42, "transport": "websocket" }
 }
 ```
@@ -662,15 +686,163 @@ socket.addEventListener('message', (e) => {
 ```python
 from app.infra.realtime import send_to_all, send_to_user, send_to_users
 
-await send_to_user(1, {"title": "任务处理完成"})
-await send_to_users([1, 2], {"title": "任务处理完成"})
-await send_to_all({"title": "系统将在十分钟后维护"})  # 所有租户
-await send_to_all({"title": "本周五停电"}, tenant_id=get_current_tenant_id())  # 只发这个租户
+await send_to_user(1, {...}, message_type="task.export.completed")
+await send_to_users([1, 2], {...}, message_type="task.export.completed")
+# 不带 tenant_id 是所有租户
+await send_to_all({...}, message_type="system.maintenance.scheduled")
+await send_to_all({...}, message_type="notice.announcement.published", tenant_id=tenant_id)
 ```
+
+`message_type` 是必填关键字参数：加一种推送时必须先想清楚它叫什么，而不是等前端问起来才补。
+
+用例里最好不要写死类型，把 `message_type` 绑在装配处（`app/modules/message/dependencies.py`
+的 `_publish_direct` 是范例），换传输或者改类型名就不用动业务规则。
 
 **群发不带 `tenant_id` 就是所有租户都收得到**，多租户部署里发业务内容必须带上，否则 A 租户的
 内容会推到 B 租户的人面前。不带只适用于停机维护这类本来就要通知所有人的运维公告。租户是连接
 登记时记下的，跨实例转发的消息里也带着它。
+
+### msg_id：前端按它去重
+
+每条推送信封都带一个 `msg_id`（`app/infra/realtime/models.py` 的 `RealtimeEnvelope`）。
+
+**同一条业务消息在所有连接、所有传输、所有实例上是同一个 id。** `send_to_users` 只调
+`encode_message` 一次，编出来的字符串被原样发给每条连接、也原样塞进跨实例转发的消息里。
+
+前端为不同用途同时挂 WebSocket 和 SSE 是正常的（通知中心走 SSE、协同功能走 WebSocket），
+这时一次 `send_to_user` 会同时落到两条连接上——注册表按人找连接，不按传输。前端拿 `msg_id`
+认出重复的那条丢掉即可：
+
+```js
+const seen = new Set();          // 实际要用有界的（LRU 或按时间窗清理），否则只增不减
+function onMessage({ msg_id, code, data }) {
+  if (seen.has(msg_id)) return;
+  seen.add(msg_id);
+  // …处理
+}
+```
+
+服务端不做传输过滤，理由是传输由客户端选：WebSocket 被网关挡掉时前端会回落到 SSE，服务端
+按传输投递的话，回落之后那个用户会静默收不到消息，而这种故障只在特定网关后面复现。
+
+`msg_id` 只在推送信封里，**没有加进 `R`**——那是所有 HTTP 接口的响应模型，往里加字段等于
+每条 HTTP 响应和每份 OpenAPI schema 都多一个只有推送用得上的东西。
+
+### 消息协议：type / data / request_id
+
+WebSocket 和 SSE 共用一套信封。三类消息，形状只差一个字段：
+
+```jsonc
+// 上行 Command（客户端 → 服务端，只有 WebSocket 有）
+{ "id": "c_001", "type": "chat.message.send", "data": { "content": "你好" } }
+
+// 下行 Result（对某一次上行的回执）
+{ "msg_id": "…", "type": "chat.message.send.result", "request_id": "c_001",
+  "code": "0000", "msg": "ok", "data": { "message_id": "90001" } }
+
+// 下行 Event（服务端主动推的，没有 request_id）
+{ "msg_id": "…", "type": "chat.message.created", "request_id": null,
+  "code": "0000", "msg": "ok", "data": { … } }
+```
+
+`code` / `msg` / `data` 就是 HTTP 那套信封，同一个错误换个传输不换说法。
+
+**`type` 命名统一是 `模块.资源.动作` 三级。** 光有 `code/msg/data` 是不够的：前端收到一条
+推送，分不出这是新订单还是聊天消息，只能翻 `data` 里的字段猜，而那意味着每加一种推送，前端
+那段猜的代码就要改一次。两级命名在模块多起来之后一定撞名（谁都有 `create`），撞名的表现是
+前端把两个模块的消息当成同一种处理。
+
+**回执的 type 是命令的 type 加 `.result`**，由传输层统一拼，处理器不用各自声明。
+
+**`request_id` 是客户端给的 `id` 原样带回。** 没有它，客户端并发发两条命令时对不上哪条回执
+是哪条命令的：服务端并不保证按发送顺序回。
+
+前端因此可以只写一个分发表：
+
+```js
+function onMessage({ msg_id, type, request_id, code, msg, data }) {
+  if (seen.has(msg_id)) return;            // 同时挂两种传输时去重
+  seen.add(msg_id);
+  if (request_id) return pending.settle(request_id, { code, msg, data });
+  handlers[type]?.(data);
+}
+```
+
+协议自己的三个类型在 `app/infra/realtime/constants.py`：`system.connection.ready`、
+`system.connection.closed`（SSE 的关闭事件）、`system.message.error`（上行被拒）。业务类型由
+各模块自己定（`app/modules/message/constants.py` 是范例），**没有全局类型表** —— 那会变成谁都
+不敢删的文件，也把各模块的发版绑死。
+
+心跳走纯文本 `ping` / `pong`，不套信封。SSE 那边心跳是一行注释 `: ping`，客户端业务层看不到。
+
+SSE 的 `event:` 字段有意**不用**业务类型，业务消息一律 `event: message`，类型在 data 那个
+信封的 `type` 里。用 `event:` 的话，SSE 连接得把已经编码好的信封解回来读一次 type，而「一条
+消息只编码一次」正是 `msg_id` 在所有连接上一致、前端能去重的前提。
+
+### 上行消息：按 type 分发到处理器
+
+WebSocket 是双向的，但**上行不是必需能力**。客户端要调用业务走普通 HTTP 更划算，那条路上有
+认证、操作日志、参数校验和统一的异常信封，上行链路一样都没有。
+
+真要用的话，传输层解出信封之后按 `type` 找处理器（`InboundDispatcher`），加一种上行能力
+传输层一行不用改：
+
+```python
+async def handle_read(message: InboundMessage) -> None:
+    ...
+    await message.reply({"ok": True})  # → chat.message.read.result
+
+
+dispatcher.register("chat.message.read", handle_read)  # 启动时调一次
+```
+
+同一个 type 登记两次直接抛 `DuplicateHandler`。不这么做的话，哪个处理器生效取决于 import
+顺序，改个 import 就换了一套行为，而且不报错。
+
+处理器是 WebSocket 世界里的 controller：解 data、开数据层上下文、调用例、把结果和异常转成
+回执。**业务规则不在处理器里**，在用例里 —— 这样同一个用例 HTTP 也能调。
+
+骨架自带的两条上行命令在 `app/modules/message`：
+
+```json
+定向：{ "id": "c_1", "type": "message.direct.send",    "data": { "recipients": [42], "body": {…} } }
+群发：{ "id": "c_2", "type": "message.broadcast.send", "data": { "body": {…} } }
+```
+
+收件人由客户端指定，所以**先过授权再发布**，规则在 `MessageService`：定向只放行"发给自己"，
+群发只放行超管。接自己的业务时替换那两个方法。
+
+不校验的后果不是抽象的：收件人任意填就意味着任何登录用户都能给任意 `user_id` 推任意内容，
+而那条消息在前端通知中心里和真的系统通知长得一模一样。群发的租户范围固定取发送者自己的，
+不接受客户端指定 —— 那等于让人自己挑要广播给哪个租户。
+
+上行的几种回应，都是发回**这一条**连接：
+
+| 情况 | 回给客户端 |
+|---|---|
+| 不是带 `type` 的 JSON 对象 | `400` `WebSocket 消息必须是带 type 的 JSON 对象` |
+| `type` 没人认领 | `400` `不支持的消息类型`，**连接不断开** |
+| data 形状不对 | `400`，type 是 `system.message.error` |
+| 收件人里有别人 | `403` `没有权限发送给指定用户` |
+| 非超管尝试群发 | `403` `没有权限群发消息` |
+| 用例本身抛异常 | `500` `消息处理失败`，**连接不断开** |
+
+不断开是刻意的：断开会让前端当成网络故障并进入重连退避，而真正的原因只在服务端日志里；
+而且前端通常同时挂着通知和别的能力，为一条发错的消息把整条连接踢掉是过度反应。
+
+**上行只在收到它的那个实例上处理。** 别的实例看不到这条消息，也不需要看到：让别人收到东西是
+投递的事，走 `send_to_users`，那条路自己会跨实例转发（`REALTIME_REDIS_CHANNEL`）。
+
+三个已知约束：
+
+- 上行处理跑在接收循环里，`await` 期间这条连接不收新消息、也不做登录会话复核。规则里出现
+  慢查询时要改成投队列。
+- 长连接不是请求，`get_current_session` 那条路上的租户 / 审计上下文填充不会执行。处理器
+  自己用 `tenant_scope()` + `operator_scope()` 开（`message/handlers.py` 已经这么做），漏了
+  的话业务查询一个租户条件都不补。
+- **不要用 `Depends` 往 WebSocket 端点上注数据库会话**：WS 的依赖在连接建立时解析一次，会话
+  会跟着连接活几个小时，几十条长连接就能耗光连接池。要查库就在用到的时候开短会话，范例是
+  `message/dependencies.py` 的 `_SuperAdminGate`。
 
 | 配置项 | 默认 | 说明 |
 |---|---:|---|
@@ -686,7 +858,7 @@ await send_to_all({"title": "本周五停电"}, tenant_id=get_current_tenant_id(
 | `WEBSOCKET_OUTBOUND_BUFFER_SIZE` | `64000` | 每连接等待发送消息的累计字节上限 |
 | `WEBSOCKET_AUTH_CHECK_INTERVAL_SECONDS` | `60` | 长连接复核登录会话的间隔秒数 |
 | `REALTIME_REDIS_ENABLED` | `true` | 是否启用 Redis 跨实例转发（与 SSE 共用） |
-| `REALTIME_REDIS_CHANNEL` | `global:websocket` | Redis channel，运行时自动添加项目前缀 |
+| `REALTIME_REDIS_CHANNEL` | `global:websocket` | 投递指令的 channel，运行时自动添加项目前缀 |
 
 Redis Pub/Sub 只保证在线实时投递，不保存离线消息，也不保证重放。必须送达的通知应先落库，
 WebSocket 只负责提醒前端刷新。URL 查询参数可能进入代理访问日志，生产环境后续可在保持
@@ -699,8 +871,9 @@ WebSocket 只负责提醒前端刷新。URL 查询参数可能进入代理访问
 
 **它和 WebSocket 共用同一张连接注册表和同一条 Redis 通道**，业务侧仍然只调
 `send_to_user` / `send_to_all`：目标用户挂的是哪种传输由前端自己决定，业务代码一行都不用
-关心。同一个用户一边连 WebSocket 一边连 SSE 也没问题，两边都会收到。慢客户端的判定、出站
-缓冲上限、会话复核的规则都是同一份实现，不存在"换个传输就是另一套行为"。
+关心。同一个用户一边连 WebSocket 一边连 SSE 也没问题，两边都会收到，**前端按信封里的
+`msg_id` 去重**（见上文）。慢客户端的判定、出站缓冲上限、会话复核的规则都是同一份实现，
+不存在"换个传输就是另一套行为"。
 
 ```text
 GET /resource/sse?Authorization=<token>&clientid=<client-id>

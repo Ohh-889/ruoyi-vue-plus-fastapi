@@ -523,6 +523,25 @@ async def get_order(serial: str, repo: OrderRepositoryDep) -> R[OrderResponse]:
   场景（定时任务、CLI、消息消费者）自己用 `tenant_scope()` / `operator_scope()` 开，
   **不要**用那两个 `set_*` 函数，它们不复位。
 
+### 4.5 实时推送（`app/infra/realtime`）
+
+- **下行信封必须带 `type`**，命名统一 `模块.资源.动作` 三级。`send_to_user` / `send_to_users`
+  / `send_to_all` 的 `message_type` 是必填关键字参数。两级命名在模块多起来之后一定撞名，
+  撞名的表现是前端把两个模块的消息当成同一种处理。
+- **业务类型由各模块自己定**（`app/modules/message/constants.py` 是范例），**不许建全局类型
+  表** —— 同 2.2 不集中放路由的理由。协议自己那三个（`system.connection.ready` /
+  `system.connection.closed` / `system.message.error`）在 `realtime/constants.py`。
+- **上行按 `type` 分发**，加一种能力等于加一个处理器加一行 `dispatcher.register(...)`，
+  传输层一行不改。处理器是 controller：解 data、开数据层上下文、调用例、转回执。
+  **业务规则不在处理器里**，在用例里 —— 同一个用例 HTTP 也要能调。
+- 回执类型由传输层拼成命令类型加 `.result`，处理器不要自己声明第二套形状。
+- **用例不写死消息类型。** 用例只知道"投给这些人"，`message_type` 在装配处绑
+  （`app/modules/message/dependencies.py` 的 `_publish_direct`），换传输或者改类型名不用动
+  业务规则。
+- **投递是至多一次的**（Redis Pub/Sub：不存离线消息、不重放、不保证顺序）。必达的通知要先
+  落库，再用推送提醒前端刷新。
+- 上行处理器只在**启动时**登记（`app/main.py`），在请求里登记会让它们越积越多。
+
 ## 5. 测试
 
 - 测试目录**镜像**源码目录：`app/api/v1/endpoints/health.py` → `tests/api/v1/test_health.py`，
@@ -565,3 +584,4 @@ async def get_order(serial: str, repo: OrderRepositoryDep) -> R[OrderResponse]:
 - 在 2.5 的触发条件出现前引入 DI 容器（`dependency-injector` 一类）—— 用 `Depends`
   + 模块内 `api/deps.py`；换方案时端点一行不用改，没有"提前统一"的必要。
 - 跨模块直接 import 对方的 `api/` / `repository.py` 等非用例入口文件（普通档同理）。
+- 建一张全局的实时消息类型表，或者把某个模块的 `type` 常量放进 `core/` / `infra/`。

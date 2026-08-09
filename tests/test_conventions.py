@@ -72,6 +72,21 @@ def test_assembly_lives_in_one_of_two_places(module: Path) -> None:
 
 
 @pytest.mark.parametrize("module", _MODULE_PARAMS)
+def test_modules_with_behavior_declare_a_manifest(module: Path) -> None:
+    """组装根靠扫 `manifest.py` 发现模块，没写的模块就是静默地什么都不贡献 —— 路由不挂、
+    异常映射不登记，而模块自己的测试照样全绿。这条把那个静默失败换成一次红。
+
+    只有表结构、没有用例的占位模块不算：它本来就没有可贡献的东西。"""
+    if not _has_behavior(module):
+        return
+
+    assert (module / "manifest.py").is_file(), (
+        f"app/modules/{module.name}/manifest.py 缺失，这个模块的路由和异常映射不会被装配。"
+        " 摆一个 MANIFEST = ModuleManifest(...)，见 app/modules/manifest.py。"
+    )
+
+
+@pytest.mark.parametrize("module", _MODULE_PARAMS)
 def test_modules_with_behavior_have_a_mirrored_test_package(module: Path) -> None:
     """测试目录镜像源码目录，否则"这块有没有测过"要靠翻遍 tests/ 才知道。只有表结构、
     没有用例的占位模块不算，建个空目录只是假装覆盖了。"""

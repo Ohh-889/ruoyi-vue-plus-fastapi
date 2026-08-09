@@ -12,7 +12,9 @@
 
 | 位置 | 装什么 |
 | --- | --- |
-| `app/main.py` | 应用入口：lifespan 的启停顺序、路由挂载、错误映射登记 |
+| `app/main.py` | ASGI 入口，只有一个模块级 `app`。部署和测试都按 `app.main:app` 拿它 |
+| `app/bootstrap.py` | 组装根：建 FastAPI、挂路由、登记异常映射和上行处理器、配日志 |
+| `app/lifecycle.py` | 运行期资源的启停顺序（lifespan） |
 | `app/config.py` | `Settings`（pydantic-settings），`get_settings()` 带 `lru_cache` |
 | `app/api/` | 真正跨模块、不属于任何业务的接口层：汇总路由、共享依赖、异常处理器、中间件、health |
 | `app/core/` | 技术内核：**无 IO、无连接**，import 就能用 |
@@ -24,8 +26,12 @@
 一定会过期，而过期的树比没有树更坏 —— 它会让人以为某个设施还不存在。要知道有什么，
 `ls app/infra/`；要知道新东西该放哪，看下面的判据。
 
-新增业务模块时只动两处：`app/api/v1/router.py` 加一行 `include_router`，`app/main.py` 加一行
-`register_error_mappings`。其余全部写在模块自己的目录内。
+**新增业务模块不用改任何中央文件。** 模块在自己的根上摆一个 `manifest.py`，里面的 `MANIFEST`
+声明它的 v1 路由和异常映射；`app/api/manifests.py` 扫 `app/modules/*/manifest.py` 自动发现，
+挂路由的 `app/api/v1/router.py` 和登记映射的 `app/bootstrap.py` 各自向它要。
+
+不维护一份模块名单，是因为名单只是把"会漏"这件事挪个位置。代价是发现失败会静默 —— 没写
+manifest 的模块就是什么都不贡献，所以这条交给 `tests/test_conventions.py` 卡。
 
 ### 为什么按限界上下文垂直切分
 
@@ -261,12 +267,23 @@ re-export 好让包外的 import 不跟着文件名变。加一种方式就是�
 
 ### 进程入口
 
-**第二个进程入口已经有了**（taskiq worker，`app/core/taskqueue/`）。当时预案是建
-`app/bootstrap/` 收敛组装，实际没建 —— 业务对象图按模块就近放 `<模块>/wiring.py` 更省事，
-两条路各自往上包一层会话。**`app/bootstrap/` 这个目录不要再建。**
+**第二个进程入口已经有了**（taskiq worker，`app/core/taskqueue/`）。三个文件各管一段，
+不要合并也不要再拆：
 
-lifespan 的启停顺序仍然只有一个家：`app/main.py`。"先排空日志队列再关 redis"这类知识写在
-那里，不要散进各个入口。
+| 文件 | 管什么 |
+| --- | --- |
+| `app/main.py` | 只有 `app = create_app()`。部署和测试按 `app.main:app` 这个名字拿它 |
+| `app/bootstrap.py` | 组装：建 FastAPI、挂路由、登记异常映射和上行处理器、`setup_logging()` |
+| `app/lifecycle.py` | 启停：lifespan 里资源的建立顺序和**关闭顺序** |
+
+装配和启停分开，是因为它们的触发时机不同：组装每个进程一次，lifespan 在测试里每个
+`TestClient` 都会跑一遍。把只该做一次的事（配日志、登记处理器）挪进 lifespan 会当场炸，
+而报错读不出原因。
+
+**`app/bootstrap.py` 保持单文件，不要升级成目录。** 业务对象图按模块就近放
+`<模块>/wiring.py`，HTTP 和 worker 两条路各自往上包一层会话，组装根不需要知道它们的内部结构。
+
+"先排空日志队列再关 redis"这类顺序知识只写在 `app/lifecycle.py`，不要散进各个入口。
 
 ### `app/shared/`
 
@@ -340,13 +357,17 @@ def build_delivery_service(session: AsyncSession) -> DeliveryService: ...
 
 ### 文件摆放 → `tests/test_conventions.py`
 
-import-linter 看不见"文件放在哪"，所以这三条走 pytest：
+import-linter 看不见"文件放在哪"，所以这几条走 pytest：
 
 | 检查 | 挡什么 |
 | --- | --- |
 | 每个模块有 `README.md` | 接手的人只能靠通读代码复原对外入口和缺口 |
 | 装配只在 `dependencies.py` / `api/deps.py` | 装配散开，跨模块能不能拿到某个依赖看不出来 |
+| 有用例代码的模块有 `manifest.py` | 自动发现失败是静默的：路由不挂、异常映射不登记，模块测试却全绿 |
 | 有用例代码的模块有镜像测试目录 | "这块测过没有"要靠翻遍 `tests/` 才知道 |
+
+另有 `tests/api/test_manifests.py` 从另一头卡：定义了的路由和异常映射必须出现在某个 manifest
+里 —— 上面那条只保证文件在，不保证内容全。
 
 ### 加规则前先跑一遍反证
 

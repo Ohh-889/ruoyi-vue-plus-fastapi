@@ -70,6 +70,10 @@ uv run lint-imports                       # 架构契约
 一个上下文一个目录 `app/modules/<name>/`，路由、schema、持久化都在里面。全局 `app/api/`
 只留真正跨模块的东西（汇总路由、`deps.py`、异常处理器、中间件、health）。
 
+模块靠模块根上的 **`manifest.py`** 接进组装根：路由和异常映射都写在那个 `MANIFEST` 里，
+`app/api/manifests.py` 扫 `app/modules/*/manifest.py` 自动发现，**新增模块不用改任何中央
+文件**。没写 manifest 的模块是静默地什么都不贡献，所以这条由 `tests/test_conventions.py` 卡。
+
 **跨模块只能调对方的用例入口**（普通档 `service.py`、复杂档 `application/`）或领域事件，
 **不许** import 对方的 `domain/` / `infrastructure/` / `api/`，也不许复用对方的 schema。
 需要直连对方实体时说明边界划错了，先讨论再动手。
@@ -213,7 +217,8 @@ def get_user_service(session: SessionDep, depts: DeptServiceDep) -> UserService:
   自动注册。**表放 core 是因为 operlog 也要用它算真实状态码**（core 不能 import api），
   否则审计日志会把 503 记成 500。新增映射只改这张表，别在接口里 try/except。
 - **业务模块的领域异常**在自己的 `api/errors.py`（普通档：`exceptions.py`）里声明映射，
-  由 `main.py` 调 `register_error_mappings()` 登记 —— core 不能 import modules。
+  挂进模块根的 `manifest.py`，由 `app/bootstrap.py` 扫出来统一登记 —— core 不能 import
+  modules，方向是反的。漏挂的症状是那个异常掉进兜底按 500 返回，而模块自己的测试全绿。
   4xx 走 `logger.info` 不打堆栈：`OrderNotFound` 每天几千次，打堆栈会淹掉真正的故障。
 - **对外文案必须是与异常无关的固定句子。** 原始异常带内网地址和端口，只进日志不进响应。
   503 还是 500 看**重试有没有用**：瞬时故障给 503 + `Retry-After`，代码 bug 给 500。
@@ -243,8 +248,9 @@ logger.info("令牌已签发 user_id=%s", user.id)  # ✗
   说清发生了什么，不带变量。
 - **异常用 `logger.exception(...)` 或 `exc_info=True`**，堆栈两种输出形态下都完整保留。
 - **不要自己 `json.dumps` 再塞进消息**：整行本来就是 JSON，套两层的话采集器要解两次。
-- 渲染链只在 `app/core/logger.py` 配置，由 `app/main.py` 和 taskqueue worker 两个进程入口
-  各调一次 `setup_logging()`。**新增第三个进程入口时别忘了调。**
+- 渲染链只在 `app/core/logger.py` 配置，由 `app/bootstrap.py` 的 `configure_process()` 和
+  taskqueue worker 两个进程入口各调一次 `setup_logging()`。**新增第三个进程入口时别忘了调**，
+  否则那个进程的日志是标准库默认格式。
 - 第三方库（uvicorn、SQLAlchemy）的日志会被接进同一条链，不需要也不应该单独配。
   `sqlalchemy.engine` 的级别故意不钉死，`DATABASE_ECHO` 靠它生效。
 
@@ -271,7 +277,7 @@ async def close_x() -> None:  # 在 lifespan 里关闭
 "它确实转发了"的同义反复测试。
 
 非 HTTP 场景走不了依赖解析，靠 `set_x()` 换实现 —— 这是 `set_x()` 存在的理由，和 `Depends`
-那条路无关。新加的资源必须挂进 `main.py` 的 `lifespan` 并注意**关闭顺序**。
+那条路无关。新加的资源必须挂进 `app/lifecycle.py` 的 `lifespan` 并注意**关闭顺序**。
 
 ### API 版本
 
@@ -356,7 +362,7 @@ async def get_order(serial: str, repo: OrderRepositoryDep) -> R[OrderResponse]:
 ### 租户隔离与审计填充（`app/infra/db/scoping.py`）
 
 对应 RuoYi 的 `TenantLineInnerInterceptor` 和 `InjectionMetaObjectHandler`，监听器由
-`main.py` 的 lifespan 显式装上。
+`app/lifecycle.py` 的 lifespan 显式装上。
 
 - **继承 `TenantBase`（或 `TenantScoped`）就自动隔离，查询不要再写 `tenant_id ==`。**
   覆盖 select、只选列、`count`、`exists`、join、关系加载和 ORM 的 `update` / `delete`；
@@ -388,7 +394,8 @@ async def get_order(serial: str, repo: OrderRepositoryDep) -> R[OrderResponse]:
   （`app/modules/message/dependencies.py` 的 `_publish_direct`）。
 - **投递是至多一次的**（Redis Pub/Sub：不存离线消息、不重放、不保证顺序）。必达的通知要先
   落库，再用推送提醒前端刷新。
-- 上行处理器只在**启动时**登记（`app/main.py`），在请求里登记会让它们越积越多。
+- 上行处理器只在**启动时**登记（`app/bootstrap.py` 的 `configure_process()`），在请求里登记
+  会让它们越积越多。
 
 ---
 
@@ -418,7 +425,8 @@ async def get_order(serial: str, repo: OrderRepositoryDep) -> R[OrderResponse]:
 - 改动要**小而完整**：一次提交只做一件事，但那件事要连测试和文档一起做完。
 - 改了行为就同步改 `README.md` / `.env.example`；新增配置项必须两处都加（`config.py` 和
   `.env.example`），并写清默认值的理由。
-- 新增业务模块必须带 `README.md`：对外入口、业务规则在哪、已知的临时实现和缺口。
+- 新增业务模块必须带 `README.md`（对外入口、业务规则在哪、已知的临时实现和缺口）和
+  `manifest.py`（路由和异常映射的登记点）。两条都由 `tests/test_conventions.py` 卡。
 - `migrations/` 是生成物，不手改（`.vscode/settings.json` 和 ruff 都已排除）。
 - `CLAUDE.md` 是指向本文件的软链，不要在它上面单独改内容。
 
@@ -445,4 +453,4 @@ async def get_order(serial: str, repo: OrderRepositoryDep) -> R[OrderResponse]:
 - 同一张对象图在 HTTP 和 worker 两条路各装配一遍，而不抽 `wiring.py`。
 - 加一条 `import-linter` 契约或约定检查却不先写一行违规代码验证它会 BROKEN。
 - 建一张全局的实时消息类型表，或者把某个模块的 `type` 常量放进 `core/` / `infra/`。
-- 新建业务模块却不写 `README.md`。
+- 新建业务模块却不写 `README.md` 或 `manifest.py`。

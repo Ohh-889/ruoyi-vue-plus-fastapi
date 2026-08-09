@@ -19,6 +19,9 @@ dependencies = [
   "python-multipart>=0.0.32",
   "redis>=6.0.0",
   "sqlalchemy[asyncio]>=2.0.36",
+  "taskiq>=0.11",
+  "taskiq-fastapi>=0.3",
+  "taskiq-redis>=1.0",
   "user-agents>=2.2.0",
   "uvicorn[standard]>=0.35.0",
   "xlsxwriter>=3.2.9",
@@ -29,6 +32,7 @@ dev = [
   "aiosqlite>=0.20",
   "fakeredis[lua]>=2.26.0",
   "httpx>=0.28.0",
+  "import-linter>=2.0",
   "pytest>=8.4.0",
   "pytest-asyncio>=1.0.0",
   "ruff>=0.12.0",
@@ -45,6 +49,88 @@ packages = ["app"]
 testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+
+[tool.importlinter]
+root_package = "app"
+# 契约背后的结构：每个业务模块分三层，从下往上是
+#   core          service.py / repository.py / models.py / domain/ …  纯业务，谁都能拿
+#   dependencies  模块根上的 FastAPI 装配，别的模块要拿 XxxServiceDep 就从这里拿
+#   api/          路由、schema、只有本模块自己用的装配（api/deps.py）、展示用的 labels
+# 别的模块只能碰到 core 和 dependencies 两层。api/ 是模块的私有面，只有组装根
+# （app/api/v1/router.py、app/main.py）能穿进去取 router。
+
+# ── 1. 装配层不许成环 ────────────────────────────────────────────────────────────
+# 这条是最要紧的一条。项目里"跨模块 import 对方 api/"的老毛病，症状全都表现为装配层成环，
+# 逼着 menu / tenant / user 三个模块把装配劈成 dependencies.py + api/deps.py 两半。
+# 层级取自 core 的真实拓扑：上层可以拿下层，反过来不行，同一层里的模块互不相认。
+[[tool.importlinter.contracts]]
+name = "装配层分层（dependencies.py 之间不许逆向或成环）"
+type = "layers"
+layers = [
+  "app.modules.auth.dependencies",
+  "app.modules.permission.dependencies",
+  "app.modules.menu.dependencies",
+  "app.modules.post.dependencies : app.modules.role.dependencies",
+  "app.modules.client.dependencies : app.modules.logininfor.dependencies : app.modules.user.dependencies",
+  "app.modules.captcha.dependencies : app.modules.dept.dependencies : app.modules.dict.dependencies : app.modules.emailcode.dependencies : app.modules.message.dependencies : app.modules.smscode.dependencies : app.modules.tenant.dependencies",
+]
+
+# ── 2. api/ 是模块的私有面 ──────────────────────────────────────────────────────
+# 一个模块只能碰别人的 core 和 dependencies，碰不到别人的 api/。这条以前只写在几个文件的
+# docstring 里，靠人记，结果被违反了 11 次：DictDataServiceDep 被 8 个模块跨模块拿，
+# PostServiceDep 被 user 拿，CaptchaServiceDep 被 auth 拿，auth 的守卫被 16 个模块的路由拿。
+#
+# 它同时卡住"装配层不许向上够 api/"：client / logininfor / role 三个模块的 dependencies.py
+# 曾经 import 自己的 api/labels.py，于是每个 import 它们装配的模块都被传递地拖进对方的 api/。
+# 标签是展示关注点，只能待在 api 层。
+#
+# 组装根（app/api/v1/router.py 取 router、app/main.py 取异常映射）不在 app.modules 里，
+# 天然不受这条约束——那正是它该待的位置。
+[[tool.importlinter.contracts]]
+name = "模块之间不许 import 对方的 api/"
+type = "forbidden"
+source_modules = ["app.modules.*"]
+forbidden_modules = ["app.modules.*.api"]
+
+# ── 3. permission 不许 import auth ──────────────────────────────────────────────
+# auth 签发令牌时要 permission 算授权；permission 反过来 import auth 就是死环。校验那一侧
+# （require_perm / require_role）因此摆在 auth/dependencies.py，不在 permission。
+[[tool.importlinter.contracts]]
+name = "permission 不许 import auth"
+type = "forbidden"
+source_modules = ["app.modules.permission"]
+forbidden_modules = ["app.modules.auth"]
+
+# ── 4. 设施层不许反向依赖业务模块 ────────────────────────────────────────────────
+# infra 是数据库、redis、邮件、短信、实时连接这些外部系统的封装，shared 是纯枚举。
+# 它们一旦 import 业务模块，模块就没法单独测，设施也没法单独换。
+[[tool.importlinter.contracts]]
+name = "infra / shared 不许 import 业务模块"
+type = "forbidden"
+source_modules = ["app.infra", "app.shared"]
+forbidden_modules = ["app.modules", "app.api"]
+
+# ── 5. core 的通用件不许反向依赖业务模块 ─────────────────────────────────────────
+# app/core 下面除 taskqueue 外都是通用件（分页、响应体、异常、加解密、Excel、租户上下文…）。
+# taskqueue 是唯一的例外：它是后台任务的入口，本来就要装配业务对象图，和 app/api 同性质。
+[[tool.importlinter.contracts]]
+name = "core 通用件不许 import 业务模块"
+type = "forbidden"
+source_modules = [
+  "app.core.clientip",
+  "app.core.codes",
+  "app.core.crypto",
+  "app.core.excel",
+  "app.core.exceptions",
+  "app.core.pagination",
+  "app.core.response",
+  "app.core.security",
+  "app.core.serialization",
+  "app.core.tenant",
+  "app.core.useragent",
+  "app.core.validation",
+]
+forbidden_modules = ["app.modules"]
 
 [tool.ruff]
 line-length = 100

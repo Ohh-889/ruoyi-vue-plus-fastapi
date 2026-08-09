@@ -22,13 +22,13 @@ from fakeredis import FakeAsyncRedis, FakeServer
 from fastapi.testclient import TestClient
 
 from app.main import app
-from app.modules.auth.api.deps import (
+from app.modules.auth.constants import GrantType
+from app.modules.auth.dependencies import (
     get_auth_service,
     get_email_login,
     get_registration_service,
     get_sms_login,
 )
-from app.modules.auth.constants import GrantType
 from app.modules.auth.journal import LoginJournal
 from app.modules.auth.lockout import LoginLockout
 from app.modules.auth.registration import RegistrationService
@@ -37,6 +37,7 @@ from app.modules.auth.service import AuthService
 from app.modules.auth.strategies import EmailLogin, LoginStrategy, PasswordLogin, SmsLogin
 from app.modules.client.service import AuthorizedClient
 from app.modules.logininfor.service import LoginAttempt
+from app.modules.permission.service import Authority
 from app.modules.tenant.service import TenantChoices
 from app.modules.user.service import AuthenticatedUser
 from tests.infra.redis.conftest import PREFIX, FakePrefixedRedis
@@ -260,6 +261,19 @@ class FakeLoginInfoService:
             raise self.error
 
 
+class FakePermissionService:
+    """签发令牌时算授权的那一步。默认给一组空授权，测登录流程的用例不用关心权限。"""
+
+    def __init__(self, permissions: list[str] | None = None, roles: list[str] | None = None):
+        self.permissions = permissions if permissions is not None else []
+        self.roles = roles if roles is not None else []
+        self.calls: list[int] = []
+
+    async def authority_of(self, user_id: int) -> Authority:
+        self.calls.append(user_id)
+        return Authority(permissions=list(self.permissions), roles=list(self.roles))
+
+
 @pytest.fixture
 def users() -> FakeUserService:
     return FakeUserService()
@@ -363,6 +377,7 @@ def make_service(
     sms_codes: FakeSmsCodeService | None = None,
     login_logs: FakeLoginInfoService | None = None,
     lockout: LoginLockout | None = None,
+    permissions: FakePermissionService | None = None,
     access_ttl: timedelta = timedelta(minutes=30),
     max_devices: int = 0,
     exclusive_device_type: bool = False,
@@ -385,6 +400,7 @@ def make_service(
         a_journal(login_logs),
         tokens,
         strategies,
+        permissions if permissions is not None else FakePermissionService(),  # type: ignore[arg-type]
         access_ttl=access_ttl,
         max_devices=max_devices,
         exclusive_device_type=exclusive_device_type,

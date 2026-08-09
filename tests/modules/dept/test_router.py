@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
-from app.modules.auth.api.deps import get_super_admin
+from app.modules.auth.dependencies import get_super_admin
 from app.modules.dept.api.v1.schemas import DeptQuery
 from app.modules.dept.dependencies import get_dept_admin_service, get_dept_service
 from app.modules.dept.exceptions import DeptHasUsers, DeptNotFound

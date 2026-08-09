@@ -27,6 +27,7 @@ from app.modules.role.constants import (
     BUILTIN_ROLE_KEYS,
     EXPORT_PAGE_SIZE,
     SUPER_ADMIN_ROLE_ID,
+    SUPER_ADMIN_ROLE_KEY,
     DataScope,
 )
 from app.modules.role.exceptions import (
@@ -264,11 +265,17 @@ class RoleService:
             raise RoleNotFound(missing[0])
 
     async def keys_of_user(self, user_id: int) -> list[str]:
-        """这个人拿到了哪些角色标识，前端的 `hasRole` 判断用它。
+        """这个人拿到了哪些角色标识，判角色的接口和前端的 `hasRole` 用它。
 
         和 `menu_ids_of_user` 一样分两步查：`sys_user_role` 属于 user 上下文。
+
+        超管必定带上超管角色标识，哪怕 `sys_user_role` 里一行都没给他挂。装完系统的初始
+        状态就是这样，不补的话他连"必须是超管"的接口都进不去。
         """
-        return await self._repository.find_keys(await self._users.role_ids_of(user_id))
+        keys = await self._repository.find_keys(await self._users.role_ids_of(user_id))
+        if await self._users.is_super_admin(user_id) and SUPER_ADMIN_ROLE_KEY not in keys:
+            keys.insert(0, SUPER_ADMIN_ROLE_KEY)
+        return keys
 
     async def assignable_to(
         self, user_id: int | None, *, only_enabled: bool

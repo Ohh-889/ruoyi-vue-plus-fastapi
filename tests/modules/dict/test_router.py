@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from app.core.operlog import OperLogRoute
 from app.core.pagination import PageResult, PageWindow, SortDirection, SortItem
 from app.main import app
-from app.modules.auth.api.deps import get_current_session, get_super_admin
+from app.modules.auth.dependencies import get_current_session, get_super_admin
 from app.modules.dict.api.deps import get_dict_data_service, get_dict_type_service
 from app.modules.dict.api.v1.routes import router as dict_router
 from app.modules.dict.constants import YesNo

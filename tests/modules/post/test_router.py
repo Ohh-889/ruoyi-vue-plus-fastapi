@@ -8,7 +8,6 @@ from fastapi.testclient import TestClient
 
 from app.core.pagination import PageResult, PageWindow, SortDirection, SortItem
 from app.main import app
-from app.modules.auth.api.deps import get_super_admin
 from app.modules.dept.dependencies import get_dept_service
 from app.modules.dept.listing import DeptCriteria
 from app.modules.dept.service import DeptTreeNode
@@ -17,6 +16,7 @@ from app.modules.post.exceptions import PostNotFound
 from app.modules.post.listing import PostCriteria
 from app.modules.post.service import PostDraft, PostView
 from app.shared.enums import Status
+from tests.conftest import grant
 
 
 def a_view(post_id: int = 1, **overrides: object) -> PostView:
@@ -95,12 +95,11 @@ class FakeDeptService:
 def posts() -> Iterator[FakePostService]:
     service = FakePostService()
     app.dependency_overrides[get_post_service] = lambda: service
-    app.dependency_overrides[get_super_admin] = lambda: object()
+    grant()
 
     yield service
 
-    app.dependency_overrides.pop(get_post_service, None)
-    app.dependency_overrides.pop(get_super_admin, None)
+    app.dependency_overrides.clear()
 
 
 @pytest.fixture

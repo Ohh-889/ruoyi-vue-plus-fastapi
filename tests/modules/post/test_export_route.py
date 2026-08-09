@@ -14,14 +14,13 @@ from python_calamine import load_workbook
 
 from app.core.excel import XLSX_MEDIA_TYPE
 from app.main import app
-from app.modules.auth.api.deps import get_super_admin
 from app.modules.post.api.deps import get_post_labels, get_post_service
 from app.modules.post.api.labels import PostLabels
 from app.modules.post.listing import PostCriteria
 from app.modules.post.service import PostView
 from app.shared.enums import Status
+from tests.conftest import grant
 
-ADMIN_ID = 1
 EXPORT_HEADER = [
     "岗位序号",
     "部门id",
@@ -52,11 +51,6 @@ def a_view(post_id: int = 2, **overrides: object) -> PostView:
     return PostView(**fields)  # type: ignore[arg-type]
 
 
-class Session:
-    user_id = ADMIN_ID
-    tenant_id = "000000"
-
-
 class FakePostService:
     """只提供导出这一条用得上的方法。"""
 
@@ -76,7 +70,7 @@ def labels() -> PostLabels:
 
 def override(service: FakePostService) -> None:
     app.dependency_overrides[get_post_service] = lambda: service
-    app.dependency_overrides[get_super_admin] = Session
+    grant()
     app.dependency_overrides[get_post_labels] = labels
 
 

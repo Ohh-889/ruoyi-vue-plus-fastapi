@@ -16,8 +16,8 @@ from fastapi import APIRouter, Path, Query
 
 from app.core.operlog import BusinessType, OperLogRoute, oper_log
 from app.core.response import R
-from app.modules.auth.api.deps import SuperAdminDep
-from app.modules.menu.api.deps import MenuCallerDep, MenuServiceDep
+from app.modules.auth.dependencies import SuperAdminDep
+from app.modules.menu.api.deps import MenuCallerDep
 from app.modules.menu.api.v1.schemas import (
     MenuListQuery,
     MenuResponse,
@@ -27,6 +27,7 @@ from app.modules.menu.api.v1.schemas import (
     MenuUpdateRequest,
     RouterResponse,
 )
+from app.modules.menu.dependencies import MenuServiceDep
 
 router = APIRouter(prefix="/system/menu", tags=["system-menu"], route_class=OperLogRoute)
 

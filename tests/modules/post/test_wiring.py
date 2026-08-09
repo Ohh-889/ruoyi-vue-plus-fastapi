@@ -3,7 +3,8 @@
 test_router.py 把 service 换成了替身，test_service.py 自己 new 出对象，两边都验不到
 api/deps.py 那几根线：少接一个、或者跨模块那步接错了 service，它们照样全绿。
 
-只有认证被换掉（不起 redis），超管判定、部门名查询、岗位有没有人挂着都走真实实现。
+只有认证被换掉（不起 redis），部门名查询、岗位有没有人挂着都走真实实现。授权同样是摆好的
+——它在签发令牌时就算完存进会话了，算的那条链由 tests/modules/permission/ 覆盖。
 """
 
 from __future__ import annotations
@@ -24,10 +25,11 @@ from sqlalchemy.pool import NullPool
 from app.core.tenant import DEFAULT_TENANT_ID
 from app.infra.db import Base, session_scope
 from app.main import app
-from app.modules.auth.api.deps import get_current_session
+from app.modules.auth.dependencies import get_current_session
 from app.modules.auth.session import AuthSession
 from app.modules.dept.models import Dept
 from app.modules.dict.models import DictData
+from app.modules.menu.constants import ALL_PERMISSIONS
 from app.modules.post.models import Post
 from app.modules.user.constants import SUPER_ADMIN_ID
 from app.modules.user.models import User, UserPost
@@ -91,9 +93,14 @@ def db_path(tmp_path: Path) -> Path:
     return path
 
 
-def as_user(user_id: int) -> AuthSession:
+def as_user(user_id: int, *permissions: str) -> AuthSession:
+    """摆一条会话。授权是登录时算好存进去的，这里直接给出结果。
+
+    真的算一遍要连菜单和角色表，那条链由 tests/modules/permission/test_service.py 覆盖。
+    """
     now = datetime.now(UTC)
     return AuthSession(
+        permissions=list(permissions),
         user_id=user_id,
         tenant_id=DEFAULT_TENANT_ID,
         username="tester",
@@ -114,7 +121,7 @@ def wired_client(client: TestClient, db_path: Path) -> Iterator[TestClient]:
             yield session
 
     app.dependency_overrides[session_scope] = override_session
-    app.dependency_overrides[get_current_session] = lambda: as_user(SUPER_ADMIN_ID)
+    app.dependency_overrides[get_current_session] = lambda: as_user(SUPER_ADMIN_ID, ALL_PERMISSIONS)
 
     yield client
 
@@ -212,7 +219,7 @@ def test_the_department_tree_comes_from_the_dept_module(
     ]
 
 
-def test_a_normal_account_cannot_reach_the_management_endpoints(
+def test_an_account_without_the_permission_code_is_refused(
     wired_client: TestClient, v1_prefix: str
 ) -> None:
     app.dependency_overrides[get_current_session] = lambda: as_user(NORMAL_USER_ID)

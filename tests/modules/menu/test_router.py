@@ -7,10 +7,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
-from app.modules.auth.api.deps import get_super_admin
-from app.modules.menu.api.deps import MenuCaller, get_menu_caller, get_menu_service
+from app.modules.auth.dependencies import get_super_admin
+from app.modules.menu.api.deps import MenuCaller, get_menu_caller
 from app.modules.menu.api.v1.schemas import RouterResponse
 from app.modules.menu.constants import CacheMode, FrameMode, MenuType, MenuVisibility
+from app.modules.menu.dependencies import get_menu_service
 from app.modules.menu.exceptions import MenuNotFound
 from app.modules.menu.listing import MenuCriteria
 from app.modules.menu.service import MenuDraft, MenuTreeSelection, MenuView

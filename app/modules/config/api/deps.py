@@ -14,7 +14,7 @@ from app.modules.config.api.labels import ConfigLabels, load_config_labels
 from app.modules.config.cache import ConfigCache
 from app.modules.config.repository import ConfigRepository
 from app.modules.config.service import ConfigService
-from app.modules.dict.api.deps import DictDataServiceDep
+from app.modules.dict.dependencies import DictDataServiceDep
 
 
 def get_config_service(session: SessionDep, redis: RedisDep) -> ConfigService:

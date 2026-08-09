@@ -22,7 +22,7 @@ from sqlalchemy.pool import NullPool
 from app.core.tenant import DEFAULT_TENANT_ID
 from app.infra.db import Base, session_scope
 from app.main import app
-from app.modules.auth.api.deps import get_current_session
+from app.modules.auth.dependencies import get_current_session
 from app.modules.auth.session import AuthSession
 from app.modules.menu.constants import MenuType
 from app.modules.menu.models import Menu

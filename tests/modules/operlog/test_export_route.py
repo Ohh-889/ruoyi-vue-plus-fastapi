@@ -14,7 +14,7 @@ from python_calamine import load_workbook
 
 from app.core.excel import XLSX_MEDIA_TYPE
 from app.main import app
-from app.modules.auth.api.deps import get_super_admin
+from app.modules.auth.dependencies import get_super_admin
 from app.modules.operlog.api.deps import get_oper_log_labels, get_oper_log_service
 from app.modules.operlog.api.labels import OperLogLabels
 from app.modules.operlog.listing import OperLogCriteria

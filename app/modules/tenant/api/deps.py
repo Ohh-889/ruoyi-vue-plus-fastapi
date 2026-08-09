@@ -21,7 +21,7 @@ from app.api.deps import SessionDep
 from app.core.tenant import DEFAULT_TENANT_ID
 from app.modules.config.provisioning import ConfigProvisioningDep
 from app.modules.dept.provisioning import DeptProvisioningDep
-from app.modules.dict.api.deps import DictDataServiceDep
+from app.modules.dict.dependencies import DictDataServiceDep
 from app.modules.dict.provisioning import DictProvisioningDep
 from app.modules.role.provisioning import RoleProvisioningDep
 from app.modules.tenant.api.labels import TenantLabels, load_tenant_labels

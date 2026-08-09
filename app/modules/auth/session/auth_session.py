@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class AuthSession(BaseModel):
     """一次登录的服务端记录，访问令牌指向它。
 
-    身份信息在这里存了一份副本，getUserInfo 就不用每次查库。代价是改了昵称要等换发令牌
+    身份信息在这里存了一份副本，`/system/user/getInfo` 就不用每次查库。代价是改了昵称要等换发令牌
     才生效，这是刻意的取舍。
     """
 
@@ -39,6 +39,15 @@ class AuthSession(BaseModel):
     expires_at: datetime
     # 配套刷新令牌的摘要。登出时要连它一起删，否则人已经登出了，手里的刷新令牌还能换回来。
     refresh_digest: str
+    # 签发这一刻算出来的授权。放这里，请求路径上判权限就不用查库。
+    #
+    # 代价是改完授权要等下一次续签才生效，窗口就是访问令牌的有效期。这和昵称、部门那几个
+    # 副本是同一个取舍，只是过期窗口短得多——续签每隔一个访问令牌有效期就会重算一遍。
+    #
+    # 两个都可选：加这两个字段之前签发的令牌反序列化时不能因此炸掉，那些会话在续签之前
+    # 判什么权限都不通过，等于被降级成只能访问不设防的接口。
+    permissions: list[str] = Field(default_factory=list)
+    roles: list[str] = Field(default_factory=list)
 
     def is_expired(self, now: datetime) -> bool:
         return self.expires_at <= now

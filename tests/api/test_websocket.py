@@ -8,15 +8,14 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.api.deps import get_inbound_dispatcher
 from app.api.websocket import router as websocket_router
 from app.api.websocket import websocket_endpoint
 from app.config import get_settings
 from app.core.codes import Code
-from app.infra.realtime import InboundDispatcher, InboundMessage
+from app.infra.realtime import InboundDispatcher, InboundMessage, get_dispatcher
 from app.infra.realtime.constants import MESSAGE_ERROR
 from app.infra.websocket.constants import INTERNAL_ERROR, POLICY_VIOLATION
-from app.modules.auth.api.deps import get_auth_service
+from app.modules.auth.dependencies import get_auth_service
 from app.modules.auth.exceptions import ClientIdMismatch, NotAuthenticated
 from app.modules.auth.session import AuthSession
 
@@ -177,7 +176,7 @@ def _app_with_handler(handler, message_type: str = TYPE) -> FastAPI:
     app.dependency_overrides[get_auth_service] = lambda: _StubAuthService(_session())
     dispatcher = InboundDispatcher()
     dispatcher.register(message_type, handler)
-    app.dependency_overrides[get_inbound_dispatcher] = lambda: dispatcher
+    app.dependency_overrides[get_dispatcher] = lambda: dispatcher
     return app
 
 

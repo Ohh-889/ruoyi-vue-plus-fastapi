@@ -22,14 +22,14 @@ from app.core.excel import XLSX_MEDIA_TYPE, open_workbook, xlsx_response
 from app.core.operlog import BusinessType, OperLogRoute, oper_log
 from app.core.pagination import Page
 from app.core.response import R
-from app.modules.auth.api.deps import SuperAdminDep
+from app.modules.auth.dependencies import SuperAdminDep
+from app.modules.logininfor.api.deps import LoginInfoLabelsDep, LoginInfoServiceDep
 from app.modules.logininfor.api.v1.schemas import (
     LoginInfoExportRow,
     LoginInfoFilterQuery,
     LoginInfoListQuery,
     LoginInfoResponse,
 )
-from app.modules.logininfor.dependencies import LoginInfoLabelsDep, LoginInfoServiceDep
 
 router = APIRouter(
     prefix="/monitor/logininfor", tags=["monitor-logininfor"], route_class=OperLogRoute

@@ -11,10 +11,8 @@ from typing import Annotated
 from fastapi import Depends
 
 from app.api.deps import SessionDep
-from app.modules.client.api.labels import ClientLabels, load_client_labels
 from app.modules.client.repository import ClientRepository
 from app.modules.client.service import ClientAdminService, ClientService
-from app.modules.dict.api.deps import DictDataServiceDep
 
 
 def get_client_service(session: SessionDep) -> ClientService:
@@ -30,10 +28,3 @@ def get_client_admin_service(session: SessionDep) -> ClientAdminService:
 
 
 ClientAdminServiceDep = Annotated[ClientAdminService, Depends(get_client_admin_service)]
-
-
-async def get_client_labels(dicts: DictDataServiceDep) -> ClientLabels:
-    return await load_client_labels(dicts)
-
-
-ClientLabelsDep = Annotated[ClientLabels, Depends(get_client_labels)]

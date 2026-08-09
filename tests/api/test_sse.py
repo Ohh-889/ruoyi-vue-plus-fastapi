@@ -13,7 +13,7 @@ from app.api.sse import router as sse_router
 from app.config import get_settings
 from app.core.exceptions import register_error_mappings
 from app.infra.realtime.constants import CONNECTION_CLOSED, CONNECTION_READY, TOKEN_STALE
-from app.modules.auth.api.deps import get_auth_service
+from app.modules.auth.dependencies import get_auth_service
 from app.modules.auth.exceptions import AUTH_ERROR_MAPPINGS, ClientIdMismatch, NotAuthenticated
 from app.modules.auth.session import AuthSession
 

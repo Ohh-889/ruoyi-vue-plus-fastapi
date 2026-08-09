@@ -24,7 +24,7 @@ from app.core.response import R
 from app.infra.realtime import send_to_user
 from app.infra.realtime.constants import DEBUG_PUSHED
 from app.infra.sse import SSE_HEADERS, text_event_stream
-from app.modules.auth.api.deps import CurrentUserDep
+from app.modules.auth.dependencies import CurrentUserDep
 
 router = APIRouter(prefix="/sse", tags=["sse"])
 

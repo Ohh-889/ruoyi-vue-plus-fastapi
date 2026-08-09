@@ -13,7 +13,7 @@ import pytest
 from fakeredis import FakeAsyncRedis, FakeServer
 from fastapi.testclient import TestClient
 
-from app.api.deps import get_redis
+from app.infra.redis import get_redis_client
 from app.main import app
 from app.modules.captcha.api.deps import get_captcha_repository
 from app.modules.captcha.service import CaptchaService
@@ -26,7 +26,7 @@ _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 @pytest.fixture
 def wired_client(client: TestClient) -> Iterator[tuple[TestClient, FakeServer]]:
     server = FakeServer()
-    app.dependency_overrides[get_redis] = lambda: FakePrefixedRedis(
+    app.dependency_overrides[get_redis_client] = lambda: FakePrefixedRedis(
         server=server, key_prefix=PREFIX, decode_responses=True
     )
     yield client, server

@@ -43,7 +43,7 @@
 本模块的对外入口，其余文件不要 import。
 
 ```python
-from app.modules.auth.api.deps import CurrentUserDep
+from app.modules.auth.dependencies import CurrentUserDep
 
 
 @router.post("/orders")

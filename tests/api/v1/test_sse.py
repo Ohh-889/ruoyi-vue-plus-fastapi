@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from app.api.v1.endpoints import sse as sse_endpoint
 from app.main import app
-from app.modules.auth.api.deps import get_current_session
+from app.modules.auth.dependencies import get_current_session
 from app.modules.auth.session import AuthSession
 
 

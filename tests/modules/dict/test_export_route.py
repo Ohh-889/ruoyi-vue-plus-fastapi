@@ -14,7 +14,7 @@ from python_calamine import load_workbook
 
 from app.core.excel import XLSX_MEDIA_TYPE
 from app.main import app
-from app.modules.auth.api.deps import get_super_admin
+from app.modules.auth.dependencies import get_super_admin
 from app.modules.dict.api.deps import (
     get_dict_data_service,
     get_dict_labels,

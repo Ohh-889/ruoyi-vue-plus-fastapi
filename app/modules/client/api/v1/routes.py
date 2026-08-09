@@ -20,7 +20,12 @@ from app.core.excel import XLSX_MEDIA_TYPE, open_workbook, xlsx_response
 from app.core.operlog import BusinessType, OperLogRoute, oper_log
 from app.core.pagination import Page
 from app.core.response import R
-from app.modules.auth.api.deps import SuperAdminDep
+from app.modules.auth.dependencies import SuperAdminDep
+from app.modules.client.api.deps import (
+    ClientAdminServiceDep,
+    ClientLabelsDep,
+    ClientServiceDep,
+)
 from app.modules.client.api.v1.schemas import (
     ClientExportRow,
     ClientFilterQuery,
@@ -29,11 +34,6 @@ from app.modules.client.api.v1.schemas import (
     ClientSaveRequest,
     ClientStatusRequest,
     ClientUpdateRequest,
-)
-from app.modules.client.dependencies import (
-    ClientAdminServiceDep,
-    ClientLabelsDep,
-    ClientServiceDep,
 )
 
 router = APIRouter(prefix="/system/client", tags=["system-client"], route_class=OperLogRoute)

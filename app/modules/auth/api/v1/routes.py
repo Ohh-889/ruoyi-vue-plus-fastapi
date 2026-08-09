@@ -2,8 +2,11 @@
 
 和验证码模块共用 /auth 前缀，FastAPI 按完整路径匹配，不冲突。
 
-`/getUserInfo`、`/refreshToken` 这两个路径是驼峰，不是笔误：前端 skyroc-admin 的 `AUTH_URLS`
-里写死的就是它们，改成别的写法要两个仓库一起发版。
+`/refreshToken` 这个路径是驼峰，不是笔误：前端 skyroc-admin 的 `AUTH_URLS` 里写死的就是它，
+改成别的写法要两个仓库一起发版。
+
+"当前登录用户"不在这里，在 `/system/user/getInfo`（user 模块）：那份响应体要带角色和菜单
+按钮，数据在 user / role / menu 那边，放 auth 会把三个模块反向拖进来。
 
 接口层只做三件事：解析入参、调用例、转响应。注册开没开、验证码验不验、令牌认不认，都在
 service 里。
@@ -24,7 +27,19 @@ from app.core.crypto import CryptoRoute, api_encrypt
 from app.core.operlog import BusinessType, OperLogRoute, oper_log
 from app.core.pagination import Page
 from app.core.response import R
-from app.modules.auth.api.deps import (
+from app.modules.auth.api.v1.schemas import (
+    EmailCodeRequest,
+    LoginRequest,
+    LoginTenantResponse,
+    LoginTokenResponse,
+    OnlineQuery,
+    RefreshTokenRequest,
+    RegisterRequest,
+    RegisterResponse,
+    SmsCodeRequest,
+    UserOnline,
+)
+from app.modules.auth.dependencies import (
     AuthServiceDep,
     CallerDep,
     CurrentUserDep,
@@ -37,19 +52,6 @@ from app.modules.auth.api.deps import (
     SuperAdminDep,
     SuperAdminFlagDep,
     TenantServiceDep,
-)
-from app.modules.auth.api.v1.schemas import (
-    EmailCodeRequest,
-    LoginRequest,
-    LoginTenantResponse,
-    LoginTokenResponse,
-    OnlineQuery,
-    RefreshTokenRequest,
-    RegisterRequest,
-    RegisterResponse,
-    SmsCodeRequest,
-    UserInfoResponse,
-    UserOnline,
 )
 
 
@@ -130,12 +132,6 @@ async def refresh_token(
     body: RefreshTokenRequest, service: AuthServiceDep
 ) -> R[LoginTokenResponse]:
     return R.ok(LoginTokenResponse.from_tokens(await service.refresh(body.refresh_token)))
-
-
-# 查询接口不标 @oper_log
-@router.get("/getUserInfo", response_model=R[UserInfoResponse], summary="当前登录用户")
-async def get_user_info(session: CurrentUserDep) -> R[UserInfoResponse]:
-    return R.ok(UserInfoResponse.from_session(session))
 
 
 # 查询接口不标 @oper_log

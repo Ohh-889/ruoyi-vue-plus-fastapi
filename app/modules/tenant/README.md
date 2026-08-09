@@ -124,7 +124,7 @@
 ## 动态租户
 
 超管调 `GET /system/tenant/dynamic/{tenantId}` 之后，他后续的每个请求都按切过去的那家租户
-算数据。落地在两处：`dynamic.py` 存 redis，`auth/api/deps.py` 的 `_enter_data_scope` 在解析
+算数据。落地在两处：`dynamic.py` 存 redis，`auth/dependencies.py` 的 `_enter_data_scope` 在解析
 令牌时读它，用它覆盖会话里的租户。操作人不跟着变，审计列记的仍然是超管本人。
 
 **key 必须在 `global:` 命名空间下。** redis 客户端开了 `tenant_aware` 之后普通 key 会带上当前

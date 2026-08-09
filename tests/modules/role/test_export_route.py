@@ -14,10 +14,10 @@ from python_calamine import load_workbook
 
 from app.core.excel import XLSX_MEDIA_TYPE
 from app.main import app
-from app.modules.auth.api.deps import get_super_admin
+from app.modules.auth.dependencies import get_super_admin
+from app.modules.role.api.deps import get_role_labels, get_role_service
 from app.modules.role.api.labels import RoleLabels
 from app.modules.role.constants import DATA_SCOPE_LABELS, DataScope
-from app.modules.role.dependencies import get_role_labels, get_role_service
 from app.modules.role.listing import RoleCriteria
 from app.modules.role.service import RoleView
 from app.shared.enums import Status

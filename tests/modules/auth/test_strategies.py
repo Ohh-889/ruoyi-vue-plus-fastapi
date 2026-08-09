@@ -11,9 +11,9 @@ from typing import Annotated, get_args
 import pytest
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
-from app.modules.auth.api.deps import get_login_strategies
 from app.modules.auth.api.v1.schemas import LoginRequest
 from app.modules.auth.constants import GrantType
+from app.modules.auth.dependencies import get_login_strategies
 
 from .conftest import (
     ALICE_EMAIL,

@@ -100,7 +100,7 @@ HTTP。路径沿用 RuoYi 的驼峰写法，前端不用改；权限点模块接
 
 **装配也因此分在两处**：`dependencies.py`（`UserServiceDep`，谁都能 import）和
 `api/deps.py`（`UserAdminServiceDep`，只有本模块的路由 import）。后者要 import 回
-`role.dependencies` 和 `post.api.deps`，而那两个又 import `user.dependencies`——写在同一个
+`role.dependencies` 和 `post.dependencies`，而那两个又 import `user.dependencies`——写在同一个
 文件里就是一个 import 环。`tests/modules/user/test_wiring.py` 盯的就是这几根线。
 
 **角色和岗位走 `ports.py` 的两个 Protocol**，不直接 import 对方的 service，同一条理由。

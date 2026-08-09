@@ -11,7 +11,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from app.core.response import R
-from app.modules.auth.api.deps import SuperAdminDep
+from app.modules.auth.dependencies import SuperAdminDep
 from app.modules.cache.api.deps import CacheMonitorServiceDep
 from app.modules.cache.api.v1.schemas import CacheInfoResponse
 

@@ -1,6 +1,5 @@
 import pytest
 
-from app.api.deps import get_mailer_dep
 from app.config import get_settings
 from app.infra.mail import MailConfig, Mailer, get_mailer, set_mailer
 
@@ -29,10 +28,6 @@ def test_singleton_builds_even_when_mail_is_off(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr("app.infra.mail.client.get_settings", lambda: settings)
 
     assert get_mailer()._config.enabled is False
-
-
-def test_dependency_returns_the_singleton() -> None:
-    assert get_mailer_dep() is get_mailer()
 
 
 async def test_set_mailer_swaps_in_a_fake() -> None:

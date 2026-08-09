@@ -19,12 +19,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
-from app.api.deps import get_mailer_dep, get_redis
 from app.config import get_settings
 from app.core.security import hash_password, verify_password
 from app.core.tenant import DEFAULT_TENANT_ID
 from app.infra.db import Base, session_scope
-from app.infra.mail import MailConfig, Mailer
+from app.infra.mail import MailConfig, Mailer, get_mailer
+from app.infra.redis import get_redis_client
 from app.main import app
 from app.modules.client.models import Client
 from app.modules.tenant.models import Tenant
@@ -78,7 +78,7 @@ def wired_client(
 
     # 邮件走真正的 Mailer（拼信、异常翻译都在里面），只把 SMTP 那一段换掉
     mail_config = MailConfig(host="smtp.example.com", port=465, from_addr="no-reply@example.com")
-    app.dependency_overrides[get_mailer_dep] = lambda: Mailer(mail_config, transport=transport)
+    app.dependency_overrides[get_mailer] = lambda: Mailer(mail_config, transport=transport)
 
     # NullPool：连接不进池，就不会有连接活到事件循环结束之后
     engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}", poolclass=NullPool)
@@ -89,7 +89,7 @@ def wired_client(
 
     app.dependency_overrides[session_scope] = override_session
     # redis 客户端不能跨事件循环复用，每次要的时候现建一个连到同一个 server 的
-    app.dependency_overrides[get_redis] = lambda: FakePrefixedRedis(
+    app.dependency_overrides[get_redis_client] = lambda: FakePrefixedRedis(
         server=redis_server, key_prefix=PREFIX, decode_responses=True
     )
 

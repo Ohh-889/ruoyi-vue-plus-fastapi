@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from app.core.pagination import PageResult, PageWindow
 from app.main import app
-from app.modules.auth.api.deps import get_current_session, get_super_admin
+from app.modules.auth.dependencies import get_current_session, get_super_admin
 from app.modules.config.api.deps import get_config_service
 from app.modules.config.constants import ConfigType
 from app.modules.config.exceptions import ConfigNotFound

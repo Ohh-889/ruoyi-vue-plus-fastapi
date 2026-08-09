@@ -27,7 +27,7 @@ from app.api.realtime import (
 )
 from app.config import get_settings
 from app.infra.sse import SSE_HEADERS, SseHandlerOptions, sse_events
-from app.modules.auth.api.deps import AuthServiceDep
+from app.modules.auth.dependencies import AuthServiceDep
 from app.modules.auth.exceptions import NotAuthenticated
 
 logger = logging.getLogger(__name__)

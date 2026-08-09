@@ -16,7 +16,7 @@ from xlsxwriter import Workbook
 from app.config import Settings
 from app.core.excel import XLSX_MEDIA_TYPE
 from app.main import app
-from app.modules.auth.api.deps import get_super_admin
+from app.modules.auth.dependencies import get_super_admin
 from app.modules.user.api.deps import get_user_admin_service, get_user_labels
 from app.modules.user.api.labels import DictLabels, UserLabels
 from app.modules.user.api.v1 import routes as routes_module

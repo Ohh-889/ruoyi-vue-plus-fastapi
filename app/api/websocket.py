@@ -21,7 +21,7 @@ from app.api.realtime import (
 from app.config import get_settings
 from app.infra.realtime.constants import INTERNAL_ERROR, POLICY_VIOLATION
 from app.infra.websocket import WebSocketHandlerOptions, handle_websocket
-from app.modules.auth.api.deps import AuthServiceDep
+from app.modules.auth.dependencies import AuthServiceDep
 from app.modules.auth.exceptions import AuthError, ClientIdMismatch
 
 logger = logging.getLogger(__name__)

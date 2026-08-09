@@ -8,9 +8,9 @@ from fastapi.testclient import TestClient
 
 from app.core.pagination import PageResult, PageWindow, SortDirection, SortItem
 from app.main import app
-from app.modules.auth.api.deps import get_super_admin
+from app.modules.auth.dependencies import get_super_admin
+from app.modules.logininfor.api.deps import get_login_info_service
 from app.modules.logininfor.constants import LoginStatus
-from app.modules.logininfor.dependencies import get_login_info_service
 from app.modules.logininfor.exceptions import LoginInfoNotFound
 from app.modules.logininfor.listing import LoginInfoCriteria
 from app.modules.logininfor.service import LoginInfoView

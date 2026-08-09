@@ -13,11 +13,11 @@ from fakeredis import FakeServer
 from fastapi import Depends, FastAPI
 from httpx import ASGITransport, AsyncClient
 
-from app.api.deps import get_redis
 from app.api.exception_handlers import register_exception_handlers
 from app.api.ratelimit import RATE_LIMIT_ERROR_MAPPINGS, rate_limit
 from app.config import get_settings
 from app.core.exceptions import register_error_mappings
+from app.infra.redis import get_redis_client
 from tests.infra.redis.conftest import PREFIX, FakePrefixedRedis
 
 WINDOW = timedelta(minutes=1)
@@ -56,7 +56,7 @@ def app(redis: FakePrefixedRedis) -> FastAPI:
     async def register() -> dict[str, str]:
         return {"id": "1"}
 
-    application.dependency_overrides[get_redis] = lambda: redis
+    application.dependency_overrides[get_redis_client] = lambda: redis
     return application
 
 

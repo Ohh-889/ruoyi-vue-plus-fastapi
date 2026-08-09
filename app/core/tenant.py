@@ -1,7 +1,7 @@
 """当前租户上下文。
 
 放 ContextVar：它跟着异步任务一起传播，不会像模块级全局变量那样把 A 请求的租户串到 B 请求
-上。设置它的是请求入口（`modules/auth/api/deps.py` 解析令牌那一步）。
+上。设置它的是请求入口（`modules/auth/dependencies.py` 解析令牌那一步）。
 
 在 core 而不是跟着 `TenantScoped` 那一列放 infra/db：数据库和 redis 两个设施都要读它，放在
 其中一边会让另一边横向 import 过去。这里只有一个 ContextVar，不碰任何 IO。

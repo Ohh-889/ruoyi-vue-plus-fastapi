@@ -24,7 +24,7 @@ from sqlalchemy.pool import NullPool
 from app.core.tenant import DEFAULT_TENANT_ID
 from app.infra.db import Base, session_scope
 from app.main import app
-from app.modules.auth.api.deps import get_current_session
+from app.modules.auth.dependencies import get_current_session
 from app.modules.auth.session import AuthSession
 from app.modules.dept.models import Dept
 from app.modules.menu.models import Menu
@@ -105,9 +105,15 @@ def db_path(tmp_path: Path) -> Path:
     return path
 
 
-def as_user(user_id: int) -> AuthSession:
+def as_user(user_id: int, *permissions: str, roles: tuple[str, ...] = ()) -> AuthSession:
+    """摆一条会话。授权是签发令牌时算好存进去的，这里直接给出结果。
+
+    算的那条链（角色 → 菜单 → 权限标识）由 tests/modules/permission/test_service.py 覆盖。
+    """
     now = datetime.now(UTC)
     return AuthSession(
+        permissions=list(permissions),
+        roles=list(roles),
         user_id=user_id,
         tenant_id=DEFAULT_TENANT_ID,
         username="tester",
@@ -256,26 +262,26 @@ def test_the_detail_pulls_both_option_lists_from_their_own_modules(
     assert [row["postName"] for row in data["posts"]] == ["工程师"]
 
 
-def test_get_info_assembles_permissions_from_the_menu_module(
+def test_get_info_echoes_the_authority_from_the_session(
     wired_client: TestClient, v1_prefix: str
 ) -> None:
-    app.dependency_overrides[get_current_session] = lambda: as_user(NORMAL_USER_ID)
+    """回的是会话里那一份，不重新查库。
+
+    重新查库回的是此刻的授权，而 require_perm 判的是签发令牌时存下的那份。管理员刚加了
+    权限，前端据此把按钮亮出来，一点却是 403——按钮亮着接口不通，最难查的那一类。
+    """
+    app.dependency_overrides[get_current_session] = lambda: as_user(
+        NORMAL_USER_ID, "system:user:list", roles=("ops",)
+    )
 
     response = wired_client.get(f"{v1_prefix}/system/user/getInfo")
 
     assert response.status_code == 200, response.text
     data = response.json()["data"]
+    # 用户本人仍然是真查出来的
     assert data["user"]["userName"] == "alice"
     assert data["permissions"] == ["system:user:list"]
     assert data["roles"] == ["ops"]
-
-
-def test_get_info_gives_the_super_admin_the_wildcard(
-    wired_client: TestClient, v1_prefix: str
-) -> None:
-    response = wired_client.get(f"{v1_prefix}/system/user/getInfo")
-
-    assert response.json()["data"]["permissions"] == ["*:*:*"]
 
 
 def test_granting_roles_rewrites_the_bindings(

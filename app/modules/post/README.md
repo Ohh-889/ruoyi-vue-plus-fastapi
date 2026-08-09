@@ -35,8 +35,20 @@ HTTP 接口都在 `/api/v1/system/post` 下，路径沿用 RuoYi 的驼峰写法
 | DELETE | `/{postIds}` | 删除，逗号分隔可批量 |
 | POST | `/export` | 按筛选条件导出 xlsx |
 
-权限点模块接入前，这几个接口都由超级管理员门禁（`SuperAdminDep`）代管，RuoYi 那边是
-`@SaCheckPermission("system:post:*")`。
+每条接口要求的权限标识声明在 `constants.py` 的 `PostPerm`，取值逐字对齐 RuoYi
+`SysPostController` 上的 `@SaCheckPermission`：
+
+| 接口 | 权限标识 |
+| --- | --- |
+| `/list`、`/deptTree` | `system:post:list` |
+| `/optionselect`、`/{postId}` | `system:post:query` |
+| `POST ``` | `system:post:add` |
+| `PUT ``` | `system:post:edit` |
+| `DELETE /{postIds}` | `system:post:remove` |
+| `/export` | `system:post:export` |
+
+挂在路由的 `dependencies=[require_perm(...)]` 上，不在签名里：它只拦不返值。校验怎么做的见
+`app/modules/permission/README.md`。
 
 `/deptTree` 和部门模块的 `/system/dept/deptTree` 查的是同一棵树，留着是因为 RuoYi 的岗位管理页
 调的就是这个路径。树由 `DeptService` 算，本模块一行部门查询都没写；对外契约（查询参数和响应）

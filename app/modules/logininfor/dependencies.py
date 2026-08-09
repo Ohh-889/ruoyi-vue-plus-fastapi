@@ -11,8 +11,6 @@ from typing import Annotated
 from fastapi import Depends
 
 from app.api.deps import SessionDep
-from app.modules.dict.api.deps import DictDataServiceDep
-from app.modules.logininfor.api.labels import LoginInfoLabels, load_login_info_labels
 from app.modules.logininfor.repository import LoginInfoRepository
 from app.modules.logininfor.service import LoginInfoService
 
@@ -23,10 +21,3 @@ def get_login_info_service(session: SessionDep) -> LoginInfoService:
 
 
 LoginInfoServiceDep = Annotated[LoginInfoService, Depends(get_login_info_service)]
-
-
-async def get_login_info_labels(dicts: DictDataServiceDep) -> LoginInfoLabels:
-    return await load_login_info_labels(dicts)
-
-
-LoginInfoLabelsDep = Annotated[LoginInfoLabels, Depends(get_login_info_labels)]

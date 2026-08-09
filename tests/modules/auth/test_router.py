@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from app.core.codes import Code
 from app.main import app
-from app.modules.auth.api.deps import (
+from app.modules.auth.dependencies import (
     get_auth_service,
     get_email_login,
     get_login_lockout,
@@ -468,40 +468,10 @@ def test_bad_credentials_are_a_401_without_a_flow_code(
 # --- 令牌校验和续签 -----------------------------------------------------------
 
 
-def test_getting_user_info_needs_a_token(auth_client: TestClient, v1_prefix: str) -> None:
-    response = auth_client.get(f"{v1_prefix}/auth/getUserInfo")
-
-    assert response.status_code == 401
-    # 8888：前端据此跳登录页
-    assert response.json()["code"] == Code.LOGOUT
-
-
-def test_getting_user_info_with_a_token_returns_the_frontend_shape(
-    auth_client: TestClient, v1_prefix: str
-) -> None:
-    token = login(auth_client, v1_prefix).json()["data"]["token"]
-
-    response = auth_client.get(
-        f"{v1_prefix}/auth/getUserInfo", headers={"Authorization": f"Bearer {token}"}
-    )
-
-    assert response.status_code == 200
-    assert response.json()["data"] == {
-        "userId": str(ALICE.id),
-        "userName": ALICE.username,
-        "nickname": ALICE.nickname,
-        # 角色和菜单模块还没做，恒为空。字段得在，前端无条件读它们。
-        "roles": [],
-        "buttons": [],
-    }
-
-
 def test_an_unknown_token_asks_the_frontend_to_log_out(
     auth_client: TestClient, v1_prefix: str
 ) -> None:
-    response = auth_client.get(
-        f"{v1_prefix}/auth/getUserInfo", headers={"Authorization": "Bearer nope"}
-    )
+    response = auth_client.get(f"{v1_prefix}/auth/online", headers={"Authorization": "Bearer nope"})
 
     assert response.status_code == 401
     assert response.json()["code"] == Code.LOGOUT
@@ -521,9 +491,7 @@ def test_an_expired_token_asks_the_frontend_to_refresh(
     app.dependency_overrides[get_auth_service] = lambda: expiring
     token = login(client, v1_prefix).json()["data"]["token"]
 
-    response = client.get(
-        f"{v1_prefix}/auth/getUserInfo", headers={"Authorization": f"Bearer {token}"}
-    )
+    response = client.get(f"{v1_prefix}/auth/online", headers={"Authorization": f"Bearer {token}"})
 
     app.dependency_overrides.clear()
     assert response.status_code == 401
@@ -558,7 +526,7 @@ def test_logging_out_invalidates_the_token(auth_client: TestClient, v1_prefix: s
     logout = auth_client.post(f"{v1_prefix}/auth/logout", headers=headers)
 
     assert logout.status_code == 200
-    assert auth_client.get(f"{v1_prefix}/auth/getUserInfo", headers=headers).status_code == 401
+    assert auth_client.get(f"{v1_prefix}/auth/online", headers=headers).status_code == 401
 
 
 def test_logging_out_without_a_token_still_succeeds(
@@ -634,7 +602,7 @@ def test_kicking_a_device_invalidates_it(auth_client: TestClient, v1_prefix: str
     assert response.status_code == 200
     assert response.json()["code"] == "0000"
     probe = auth_client.get(
-        f"{v1_prefix}/auth/getUserInfo", headers={"Authorization": f"Bearer {phone}"}
+        f"{v1_prefix}/auth/online", headers={"Authorization": f"Bearer {phone}"}
     )
     assert probe.status_code == 401
     assert probe.json()["code"] == Code.LOGOUT
@@ -668,7 +636,7 @@ def test_kicking_the_others_is_not_read_as_a_device_id(
 
     assert (
         auth_client.get(
-            f"{v1_prefix}/auth/getUserInfo", headers={"Authorization": f"Bearer {phone}"}
+            f"{v1_prefix}/auth/online", headers={"Authorization": f"Bearer {phone}"}
         ).status_code
         == 401
     )
@@ -711,9 +679,7 @@ def test_a_super_admin_can_force_an_account_offline(
 
     assert response.status_code == 200
     assert response.json()["data"] == 2
-    probe = client.get(
-        f"{v1_prefix}/auth/getUserInfo", headers={"Authorization": f"Bearer {victim}"}
-    )
+    probe = client.get(f"{v1_prefix}/auth/online", headers={"Authorization": f"Bearer {victim}"})
     app.dependency_overrides.clear()
     assert probe.status_code == 401
 
@@ -736,10 +702,8 @@ def test_a_super_admin_can_force_a_single_session_offline(
     response = client.delete(f"{v1_prefix}/auth/online/all/{victim_id}", headers=headers)
 
     assert response.status_code == 200
-    probe = client.get(
-        f"{v1_prefix}/auth/getUserInfo", headers={"Authorization": f"Bearer {victim}"}
-    )
-    survivor = client.get(f"{v1_prefix}/auth/getUserInfo", headers=headers)
+    probe = client.get(f"{v1_prefix}/auth/online", headers={"Authorization": f"Bearer {victim}"})
+    survivor = client.get(f"{v1_prefix}/auth/online", headers=headers)
     app.dependency_overrides.clear()
     assert probe.status_code == 401
     assert survivor.status_code == 200

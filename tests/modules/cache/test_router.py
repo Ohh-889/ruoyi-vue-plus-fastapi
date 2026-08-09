@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
-from app.modules.auth.api.deps import get_super_admin
+from app.modules.auth.dependencies import get_super_admin
 from app.modules.cache.api.deps import get_cache_monitor_service
 from app.modules.cache.service import CacheOverview, CommandStat
 

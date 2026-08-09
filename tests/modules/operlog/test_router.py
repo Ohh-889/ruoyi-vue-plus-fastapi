@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from app.core.pagination import PageResult, PageWindow, SortDirection, SortItem
 from app.main import app
-from app.modules.auth.api.deps import get_super_admin
+from app.modules.auth.dependencies import get_super_admin
 from app.modules.operlog.api.deps import get_oper_log_service
 from app.modules.operlog.exceptions import OperLogNotFound
 from app.modules.operlog.listing import OperLogCriteria

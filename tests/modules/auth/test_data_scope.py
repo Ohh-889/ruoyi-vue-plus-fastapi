@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 
 from app.core.tenant import get_current_tenant_id, set_current_tenant_id
 from app.infra.db.identity import get_current_operator, set_current_operator
-from app.modules.auth.api.deps import CurrentUserDep, OptionalUserDep, get_auth_service
+from app.modules.auth.dependencies import CurrentUserDep, OptionalUserDep, get_auth_service
 from app.modules.auth.exceptions import NotAuthenticated
 from app.modules.auth.session import AuthSession
 

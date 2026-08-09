@@ -11,10 +11,10 @@ from fastapi.testclient import TestClient
 
 from app.core.pagination import PageResult, PageWindow, SortDirection, SortItem
 from app.main import app
-from app.modules.auth.api.deps import get_super_admin
+from app.modules.auth.dependencies import get_super_admin
 from app.modules.dept.service import DeptTreeNode
+from app.modules.role.api.deps import get_role_admin_service, get_role_service
 from app.modules.role.constants import DataScope
-from app.modules.role.dependencies import get_role_admin_service, get_role_service
 from app.modules.role.exceptions import RoleNotFound
 from app.modules.role.listing import RoleCriteria
 from app.modules.role.service import DataScopeDraft, RoleDeptTree, RoleDraft, RoleView

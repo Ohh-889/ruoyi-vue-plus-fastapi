@@ -19,7 +19,7 @@ from app.core.excel import XLSX_MEDIA_TYPE, open_workbook, xlsx_response
 from app.core.operlog import BusinessType, OperLogRoute, oper_log
 from app.core.pagination import Page
 from app.core.response import R
-from app.modules.auth.api.deps import CurrentUserDep, SuperAdminDep
+from app.modules.auth.dependencies import CurrentUserDep, SuperAdminDep
 from app.modules.config.api.deps import ConfigLabelsDep, ConfigServiceDep
 from app.modules.config.api.v1.schemas import (
     ConfigExportRow,

@@ -1,7 +1,6 @@
 import pytest
 from fakeredis import FakeAsyncRedis, FakeServer
 
-from app.api.deps import get_redis
 from app.infra.redis import (
     PrefixedRedis,
     close_redis_client,
@@ -26,10 +25,6 @@ def test_singleton_is_reused() -> None:
 
 def test_singleton_reads_settings() -> None:
     assert get_redis_client()._prefix == f"{PREFIX}:"
-
-
-def test_dependency_returns_the_singleton() -> None:
-    assert get_redis() is get_redis_client()
 
 
 async def test_close_releases_and_allows_rebuild() -> None:

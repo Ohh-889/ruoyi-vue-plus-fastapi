@@ -14,10 +14,10 @@ from python_calamine import load_workbook
 
 from app.core.excel import XLSX_MEDIA_TYPE
 from app.main import app
-from app.modules.auth.api.deps import get_super_admin
+from app.modules.auth.dependencies import get_super_admin
+from app.modules.logininfor.api.deps import get_login_info_labels, get_login_info_service
 from app.modules.logininfor.api.labels import LoginInfoLabels
 from app.modules.logininfor.constants import LoginStatus
-from app.modules.logininfor.dependencies import get_login_info_labels, get_login_info_service
 from app.modules.logininfor.listing import LoginInfoCriteria
 from app.modules.logininfor.service import LoginInfoView
 

@@ -28,12 +28,10 @@ from app.core.excel import (
 from app.core.operlog import BusinessType, OperLogRoute, oper_log
 from app.core.pagination import Page
 from app.core.response import R
-from app.modules.auth.api.deps import SuperAdminDep
-from app.modules.menu.api.deps import MenuServiceDep
-from app.modules.post.api.deps import PostServiceDep
+from app.modules.auth.dependencies import CurrentUserDep, SuperAdminDep
+from app.modules.post.dependencies import PostServiceDep
 from app.modules.role.dependencies import RoleServiceDep
 from app.modules.user.api.deps import (
-    InfoCallerDep,
     UserAdminServiceDep,
     UserBindingLoaderDep,
     UserLabelsDep,
@@ -92,23 +90,25 @@ async def list_users(
 # 查询接口不标 @oper_log
 @router.get("/getInfo", response_model=R[UserInfoResponse], summary="获取当前登录用户信息")
 async def get_current_user_info(
-    caller: InfoCallerDep,
+    session: CurrentUserDep,
     users: UserServiceDep,
-    menus: MenuServiceDep,
-    roles: RoleServiceDep,
     loader: UserBindingLoaderDep,
 ) -> R[UserInfoResponse]:
     """登录后前端第一条要的接口：本人、他的权限标识和角色标识。
 
-    不挂超管门禁——这是每个登录用户都要打的接口，挡了谁都进不去。
+    不挂权限门禁——这是每个登录用户都要打的接口，挡了谁都进不去。
+
+    授权原样回会话里那一份，不重新查库。查库回的是此刻的授权，而 `require_perm` 判的是
+    签发令牌时存下的那一份，两边不是同一个东西：管理员刚给他加了权限，这条接口会立刻回
+    新的，前端把按钮亮出来，他一点却是 403——按钮亮着接口不通，最难查的那一类。
     """
-    item = await users.get_profile(caller.user_id)
+    item = await users.get_profile(session.user_id)
     return R.ok(
         UserInfoResponse.of(
             item,
             await loader.of(item),
-            permissions=await menus.perms_of(caller.user_id, unrestricted=caller.is_super_admin),
-            roles=await roles.keys_of_user(caller.user_id),
+            permissions=session.permissions,
+            roles=session.roles,
         )
     )
 

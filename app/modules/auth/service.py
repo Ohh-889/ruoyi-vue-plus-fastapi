@@ -52,6 +52,7 @@ from app.modules.auth.session import (
 from app.modules.auth.strategies import LoginStrategy
 from app.modules.client.service import AuthorizedClient, ClientService
 from app.modules.logininfor.constants import LoginStatus
+from app.modules.permission.service import PermissionService
 from app.modules.tenant.service import TenantService
 from app.modules.user.service import AuthenticatedUser, UserService
 
@@ -87,6 +88,7 @@ class AuthService:
         # 一种凭据，"取出来的正好配得上这次的凭据"静态类型表达不了。保证它的是凭据类和
         # 策略在注册表里成对出现，由 test_strategies.py 盯着。
         strategies: Mapping[GrantType, LoginStrategy[Any]],
+        permissions: PermissionService,
         *,
         access_ttl: timedelta,
         max_devices: int = 0,
@@ -99,6 +101,7 @@ class AuthService:
         self._journal = journal
         self._tokens = tokens
         self._strategies = strategies
+        self._permissions = permissions
         self._access_ttl = access_ttl
         self._max_devices = max_devices
         self._exclusive_device_type = exclusive_device_type
@@ -404,6 +407,9 @@ class AuthService:
         access_digest, refresh_digest = digest(access), digest(refresh)
         now = datetime.now(UTC)
 
+        # 授权在这里算，登录和续签都会经过：改完角色最迟到下一次续签生效，不用把人踢下线。
+        authority = await self._permissions.authority_of(user.id)
+
         session = AuthSession(
             user_id=user.id,
             tenant_id=user.tenant_id,
@@ -418,6 +424,8 @@ class AuthService:
             issued_at=now,
             expires_at=now + self._access_ttl,
             refresh_digest=refresh_digest,
+            permissions=authority.permissions,
+            roles=authority.roles,
         )
         record = RefreshRecord(
             user_id=user.id,

@@ -14,7 +14,7 @@ from fastapi import APIRouter, Path, Query
 from app.core.operlog import BusinessType, OperLogRoute, oper_log
 from app.core.pagination import Page
 from app.core.response import R
-from app.modules.auth.api.deps import SuperAdminDep
+from app.modules.auth.dependencies import SuperAdminDep
 from app.modules.notice.api.deps import NoticeServiceDep
 from app.modules.notice.api.v1.schemas import (
     NoticeListQuery,

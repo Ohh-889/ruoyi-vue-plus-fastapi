@@ -13,9 +13,9 @@ from python_calamine import load_workbook
 
 from app.core.excel import XLSX_MEDIA_TYPE
 from app.main import app
-from app.modules.auth.api.deps import get_super_admin
+from app.modules.auth.dependencies import get_super_admin
+from app.modules.client.api.deps import get_client_labels, get_client_service
 from app.modules.client.api.labels import ClientLabels
-from app.modules.client.dependencies import get_client_labels, get_client_service
 from app.modules.client.listing import ClientCriteria
 from app.modules.client.service import ClientView
 from app.shared.enums import Status

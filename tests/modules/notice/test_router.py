@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from app.core.pagination import PageResult, PageWindow, SortDirection, SortItem
 from app.main import app
-from app.modules.auth.api.deps import get_super_admin
+from app.modules.auth.dependencies import get_super_admin
 from app.modules.notice.api.deps import get_notice_service
 from app.modules.notice.constants import NoticeStatus, NoticeType
 from app.modules.notice.exceptions import NoticeNotFound

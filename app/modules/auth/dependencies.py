@@ -7,6 +7,15 @@
 `CurrentUserDep` 是本模块给外部模块的第二个入口（另一个是 `service.py`）。别的模块要
 "当前登录的是谁"就声明它，不要自己去解 Authorization 头：那样令牌格式一改，散在各处的
 解析代码要一个个跟着改，漏掉一个就是一条不校验的路。
+
+`require_perm` / `require_role` 也在这里，和它同一条理由：它们读的就是这个会话。授权怎么
+算出来的在 permission 模块，那边**不能**反过来 import 本文件——签发令牌时要用它算授权，
+两头互相 import 会成环。
+
+放模块根上而不是 `api/deps.py`：十六个模块的路由都要挂 `SuperAdminDep` / `CurrentUserDep` /
+`require_perm`，menu 的 `api/deps.py` 还要拿 `CurrentUserDep` 组它自己的调用者。跨模块
+import 对方的 `api/` 是不允许的，CI 会拦。本文件又没有任何只有 api 层用得着的东西——没有
+labels、没有 schemas——所以整个搬下来，`api/deps.py` 不再存在。
 """
 
 from __future__ import annotations
@@ -17,7 +26,7 @@ from datetime import timedelta
 from typing import Annotated, Any
 from urllib.parse import urlsplit
 
-from fastapi import Depends, Request
+from fastapi import Depends, Request, params
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.api.deps import RedisDep
@@ -34,10 +43,13 @@ from app.modules.auth.repository import TokenRepository
 from app.modules.auth.service import AuthService
 from app.modules.auth.session import AuthSession
 from app.modules.auth.strategies import EmailLogin, LoginStrategy, PasswordLogin, SmsLogin
-from app.modules.captcha.api.deps import CaptchaServiceDep
+from app.modules.captcha.dependencies import CaptchaServiceDep
 from app.modules.client.dependencies import ClientServiceDep
 from app.modules.emailcode.dependencies import EmailCodeServiceDep
 from app.modules.logininfor.dependencies import LoginInfoServiceDep
+from app.modules.permission.dependencies import PermissionServiceDep
+from app.modules.permission.exceptions import PermissionDenied
+from app.modules.permission.matcher import Mode, satisfies
 from app.modules.smscode.dependencies import SmsCodeServiceDep
 from app.modules.tenant.dependencies import DynamicTenantServiceDep, TenantServiceDep
 from app.modules.tenant.service import DynamicTenantService
@@ -170,6 +182,7 @@ def get_auth_service(
     journal: JournalDep,
     tokens: Annotated[TokenRepository, Depends(get_token_repository)],
     strategies: Annotated[Mapping[GrantType, LoginStrategy[Any]], Depends(get_login_strategies)],
+    permissions: PermissionServiceDep,
 ) -> AuthService:
     settings = get_settings()
     return AuthService(
@@ -179,6 +192,7 @@ def get_auth_service(
         journal,
         tokens,
         strategies,
+        permissions,
         access_ttl=timedelta(minutes=settings.auth_access_token_expire_minutes),
         max_devices=settings.auth_max_devices,
         exclusive_device_type=settings.auth_exclusive_device_type,
@@ -325,3 +339,50 @@ async def get_super_admin(session: CurrentUserDep, users: UserServiceDep) -> Aut
 
 
 SuperAdminDep = Annotated[AuthSession, Depends(get_super_admin)]
+
+
+# 权限码贴在依赖函数上，给对账脚本用：遍历 app.routes 就能把全站声明过的码取出来，和
+# sys_menu.perms 做双向 diff。藏在闭包里的话扫不出来。
+PERM_CODES_ATTR = "__perm_codes__"
+ROLE_KEYS_ATTR = "__role_keys__"
+
+
+def require_perm(*codes: str, mode: Mode = Mode.AND) -> params.Depends:
+    """声明这个接口要求哪些权限标识。对应 RuoYi 的 `@SaCheckPermission`。
+
+        @router.get("/list", dependencies=[require_perm(PostPerm.LIST)])
+
+    挂在路由的 `dependencies=` 而不是签名里：它只拦不返值，写进签名会留下一个没人用的
+    参数。真要用身份的端点照常声明 `CurrentUserDep`——身份进签名，权限进 dependencies。
+
+    授权是签发令牌时算好存进会话的，这里不查库。超管不特判，他手里那条通配符自然覆盖
+    一切（见 `permission/matcher.py`）。
+
+    多个码默认要求全都有，`mode=Mode.OR` 改成有其一即可。
+    """
+    required = tuple(str(code) for code in codes)
+
+    async def check_permission(session: CurrentUserDep) -> None:
+        if not satisfies(session.permissions, required, mode=mode):
+            raise PermissionDenied(required, kind="权限")
+
+    setattr(check_permission, PERM_CODES_ATTR, required)
+    return Depends(check_permission)
+
+
+def require_role(*keys: str, mode: Mode = Mode.AND) -> params.Depends:
+    """声明这个接口要求哪些角色标识。对应 RuoYi 的 `@SaCheckRole`。
+
+    和 `require_perm` 并列而不是二选一：租户管理这类接口卡的是"必须是超管"这个身份，不是
+    某一个权限点，RuoYi 那边同样两个注解一起挂。
+
+    超管必定带着超管角色标识，哪怕没人给他挂过角色，见 `RoleService.keys_of_user`。
+    """
+    required = tuple(str(key) for key in keys)
+
+    async def check_role(session: CurrentUserDep) -> None:
+        if not satisfies(session.roles, required, mode=mode):
+            raise PermissionDenied(required, kind="角色")
+
+    setattr(check_role, ROLE_KEYS_ATTR, required)
+    return Depends(check_role)

@@ -22,11 +22,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
-from app.api.deps import get_redis
 from app.core.tenant import DEFAULT_TENANT_ID
 from app.infra.db import Base, session_scope
+from app.infra.redis import get_redis_client
 from app.main import app
-from app.modules.auth.api.deps import get_current_session
+from app.modules.auth.dependencies import get_current_session
 from app.modules.auth.session import AuthSession
 from app.modules.dict.models import DictData
 from app.modules.operlog.models import OperLog
@@ -118,7 +118,7 @@ def wired_client(client: TestClient, db_path: Path) -> Iterator[TestClient]:
     app.dependency_overrides[session_scope] = override_session
     app.dependency_overrides[get_current_session] = lambda: as_user(SUPER_ADMIN_ID)
     # 导出的字典文案要过 dict 模块的缓存，那一层认真进出 redis
-    app.dependency_overrides[get_redis] = lambda: redis
+    app.dependency_overrides[get_redis_client] = lambda: redis
 
     yield client
 

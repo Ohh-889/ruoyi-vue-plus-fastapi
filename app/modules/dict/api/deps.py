@@ -1,7 +1,10 @@
-"""装配：把两个 service 需要的东西接上。全模块唯一一处。
+"""装配：本模块路由要的标签依赖。
 
-两个 service 各自拿到自己的仓储，也都拿到对方那张表的仓储和同一份缓存：字典类型改名要改数据
-行上的冗余列，字典数据写入要先确认类型建过，两条写入路径又都得让缓存失效。
+两个 service 的装配不在这里，在模块根的 `dependencies.py`——八个模块要拿
+`DictDataServiceDep`，理由写在那个文件上。这里从那边再导出，本模块的路由和测试照旧从
+`api/deps` 拿，`dependency_overrides` 的 key 也还是同一个函数对象。
+
+标签只有导出接口用得着，它依赖 `api/labels.py`，所以留在 api 层。
 """
 
 from __future__ import annotations
@@ -10,28 +13,22 @@ from typing import Annotated
 
 from fastapi import Depends
 
-from app.api.deps import RedisDep, SessionDep
 from app.modules.dict.api.labels import DictLabels, load_dict_labels
-from app.modules.dict.cache import DictCache
-from app.modules.dict.repository import DictDataRepository, DictTypeRepository
-from app.modules.dict.service import DictDataService, DictTypeService
+from app.modules.dict.dependencies import (
+    DictDataServiceDep,
+    DictTypeServiceDep,
+    get_dict_data_service,
+    get_dict_type_service,
+)
 
-
-def get_dict_type_service(session: SessionDep, redis: RedisDep) -> DictTypeService:
-    # service 和仓储共用这一个会话对象，事务边界因此落在用例上
-    return DictTypeService(
-        session, DictTypeRepository(session), DictDataRepository(session), DictCache(redis)
-    )
-
-
-def get_dict_data_service(session: SessionDep, redis: RedisDep) -> DictDataService:
-    return DictDataService(
-        session, DictDataRepository(session), DictTypeRepository(session), DictCache(redis)
-    )
-
-
-DictTypeServiceDep = Annotated[DictTypeService, Depends(get_dict_type_service)]
-DictDataServiceDep = Annotated[DictDataService, Depends(get_dict_data_service)]
+__all__ = [
+    "DictDataServiceDep",
+    "DictLabelsDep",
+    "DictTypeServiceDep",
+    "get_dict_data_service",
+    "get_dict_labels",
+    "get_dict_type_service",
+]
 
 
 async def get_dict_labels(dicts: DictDataServiceDep) -> DictLabels:

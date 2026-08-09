@@ -27,7 +27,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
-from app.api.deps import get_redis
 from app.api.exception_handlers import register_exception_handlers
 from app.config import get_settings
 from app.core.exceptions import register_error_mappings
@@ -35,7 +34,8 @@ from app.core.operlog import set_recorder
 from app.core.tenant import DEFAULT_TENANT_ID
 from app.infra.db import Base, session_scope
 from app.infra.db.scoping import install_tenant_scoping, uninstall_orm_scoping
-from app.modules.auth.api.deps import get_current_session
+from app.infra.redis import get_redis_client
+from app.modules.auth.dependencies import get_current_session
 from app.modules.auth.session import AuthSession
 from app.modules.config.models import Config
 from app.modules.dept.models import Dept
@@ -173,7 +173,7 @@ def tenant_app(db_path: Path, tenant_enabled: None) -> Iterator[FastAPI]:
     register_exception_handlers(built)
     built.dependency_overrides[session_scope] = override_session
     built.dependency_overrides[get_current_session] = lambda: as_user(SUPER_ADMIN_ID)
-    built.dependency_overrides[get_redis] = lambda: redis
+    built.dependency_overrides[get_redis_client] = lambda: redis
 
     install_tenant_scoping()
 

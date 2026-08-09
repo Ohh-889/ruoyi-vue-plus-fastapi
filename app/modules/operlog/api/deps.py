@@ -13,7 +13,7 @@ from typing import Annotated
 from fastapi import Depends
 
 from app.api.deps import SessionDep
-from app.modules.dict.api.deps import DictDataServiceDep
+from app.modules.dict.dependencies import DictDataServiceDep
 from app.modules.operlog.api.labels import OperLogLabels, load_oper_log_labels
 from app.modules.operlog.repository import OperLogRepository
 from app.modules.operlog.service import OperLogService

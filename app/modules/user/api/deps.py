@@ -9,17 +9,15 @@ role、post、menu 四个模块 import，而这里要 import 回 role 和 post �
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Annotated
 
 from fastapi import Depends
 
 from app.api.deps import SessionDep
 from app.config import get_settings
-from app.modules.auth.api.deps import CurrentUserDep
 from app.modules.dept.dependencies import DeptServiceDep
-from app.modules.dict.api.deps import DictDataServiceDep
-from app.modules.post.api.deps import PostServiceDep
+from app.modules.dict.dependencies import DictDataServiceDep
+from app.modules.post.dependencies import PostServiceDep
 from app.modules.role.dependencies import RoleServiceDep
 from app.modules.tenant.dependencies import TenantServiceDep
 from app.modules.user.api.binding import UserBindingLoader
@@ -65,24 +63,3 @@ async def get_user_labels(dicts: DictDataServiceDep) -> UserLabels:
 
 
 UserLabelsDep = Annotated[UserLabels, Depends(get_user_labels)]
-
-
-@dataclass(frozen=True, slots=True)
-class InfoCaller:
-    """打 `getInfo` 的是谁，外加是不是超管。超管不挂角色也拿到全部权限。"""
-
-    user_id: int
-    is_super_admin: bool
-
-
-async def get_info_caller(session: CurrentUserDep, users: UserServiceDep) -> InfoCaller:
-    """当前登录者。自己组一个而不是用 auth 的 `SuperAdminFlagDep`：那个依赖走的是"可匿名"
-    的那条路，和 `CurrentUserDep` 一起声明会把令牌解两遍。
-    """
-    return InfoCaller(
-        user_id=session.user_id,
-        is_super_admin=await users.is_super_admin(session.user_id),
-    )
-
-
-InfoCallerDep = Annotated[InfoCaller, Depends(get_info_caller)]

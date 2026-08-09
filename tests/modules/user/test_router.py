@@ -12,15 +12,15 @@ from fastapi.testclient import TestClient
 
 from app.core.pagination import PageResult, PageWindow
 from app.main import app
-from app.modules.auth.api.deps import get_super_admin
-from app.modules.menu.api.deps import get_menu_service
+from app.modules.auth.dependencies import get_super_admin
+from app.modules.menu.dependencies import get_menu_service
 from app.modules.post.api.deps import get_post_service
 from app.modules.post.service import PostView
+from app.modules.role.api.deps import get_role_service
 from app.modules.role.constants import DataScope
-from app.modules.role.dependencies import get_role_service
 from app.modules.role.service import AssignableRole, RoleView
 from app.modules.user.api.binding import UserBinding
-from app.modules.user.api.deps import InfoCaller, get_info_caller, get_user_admin_service
+from app.modules.user.api.deps import get_user_admin_service
 from app.modules.user.api.v1.schemas import UserListQuery, UserResponse
 from app.modules.user.constants import Sex
 from app.modules.user.dependencies import get_user_service
@@ -28,6 +28,7 @@ from app.modules.user.exceptions import UserNotFound
 from app.modules.user.listing import UserListFilter, UserListItem
 from app.modules.user.service import UserBindings, UserDetail, UserDraft
 from app.shared.enums import Status
+from tests.conftest import grant
 
 ADMIN_ID = 1
 TARGET_ID = 3
@@ -388,45 +389,42 @@ def test_the_list_rejects_a_sort_field_outside_its_whitelist() -> None:
         UserListQuery(orderByColumn="password", isAsc="asc")
 
 
-def test_get_info_returns_the_caller_with_permissions_and_role_keys(
-    client: TestClient, v1_prefix: str, users: FakeUserService, roles: FakeRoleService
+def test_get_info_echoes_the_authority_stored_in_the_session(
+    client: TestClient, v1_prefix: str, users: FakeUserService
 ) -> None:
-    menus = FakeMenuService()
-    app.dependency_overrides[get_menu_service] = lambda: menus
-    app.dependency_overrides[get_info_caller] = lambda: InfoCaller(
-        user_id=TARGET_ID, is_super_admin=False
-    )
+    grant("system:user:list", roles=["ops"], user_id=TARGET_ID)
 
     try:
         response = client.get(f"{v1_prefix}/system/user/getInfo")
     finally:
-        app.dependency_overrides.pop(get_menu_service, None)
-        app.dependency_overrides.pop(get_info_caller, None)
+        app.dependency_overrides.clear()
 
     assert response.status_code == 200
     data = response.json()["data"]
     assert data["permissions"] == ["system:user:list"]
     assert data["roles"] == ["ops"]
     assert data["user"]["userName"] == "alice"
-    assert menus.asked == [(TARGET_ID, False)]
 
 
-def test_get_info_gives_the_super_admin_the_wildcard_permission(
-    client: TestClient, v1_prefix: str, users: FakeUserService, roles: FakeRoleService
+def test_get_info_does_not_recompute_the_authority_from_the_database(
+    client: TestClient, v1_prefix: str, users: FakeUserService
 ) -> None:
+    """回的必须是会话里那一份，不能现查。
+
+    现查回的是此刻的授权，而 require_perm 判的是签发令牌时存下的那份。管理员刚加了权限，
+    前端据此把按钮亮出来，一点却是 403 —— 按钮亮着接口不通，最难查的那一类。
+    """
     menus = FakeMenuService()
     app.dependency_overrides[get_menu_service] = lambda: menus
-    app.dependency_overrides[get_info_caller] = lambda: InfoCaller(
-        user_id=TARGET_ID, is_super_admin=True
-    )
+    grant("system:user:list", user_id=TARGET_ID)
 
     try:
         response = client.get(f"{v1_prefix}/system/user/getInfo")
     finally:
-        app.dependency_overrides.pop(get_menu_service, None)
-        app.dependency_overrides.pop(get_info_caller, None)
+        app.dependency_overrides.clear()
 
-    assert response.json()["data"]["permissions"] == ["*:*:*"]
+    assert response.json()["data"]["permissions"] == ["system:user:list"]
+    assert menus.asked == []
 
 
 def test_the_detail_carries_the_bindings_and_both_option_lists(

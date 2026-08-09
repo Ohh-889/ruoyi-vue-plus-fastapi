@@ -12,13 +12,12 @@ from fastapi.testclient import TestClient
 from starlette.testclient import WebSocketTestSession
 from starlette.websockets import WebSocketDisconnect
 
-from app.api.deps import get_inbound_dispatcher
 from app.api.websocket import router, settings
 from app.core.codes import Code
-from app.infra.realtime import InboundDispatcher, InboundMessage
+from app.infra.realtime import InboundDispatcher, InboundMessage, get_dispatcher
 from app.infra.realtime.constants import MESSAGE_ERROR
 from app.infra.websocket.constants import MESSAGE_TOO_BIG, TOKEN_STALE
-from app.modules.auth.api.deps import get_auth_service
+from app.modules.auth.dependencies import get_auth_service
 from app.modules.auth.exceptions import AccessTokenRotated, NotAuthenticated
 from app.modules.auth.service import AuthService
 from app.modules.auth.session import AuthSession
@@ -70,7 +69,7 @@ def _app() -> FastAPI:
     app = FastAPI()
     app.include_router(router)
     app.dependency_overrides[get_auth_service] = FakeAuthService
-    app.dependency_overrides[get_inbound_dispatcher] = _echo_dispatcher
+    app.dependency_overrides[get_dispatcher] = _echo_dispatcher
     return app
 
 
@@ -260,7 +259,7 @@ def test_revoked_session_is_closed_during_periodic_check(
     app = FastAPI()
     app.include_router(router)
     app.dependency_overrides[get_auth_service] = lambda: service
-    app.dependency_overrides[get_inbound_dispatcher] = _echo_dispatcher
+    app.dependency_overrides[get_dispatcher] = _echo_dispatcher
     monkeypatch.setattr(settings, "websocket_auth_check_interval_seconds", 0.01)
 
     with TestClient(app) as client:
@@ -291,7 +290,7 @@ def test_a_rotated_token_closes_with_its_own_code(monkeypatch: pytest.MonkeyPatc
     app = FastAPI()
     app.include_router(router)
     app.dependency_overrides[get_auth_service] = RotatedAfterHandshake
-    app.dependency_overrides[get_inbound_dispatcher] = _echo_dispatcher
+    app.dependency_overrides[get_dispatcher] = _echo_dispatcher
     monkeypatch.setattr(settings, "websocket_auth_check_interval_seconds", 0.01)
 
     with TestClient(app) as client:
@@ -320,7 +319,7 @@ def test_an_expired_token_closes_with_the_reconnectable_code(
     app = FastAPI()
     app.include_router(router)
     app.dependency_overrides[get_auth_service] = ExpiringSoon
-    app.dependency_overrides[get_inbound_dispatcher] = _echo_dispatcher
+    app.dependency_overrides[get_dispatcher] = _echo_dispatcher
     monkeypatch.setattr(settings, "websocket_auth_check_interval_seconds", 60.0)
 
     with TestClient(app) as client:

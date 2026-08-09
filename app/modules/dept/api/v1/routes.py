@@ -17,7 +17,7 @@ from pydantic import StringConstraints
 
 from app.core.operlog import BusinessType, OperLogRoute, oper_log
 from app.core.response import R
-from app.modules.auth.api.deps import SuperAdminDep
+from app.modules.auth.dependencies import SuperAdminDep
 from app.modules.dept.api.v1.schemas import (
     DeptQuery,
     DeptResponse,

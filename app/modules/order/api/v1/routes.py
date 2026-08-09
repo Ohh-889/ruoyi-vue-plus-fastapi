@@ -13,7 +13,7 @@ from fastapi import APIRouter
 
 from app.core.operlog import BusinessType, OperLogRoute, oper_log
 from app.core.response import R
-from app.modules.order.api.v1.deps import OrderRepositoryDep, SerialGeneratorDep
+from app.modules.order.api.deps import OrderRepositoryDep, SerialGeneratorDep
 from app.modules.order.api.v1.schemas import (
     CancelOrderRequest,
     CreateOrderRequest,

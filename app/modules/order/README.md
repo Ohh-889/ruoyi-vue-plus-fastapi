@@ -37,5 +37,5 @@
 
 - **订单存在 redis 里**（`infrastructure/repositories.py`），带 7 天过期。骨架还没接数据库，
   真实项目必须换成 `DbOrderRepository` —— 实现同一个 Protocol，领域层和应用层不用改，
-  只换 `api/v1/deps.py` 里那一行装配。
+  只换 `api/deps.py` 里那一行装配。
 - 仓储是 last-write-wins，没有乐观锁。换数据库实现时用行锁或版本号解决。

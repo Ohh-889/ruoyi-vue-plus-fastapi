@@ -5,6 +5,8 @@
 
 好处在测试里最明显：`app.dependency_overrides[get_order_repository] = ...` 换成内存实现，
 接口测试就完全不需要 redis。
+
+放 `api/` 根上而不是 `api/v1/`：装配的是端口和实现，出 v2 也不会出现第二份。
 """
 
 from __future__ import annotations

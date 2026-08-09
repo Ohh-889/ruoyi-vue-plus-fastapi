@@ -11,7 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
-from app.modules.order.api.v1.deps import get_order_repository, get_serial_generator
+from app.modules.order.api.deps import get_order_repository, get_serial_generator
 from tests.modules.order.conftest import InMemoryOrderRepository, StubSerialGenerator
 
 

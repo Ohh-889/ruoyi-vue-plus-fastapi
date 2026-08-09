@@ -25,10 +25,15 @@ jobs:
       - name: ruff
         run: uv run ruff check app tests
 
+      - name: ruff format
+        run: uv run ruff format --check .
+
       # 架构契约。分层规则写在 pyproject 的 [tool.importlinter]，每条契约上面都注明了
       # 它挡的是哪个具体问题。这一步失败说明有 import 越过了模块边界，不是格式问题。
       - name: 架构契约（import-linter）
         run: uv run lint-imports
 
+      # 模块的文件摆放规则（README、装配位置、测试镜像）在 tests/test_conventions.py，
+      # import-linter 看不见"文件放在哪"，所以那三条走 pytest。
       - name: pytest
         run: uv run pytest -q

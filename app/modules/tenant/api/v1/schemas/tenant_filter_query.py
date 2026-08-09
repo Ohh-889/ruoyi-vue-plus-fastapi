@@ -21,7 +21,7 @@ from app.modules.tenant.constants import (
     TENANT_ID_LENGTH,
 )
 from app.modules.tenant.listing import TenantCriteria
-from app.modules.tenant.repository import SORTABLE_FIELDS
+from app.modules.tenant.repository import TENANT_SORTABLE_FIELDS
 from app.shared.enums import Status
 
 
@@ -54,7 +54,7 @@ class TenantFilterQuery(SortQuery, RuoYiBaseQuery):
 
     @model_validator(mode="after")
     def _validate_sort_fields(self) -> TenantFilterQuery:
-        self.check_sort_fields(SORTABLE_FIELDS)
+        self.check_sort_fields(TENANT_SORTABLE_FIELDS)
         return self
 
     def to_criteria(self) -> TenantCriteria:

@@ -2,14 +2,42 @@
 
 租户上下文。对应 RuoYi 的 `sys_tenant` 和 `sys_tenant_package`。
 
-管着两件事：登录页那个租户下拉框挑哪几家（路由在 auth 模块的 `GET /auth/tenant/list`，规则在
-这里），以及 `/system/tenant` 那一整套租户管理。
+管着三件事：登录页那个租户下拉框挑哪几家（路由在 auth 模块的 `GET /auth/tenant/list`，规则在
+这里）、`/system/tenant` 那一整套租户管理，以及 `/system/tenant/package` 那一整套套餐管理。
+
+## 为什么套餐不是一个独立模块
+
+两张表互相要对方：开通租户和同步套餐要问套餐"里面有哪些菜单"，删套餐要问租户表"还有没有人
+在用"。拆成两个模块之后这两个方向都得穿过模块边界，装配层直接成环，得再造一个窄入口加一组
+Protocol 才绕得开——为一张六列的表。
+
+RuoYi 那边同样是两个 Controller 共用一个 `sys` 模块，`dict` 在这个项目里也是这么放的
+（`SysDictTypeController` + `SysDictDataController` → 一个 `dict` 模块）。
+
+真要拆的信号：套餐长出自己的规则（计费、配额、版本升降级），或者出现租户之外的第二个消费者。
+
+## 目录
+
+一个模型一个文件、一个 service 一个文件，每个包的 `__init__.py` 只做 re-export 和写清这一包
+装的是什么。包外一律从包根 import，不要点到子模块。
+
+```
+models/       Tenant / TenantPackage        业务规则守在实体上
+dto/          用例的出入参                   TenantView、TenantDraft、TenantPackageDraft…
+listing/      列表筛选条件                   接口层、用例、仓储三边都要 import，所以独立成包
+repository/   两张表各一个仓储
+service/      四个用例入口，见下一节
+api/v1/routes 两个前缀各一个路由文件，`__init__.py` 合并成一个 router
+```
+
+`dto/` **不是**升档成 `application/dto.py`：那一层的触发点是出现第二个调用入口，现在只有 HTTP
+一条路。它单独成包只是因为四个 service 各占一个文件之后，这些类型被好几个共用。
 
 ## 对外入口
 
 ### 别的模块调的：`TenantService`
 
-外部模块只调它，不要 import `models.py` / `repository.py`：
+外部模块只调它，不要 import `models/` / `repository/`（用例的出入参在 `dto/`，那个可以拿）：
 
 - `ensure_usable(tenant_id)` —— 租户存在、没停用、没过期。登录和续签令牌都要过这一道，
   放在校验账号密码之前：租户停掉之后，它名下的人该看到"租户已停用"，而不是一个账号一个
@@ -26,11 +54,14 @@
 现在的调用方是 `app/modules/auth/`（注册、登录、`GET /auth/tenant/list`，以及每个已登录请求
 的动态租户）和 `app/modules/menu/`（套餐的菜单树）。
 
-### 本模块路由调的：`TenantAdminService` / `DynamicTenantService`
+### 本模块路由调的：`TenantAdminService` / `TenantPackageService` / `DynamicTenantService`
 
-写侧和动态租户分开成两个类，装配也分两处：`TenantService` 和 `DynamicTenantService` 在模块根
-的 `dependencies.py`（别的模块要拿），`TenantAdminService` 在 `api/deps.py`（只有本模块用，
-而它要拖上五个上下文）。
+写侧和动态租户分开成几个类，装配也分两处：`TenantService` 和 `DynamicTenantService` 在模块根
+的 `dependencies.py`（别的模块要拿），`TenantAdminService` 和 `TenantPackageService` 在
+`api/deps.py`（只有本模块用，前者还要拖上五个上下文）。
+
+`TenantPackageService` 只碰 `sys_tenant_package` 一张表，外加一次"这个套餐还有没有租户在用"
+的点查。它不认识开通租户那条链路。
 
 ## 接口
 
@@ -53,11 +84,20 @@
 | GET | `/system/tenant/syncTenantPackage` | 按套餐重算角色菜单 |
 | GET | `/system/tenant/syncTenantDict` | 补字典 |
 | GET | `/system/tenant/syncTenantConfig` | 补参数配置 |
+| GET | `/system/tenant/package/list` | 套餐分页查询 |
+| GET | `/system/tenant/package/selectList` | 套餐下拉框（只给正常状态的） |
+| POST | `/system/tenant/package/export` | 导出 xlsx |
+| GET | `/system/tenant/package/{packageId}` | 详情 |
+| POST | `/system/tenant/package` | 新增 |
+| PUT | `/system/tenant/package` | 修改 |
+| PUT | `/system/tenant/package/changeStatus` | 状态 |
+| DELETE | `/system/tenant/package/{packageIds}` | 批量软删 |
 
 三条同步是 GET 却会写数据，和 RuoYi 一致：前端已经这么调了，改成 POST 要两个仓库一起发版。
 
-全部挂 `SuperAdminDep`（RuoYi 是 `@SaCheckRole(SUPER_ADMIN)`）。权限点模块接入前由超管门禁
-代管。
+租户那几条只挂 `SuperAdminDep`（RuoYi 是 `@SaCheckRole(SUPER_ADMIN)`），权限点模块接入前由
+超管门禁代管。套餐那几条超管门禁和权限点两道都挂，对齐 RuoYi 那边两个注解一起用的写法，
+权限码在 `constants.py` 的 `TenantPackagePerm`。
 
 ### 和 RuoYi 有意不同的几处
 
@@ -69,6 +109,17 @@
 - **企业名称重复回 409、套餐不存在回 404**，不是 RuoYi 那种 200 包着 `R.fail`。
 - **不收 `expireTime` 当筛选条件**。RuoYi 那条是等值匹配，而过期时间精确到秒，填了永远查不
   出东西。
+- **套餐的 `menuIds` 收发都是数字数组**，RuoYi 提交时收数组、返回时给逗号串。逗号分隔是这张
+  表的存储形状，漏到接口上的话菜单树、表单回填、导出每一处都要自己 split 一次，漏掉一处的
+  表现是菜单树整棵不勾。导出文件里仍然是逗号串，一格塞不下数组。
+- **套餐下拉框只回 `packageId` + `packageName`**，RuoYi 回完整 VO。下拉框用不上 `menuIds`，
+  而那一列最长 3000 字符。
+- **套餐名重复回 409、套餐被租户占用回 409、删不存在的套餐回 404**，不是 RuoYi 那种 200 包着
+  `R.fail`。被占用时错误里带的是具体哪几个 id：一次删五个被拦下来，操作者得知道是哪一个。
+- **`changeStatus` 只收主键和状态**。RuoYi 走整个 BO 再 `updateById`，靠 MyBatis-Plus 忽略
+  null 才只改了状态一列，前端顺手多带一个 `packageName` 就会连名字一起改掉。
+- **删套餐不收 `isValid` 开关**。RuoYi 的 `deleteWithValidByIds(ids, isValid)` 里那个参数在
+  接口层永远是 true，暴露出去等于给前端一条绕过占用校验的路。
 
 ## 开通一家新租户
 
@@ -182,7 +233,7 @@ UniqueConstraint("tenant_id", name="uq_sys_tenant_tenant_id")
 
 ## 业务规则在哪
 
-`models.py` 上三条：
+`models/tenant.py` 上三条：
 
 - `Tenant.ensure_usable()` —— 停用抛 `TenantDisabled`，过期抛 `TenantExpired`。两者分开是因为
   前端要引导到不同的地方，一个找管理员、一个去续费。
@@ -190,14 +241,21 @@ UniqueConstraint("tenant_id", name="uq_sys_tenant_tenant_id")
 - `Tenant.ensure_can_add_account(current_count)` —— `account_count` 为 `-1` 表示不限。直接拿它
   比大小的话，任何租户加第一个用户就会被挡下。
 
-`TenantPackage.menu_id_list` 把逗号分隔的 `menu_ids` 解析成 id 列表。
+`menu_ids` 那一列的编解码在 `models/tenant_package.py` 上，两个方向待在一起：`menu_id_list`
+解析成 id 列表，`assign_menu_ids()` 写回去。别处不要自己拼逗号。
 
-管理租户不许改、不许停、不许删这一条在 `service.py` 的 `_ensure_not_management()`。
+管理租户不许改、不许停、不许删这一条在 `service/tenant_admin_service.py` 的
+`_ensure_not_management()`。
 
 ## 已知缺口
 
-- **租户套餐没有自己的管理接口。** `sys_tenant_package` 现在只能读（建租户和同步套餐时按 id
-  取），套餐的增删改查还没做，得先手工往表里写。RuoYi 有 `SysTenantPackageController`。
+- **改套餐不会重算已经挂在它上面的租户。** 和 RuoYi 一致：菜单改完要管理员再点一次
+  `syncTenantPackage`，忘了点的话套餐显示的和租户实际拿到的对不上。自动重算的代价是改一个
+  套餐可能悄悄改掉几百家租户的权限，而操作日志上只有一条"修改套餐"。
+- **套餐名称唯一只有一道软检查**，没有唯一索引，两个请求同时用同一个名字会一起通过。同企业
+  名称那条。
+- **`menu_ids` 的长度卡在请求体上**（按拼接后的串算，不能超过 3000 字符），不是数据库约束。
+  绕开接口直接写库仍然会被 MySQL 静默截断。
 - **动态租户没有过期时间**，和 RuoYi 一致。忘了调 `dynamic/clear` 的话这个视角一直挂着，下次
   登录进来看到的还是别人家的数据。切过去之后目标租户被删掉也不回退，那时所有查询都是空的
   ——每个请求回查一次库能挡住，代价是给所有请求加一次点查。

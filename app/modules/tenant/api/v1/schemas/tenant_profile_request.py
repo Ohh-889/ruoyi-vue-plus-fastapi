@@ -24,7 +24,7 @@ from app.modules.tenant.constants import (
     REMARK_MAX_LENGTH,
     UNLIMITED_ACCOUNTS,
 )
-from app.modules.tenant.service import TenantDraft
+from app.modules.tenant.dto import TenantDraft
 from app.shared.enums import Status
 
 

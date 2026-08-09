@@ -9,7 +9,7 @@ from app.core.tenant import DEFAULT_TENANT_ID
 from app.infra.db import Base
 from app.modules.tenant.constants import UNLIMITED_ACCOUNTS
 from app.modules.tenant.models import Tenant
-from app.modules.tenant.repository import TenantRepository
+from app.modules.tenant.repository import TenantPackageRepository, TenantRepository
 from app.modules.tenant.service import TenantService
 
 
@@ -33,7 +33,7 @@ async def session() -> AsyncIterator[AsyncSession]:
 @pytest.fixture
 def service(session: AsyncSession) -> TenantService:
     """默认开着多租户：关掉的话下拉框那几条用例还没查库就返回了。"""
-    return TenantService(TenantRepository(session), enabled=True)
+    return TenantService(TenantRepository(session), TenantPackageRepository(session), enabled=True)
 
 
 def make_tenant(

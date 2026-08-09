@@ -11,7 +11,7 @@ from app.modules.tenant.constants import (
     ADMIN_USERNAME_MAX_LENGTH,
     ADMIN_USERNAME_MIN_LENGTH,
 )
-from app.modules.tenant.service import TenantCreation
+from app.modules.tenant.dto import TenantCreation
 
 
 class TenantSaveRequest(TenantProfileRequest):

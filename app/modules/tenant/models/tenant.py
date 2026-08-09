@@ -1,24 +1,15 @@
-"""租户表和租户套餐表。
-
-这两张表继承 AuditedBase 不是 TenantBase。`sys_tenant.tenant_id` 是这个租户自己的编号，不是
-隔离列——别的表用它来标记数据属于谁，租户表自己没有上级租户。
-
-租户编号是全局唯一的，包括已经软删除的那些，理由见 Tenant.__table_args__。
-"""
+"""一家租户。业务规则（能不能用、还能不能加人）就守在这个类上。"""
 
 from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, Boolean, Integer, String, UniqueConstraint
+from sqlalchemy import BigInteger, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.infra.db import AuditedBase
 from app.infra.db.mixins import SoftDeleteMixin
-from app.modules.tenant.constants import (
-    MENU_ID_SEPARATOR,
-    UNLIMITED_ACCOUNTS,
-)
+from app.modules.tenant.constants import UNLIMITED_ACCOUNTS
 from app.modules.tenant.exceptions import (
     TenantAccountLimitReached,
     TenantDisabled,
@@ -99,38 +90,3 @@ class Tenant(SoftDeleteMixin, AuditedBase):
             return
         if current_count >= self.account_count:
             raise TenantAccountLimitReached(self.tenant_id, self.account_count)
-
-
-class TenantPackage(SoftDeleteMixin, AuditedBase):
-    __tablename__ = "sys_tenant_package"
-    __table_args__ = ({"comment": "租户套餐表"},)
-
-    id: Mapped[int] = mapped_column(
-        "package_id",
-        BigInteger().with_variant(Integer, "sqlite"),
-        primary_key=True,
-        autoincrement=True,
-        comment="租户套餐id",
-    )
-    package_name: Mapped[str | None] = mapped_column(String(20), comment="套餐名称")
-    # 逗号分隔的菜单 id。3000 字符按 RuoYi 来，菜单多的套餐能存两百来个 id。
-    # 存成关联表更规范，但那样和 RuoYi 的存量数据、前端提交的格式都对不上。
-    menu_ids: Mapped[str | None] = mapped_column(String(3000), comment="关联菜单id")
-    remark: Mapped[str | None] = mapped_column(String(200), comment="备注")
-    # 菜单树勾选父节点时是否连带子节点，纯前端展示行为。
-    menu_check_strictly: Mapped[bool] = mapped_column(
-        Boolean, default=True, server_default="1", comment="菜单树选择项是否关联显示"
-    )
-    status: Mapped[str] = mapped_column(
-        String(1),
-        default=Status.NORMAL,
-        server_default=Status.NORMAL.value,
-        comment="状态（0正常 1停用）",
-    )
-
-    @property
-    def menu_id_list(self) -> list[int]:
-        """把 menu_ids 解析成 id 列表，空值给空列表。"""
-        if not self.menu_ids:
-            return []
-        return [int(part) for part in self.menu_ids.split(MENU_ID_SEPARATOR) if part]

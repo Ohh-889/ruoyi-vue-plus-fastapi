@@ -14,7 +14,7 @@ from pydantic import BaseModel
 from app.core.excel import Column
 from app.core.serialization import format_datetime
 from app.modules.tenant.api.labels import TenantLabels
-from app.modules.tenant.service import TenantView
+from app.modules.tenant.dto import TenantView
 
 
 class TenantExportRow(BaseModel):

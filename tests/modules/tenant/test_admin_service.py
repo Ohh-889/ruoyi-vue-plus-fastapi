@@ -13,6 +13,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.tenant import DEFAULT_TENANT_ID, get_current_tenant_id
+from app.modules.tenant.dto import TenantCreation, TenantDraft
 from app.modules.tenant.exceptions import (
     CompanyNameTaken,
     ManagementTenantProtected,
@@ -23,8 +24,8 @@ from app.modules.tenant.exceptions import (
 )
 from app.modules.tenant.models import TenantPackage
 from app.modules.tenant.provisioning import TenantProvisioner
-from app.modules.tenant.repository import TenantRepository
-from app.modules.tenant.service import TenantAdminService, TenantCreation, TenantDraft
+from app.modules.tenant.repository import TenantPackageRepository, TenantRepository
+from app.modules.tenant.service import TenantAdminService
 from app.shared.enums import Status
 from tests.modules.tenant.conftest import make_tenant
 
@@ -100,7 +101,13 @@ def graph(session: AsyncSession) -> Graph:
     provisioner = TenantProvisioner(
         depts, roles, users, dicts, configs, source_tenant_id=DEFAULT_TENANT_ID
     )
-    admin = TenantAdminService(session, TenantRepository(session), provisioner, roles)
+    admin = TenantAdminService(
+        session,
+        TenantRepository(session),
+        TenantPackageRepository(session),
+        provisioner,
+        roles,
+    )
     return Graph(admin, depts, roles, users, dicts, configs)
 
 
@@ -211,7 +218,9 @@ async def test_generating_an_id_gives_up_after_repeated_collisions(
     """一百万个取值里连撞十次说明租户数已经和取值空间同量级，再随机下去只会更慢。"""
     await a_package(session)
     await a_tenant(session, tenant_id="000007", company_name="别家")
-    monkeypatch.setattr("app.modules.tenant.service.secrets.randbelow", lambda _upper: 7)
+    monkeypatch.setattr(
+        "app.modules.tenant.service.tenant_admin_service.secrets.randbelow", lambda _upper: 7
+    )
 
     with pytest.raises(TenantIdExhausted):
         await graph.admin.create(a_creation())

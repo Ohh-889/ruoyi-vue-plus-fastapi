@@ -1,8 +1,4 @@
-"""租户列表的查询条件。
-
-单独一个模块是为了让接口层、用例和仓储都能 import 它：放 `service.py` 的话，`repository.py`
-拿不到它（service 已经 import 了 repository，反过来就成环）。
-"""
+"""租户列表的查询条件。"""
 
 from __future__ import annotations
 

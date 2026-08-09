@@ -1,7 +1,4 @@
-"""租户表和租户套餐表的持久化。
-
-`sys_tenant` / `sys_tenant_package` 自己不带隔离列，查询条件只有软删除那一条。管理页的查询
-因此**不受当前租户上下文影响**：超管切到别家租户之后，租户列表看到的仍然是全部租户。
+"""`sys_tenant` 的持久化。
 
 列表默认按主键升序，和 RuoYi 的 `orderByAsc(SysTenant::getId)` 一致。
 """
@@ -18,7 +15,7 @@ from app.infra.db.mixins import DelFlag
 from app.infra.db.pagination import paginate_scalars
 from app.infra.db.sorting import apply_sort
 from app.modules.tenant.listing import TenantCriteria
-from app.modules.tenant.models import Tenant, TenantPackage
+from app.modules.tenant.models import Tenant
 from app.shared.enums import Status
 
 _SORT_COLUMNS = {
@@ -36,7 +33,8 @@ _SORT_COLUMNS = {
     "createTime": Tenant.created_at,
 }
 
-SORTABLE_FIELDS = frozenset(_SORT_COLUMNS)
+# 租户列表能按哪些字段排。接口层拿它卡入参，传别的名字直接 422。
+TENANT_SORTABLE_FIELDS = frozenset(_SORT_COLUMNS)
 
 
 def _filtered(criteria: TenantCriteria) -> Select[tuple[Tenant]]:
@@ -108,14 +106,6 @@ class TenantRepository:
         )
         return list((await self._session.scalars(stmt)).all())
 
-    async def find_package_by_id(self, package_id: int) -> TenantPackage | None:
-        """按主键取租户套餐，找不到或已软删除返回 None。"""
-        stmt = select(TenantPackage).where(
-            TenantPackage.id == package_id,
-            TenantPackage.del_flag == DelFlag.EXISTS,
-        )
-        return await self._session.scalar(stmt)
-
     async def list_all(self) -> list[Tenant]:
         """所有没被删掉的租户，按主键排。
 
@@ -141,6 +131,27 @@ class TenantRepository:
         if exclude_id is not None:
             conditions.append(Tenant.id != exclude_id)
         return bool(await self._session.scalar(select(exists().where(*conditions))))
+
+    async def package_ids_in_use(self, package_ids: Collection[int]) -> set[int]:
+        """这几个套餐里，哪些还挂着租户。删套餐前要问一次。
+
+        回的是具体哪几个而不是一个布尔：一次删五个被拦下来时，操作者得知道是哪一个还有人用，
+        否则只能一个一个试。
+
+        只看没被软删的租户：删掉的那家已经没人登得进去，再拦着不让删套餐没有意义。RuoYi 的
+        逻辑删除会自动补同一个条件。
+        """
+        if not package_ids:
+            return set()
+        stmt = (
+            select(Tenant.package_id)
+            .where(
+                Tenant.package_id.in_(package_ids),
+                Tenant.del_flag == DelFlag.EXISTS,
+            )
+            .distinct()
+        )
+        return {package_id for package_id in await self._session.scalars(stmt)}
 
     async def all_tenant_ids(self) -> set[str]:
         """已经用过的租户编号，**连软删除的也算**。

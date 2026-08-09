@@ -26,8 +26,8 @@ from app.modules.dict.provisioning import DictProvisioningDep
 from app.modules.role.provisioning import RoleProvisioningDep
 from app.modules.tenant.api.labels import TenantLabels, load_tenant_labels
 from app.modules.tenant.provisioning import TenantProvisioner
-from app.modules.tenant.repository import TenantRepository
-from app.modules.tenant.service import TenantAdminService
+from app.modules.tenant.repository import TenantPackageRepository, TenantRepository
+from app.modules.tenant.service import TenantAdminService, TenantPackageService
 from app.modules.user.provisioning import UserProvisioningDep
 
 
@@ -50,10 +50,26 @@ def get_tenant_admin_service(
 ) -> TenantAdminService:
     # 五个上下文的入口和这个 service 共用同一个会话对象，事务边界因此落在用例上：开通中途
     # 失败会连租户行一起回滚，不会留下一家建了一半、谁都进不去的租户。
-    return TenantAdminService(session, TenantRepository(session), provisioner, roles)
+    return TenantAdminService(
+        session,
+        TenantRepository(session),
+        TenantPackageRepository(session),
+        provisioner,
+        roles,
+    )
 
 
 TenantAdminServiceDep = Annotated[TenantAdminService, Depends(get_tenant_admin_service)]
+
+
+def get_tenant_package_service(session: SessionDep) -> TenantPackageService:
+    # 租户仓储只用来问"这个套餐还有没有租户在用"，删套餐前要过那一道。
+    return TenantPackageService(
+        session, TenantPackageRepository(session), TenantRepository(session)
+    )
+
+
+TenantPackageServiceDep = Annotated[TenantPackageService, Depends(get_tenant_package_service)]
 
 
 async def get_tenant_labels(dicts: DictDataServiceDep) -> TenantLabels:

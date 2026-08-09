@@ -16,7 +16,7 @@ from app.modules.role.models import Role, RoleMenu
 from app.modules.role.repository import RoleRepository
 from app.modules.role.service import RoleService
 from app.modules.tenant.models import TenantPackage
-from app.modules.tenant.repository import TenantRepository
+from app.modules.tenant.repository import TenantPackageRepository, TenantRepository
 from app.modules.tenant.service import TenantService
 from app.modules.user.directory import UserDirectory
 from app.modules.user.models import UserRole
@@ -47,7 +47,9 @@ def service(session: AsyncSession) -> MenuService:
     depts = DeptService(DeptRepository(session), UserDirectory(UserRepository(session)))
     users = UserService(session, UserRepository(session), depts)
     roles = RoleService(RoleRepository(session), users, depts)
-    tenants = TenantService(TenantRepository(session), enabled=True)
+    tenants = TenantService(
+        TenantRepository(session), TenantPackageRepository(session), enabled=True
+    )
     return MenuService(session, MenuRepository(session), roles, tenants)
 
 

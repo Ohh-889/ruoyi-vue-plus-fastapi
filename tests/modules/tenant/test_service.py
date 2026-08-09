@@ -18,7 +18,7 @@ from app.modules.tenant.exceptions import (
     TenantPackageNotFound,
 )
 from app.modules.tenant.models import TenantPackage
-from app.modules.tenant.repository import TenantRepository
+from app.modules.tenant.repository import TenantPackageRepository, TenantRepository
 from app.modules.tenant.service import TenantService
 from app.shared.enums import Status
 
@@ -141,7 +141,9 @@ async def test_the_dropdown_is_off_when_the_deployment_is_single_tenant(
     """关掉多租户时一次库都不查，前端据此不显示下拉框。"""
     session.add(make_tenant())
     await session.commit()
-    single = TenantService(TenantRepository(session), enabled=False)
+    single = TenantService(
+        TenantRepository(session), TenantPackageRepository(session), enabled=False
+    )
 
     choices = await single.list_choices(host="example.com", unrestricted=False)
 

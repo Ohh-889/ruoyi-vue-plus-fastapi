@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from http import HTTPStatus
 
 from app.core.exceptions import ErrorMapping
@@ -40,6 +41,26 @@ class TenantPackageNotFound(TenantError):
     def __init__(self, package_id: int) -> None:
         super().__init__(f"租户套餐不存在：{package_id}")
         self.package_id = package_id
+
+
+class TenantPackageNameTaken(TenantError):
+    """套餐名称已经被别的套餐占了。"""
+
+    def __init__(self, package_name: str) -> None:
+        super().__init__(f"套餐名称已存在：{package_name}")
+        self.package_name = package_name
+
+
+class TenantPackageInUse(TenantError):
+    """想删的套餐还挂着租户。
+
+    `sys_tenant.package_id` 没有外键，删掉之后那几家租户指向一行不存在的数据，直到下次同步
+    套餐才会以 404 的形式冒出来。
+    """
+
+    def __init__(self, package_ids: Sequence[int]) -> None:
+        super().__init__(f"租户套餐已被使用：{','.join(str(one) for one in package_ids)}")
+        self.package_ids = list(package_ids)
 
 
 class TenantDisabled(TenantError):
@@ -105,6 +126,9 @@ TENANT_ERROR_MAPPINGS: dict[type[Exception], ErrorMapping] = {
     # 404：主键在路径上，指向的东西不存在。
     TenantRecordNotFound: ErrorMapping(HTTPStatus.NOT_FOUND, "租户不存在"),
     TenantPackageNotFound: ErrorMapping(HTTPStatus.NOT_FOUND, "租户套餐不存在"),
+    TenantPackageNameTaken: ErrorMapping(HTTPStatus.CONFLICT, "套餐名称已存在"),
+    # 409：请求本身没毛病，是和库里已有的租户冲突。
+    TenantPackageInUse: ErrorMapping(HTTPStatus.CONFLICT, "租户套餐已被使用"),
     TenantDisabled: ErrorMapping(HTTPStatus.FORBIDDEN, "租户已停用，请联系管理员"),
     TenantExpired: ErrorMapping(HTTPStatus.FORBIDDEN, "租户已过期，请联系管理员续期"),
     # 409：请求本身没毛病，是和当前租户已有的用户数冲突。

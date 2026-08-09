@@ -1,4 +1,4 @@
-"""租户管理 v1 路由。
+"""租户那一半路由，前缀 `/system/tenant`。套餐在 `tenant_package_routes.py`。
 
 **整个路由只在 `TENANT_ENABLED` 打开时挂载**（见 `app/api/v1/router.py`），对应 RuoYi 那个
 `@ConditionalOnProperty(value = "tenant.enable", havingValue = "true")`。所以 RuoYi 在
@@ -24,13 +24,14 @@ from typing import Annotated
 from fastapi import APIRouter, Path, Query
 from starlette.responses import Response
 
-from app.core.crypto import CryptoRoute, api_encrypt
+from app.core.crypto import api_encrypt
 from app.core.excel import XLSX_MEDIA_TYPE, open_workbook, xlsx_response
-from app.core.operlog import BusinessType, OperLogRoute, oper_log
+from app.core.operlog import BusinessType, oper_log
 from app.core.pagination import Page
 from app.core.response import R
 from app.modules.auth.dependencies import SuperAdminDep
 from app.modules.tenant.api.deps import TenantAdminServiceDep, TenantLabelsDep
+from app.modules.tenant.api.v1.routes.secure_route import SecureRoute
 from app.modules.tenant.api.v1.schemas import (
     SyncPackageQuery,
     TenantExportRow,
@@ -45,13 +46,6 @@ from app.modules.tenant.constants import MAX_DELETE_IDS, TENANT_ID_LENGTH
 from app.modules.tenant.dependencies import DynamicTenantServiceDep, TenantServiceDep
 
 LOG_TITLE = "租户管理"
-
-
-class SecureRoute(CryptoRoute, OperLogRoute):
-    """既解密请求体又记操作日志。route_class 只能给一个，所以把两件事合成一个类。
-
-    CryptoRoute 在前：日志记的必须是解密之后的参数，反过来存进去的是一串密文。
-    """
 
 
 router = APIRouter(prefix="/system/tenant", tags=["system-tenant"], route_class=SecureRoute)

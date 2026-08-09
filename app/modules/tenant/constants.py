@@ -2,6 +2,29 @@
 
 from __future__ import annotations
 
+from enum import StrEnum
+
+
+class TenantPackagePerm(StrEnum):
+    """套餐那几条接口要求的权限标识。取值逐字对齐 RuoYi `SysTenantPackageController` 上的注解。
+
+    声明在自己模块里，不建全局权限码表：一张列着所有模块所有权限的表会变成谁都不敢删的
+    文件，还把各模块的发版绑死。
+
+    端点引常量不写字面量。同一个码同时存在于这里、`sys_menu.perms` 和前端三处，写字面量
+    意味着改一处另外两处静默失配，症状是按钮永远点不动而没有任何报错。
+
+    租户那几条接口没有对应的枚举：它们只挂了超管门禁，权限点还没接。
+    """
+
+    LIST = "system:tenantPackage:list"
+    QUERY = "system:tenantPackage:query"
+    ADD = "system:tenantPackage:add"
+    EDIT = "system:tenantPackage:edit"
+    REMOVE = "system:tenantPackage:remove"
+    EXPORT = "system:tenantPackage:export"
+
+
 # 用户数量不限。RuoYi 用 -1 表示，不是 NULL，判断上限时要先挡掉这个值。
 UNLIMITED_ACCOUNTS = -1
 
@@ -28,14 +51,24 @@ INTRO_MAX_LENGTH = 200
 DOMAIN_MAX_LENGTH = 200
 REMARK_MAX_LENGTH = 200
 
+# 套餐表的列宽，同样和建表时一致。备注单独一个常量而不是复用租户那个：两张表的备注恰好都是
+# 200，共用一个常量会让改其中一张表的列宽静默改掉另一张表的校验。
+PACKAGE_NAME_MAX_LENGTH = 20
+PACKAGE_MENU_IDS_MAX_LENGTH = 3000
+PACKAGE_REMARK_MAX_LENGTH = 200
+
+# 一个套餐最多能勾多少个菜单。真正的上限是 menu_ids 那一列的 3000 字符，这条只是先挡住明显
+# 离谱的入参，精确的长度校验在请求体上按拼接后的串算。
+MAX_PACKAGE_MENU_IDS = 500
+
 # 开通时建的那个管理员账号，取值范围自己声明一份，不去 import user 模块的常量。
 ADMIN_USERNAME_MIN_LENGTH = 2
 ADMIN_USERNAME_MAX_LENGTH = 30
 ADMIN_PASSWORD_MIN_LENGTH = 5
 ADMIN_PASSWORD_MAX_LENGTH = 20
 
-# 一次能删多少个租户。上限是防御性的：没有它，一个几万项的 IN 就能让数据库卡住，而这种请求
-# 通常不是攻击，是前端把整张表的 id 都拼了上来。
+# 一次能删多少个租户、多少个套餐。上限是防御性的：没有它，一个几万项的 IN 就能让数据库卡住，
+# 而这种请求通常不是攻击，是前端把整张表的 id 都拼了上来。
 MAX_DELETE_IDS = 100
 
 # 导出时一次取多少行。取大了这一页的实体和转换结果同时压在内存里，取小了往返次数上去。

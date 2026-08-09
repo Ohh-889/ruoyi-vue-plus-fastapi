@@ -24,7 +24,7 @@ from app.modules.permission.service import PermissionService
 from app.modules.role.api.deps import get_role_service
 from app.modules.role.constants import SUPER_ADMIN_ROLE_KEY
 from app.modules.role.models import Role, RoleMenu
-from app.modules.tenant.repository import TenantRepository
+from app.modules.tenant.repository import TenantPackageRepository, TenantRepository
 from app.modules.tenant.service import TenantService
 from app.modules.user.constants import SUPER_ADMIN_ID
 from app.modules.user.directory import UserDirectory
@@ -61,7 +61,9 @@ def service(session: AsyncSession) -> PermissionService:
     depts = DeptService(DeptRepository(session), UserDirectory(UserRepository(session)))
     users = UserService(session, UserRepository(session), depts)
     roles = get_role_service(session, users, depts)  # type: ignore[arg-type]
-    tenants = TenantService(TenantRepository(session), enabled=True)
+    tenants = TenantService(
+        TenantRepository(session), TenantPackageRepository(session), enabled=True
+    )
     menus = get_menu_service(session, roles, tenants)
     return get_permission_service(users, roles, menus)  # type: ignore[arg-type]
 

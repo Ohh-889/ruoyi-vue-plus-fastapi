@@ -7,6 +7,7 @@ from app.modules.dept.models import Dept
 from app.modules.dict import models as dict_models  # noqa: F401
 from app.modules.logininfor import models as logininfor_models  # noqa: F401
 from app.modules.notice import models as notice_models  # noqa: F401
+from app.modules.notification import models as notification_models  # noqa: F401
 from app.modules.operlog import models as operlog_models  # noqa: F401
 from app.modules.tenant import models as tenant_models  # noqa: F401
 from app.modules.user.models import User
@@ -29,6 +30,15 @@ def test_abstract_bases_do_not_create_tables() -> None:
         "sys_dict_type",
         "sys_menu",
         "sys_notice",
+        "sys_notify_bcast_state",
+        "sys_notify_cursor",
+        "sys_notify_delivery",
+        "sys_notify_event",
+        "sys_notify_inbox",
+        "sys_notify_msg",
+        "sys_notify_msg_revision",
+        "sys_notify_preference",
+        "sys_notify_task",
         "sys_post",
         "sys_role",
         "sys_role_dept",

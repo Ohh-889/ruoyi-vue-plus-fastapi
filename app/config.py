@@ -64,6 +64,25 @@ class Settings(BaseSettings):
     # 长连接期间定期重查 Redis 会话，登出、续签换 token、封号导致的令牌失效才能及时断开。
     websocket_auth_check_interval_seconds: float = Field(default=60.0, gt=0)
 
+    # 通知模块的后台任务。关闭时 relay 不启动，任务行仍然照常写进 sys_notify_task ——
+    # 打开之后它们会被领走执行，不会因为关过一段时间而丢。
+    #
+    # taskqueue_broker 关掉时用 taskiq 的 InMemoryBroker：任务同步执行，不需要真的起
+    # Redis Stream。测试和单机开发用，生产必须打开 —— 同步执行会把扇出的耗时算进请求里。
+    # 默认关，和 websocket_enabled / sse_enabled 一个道理：打开它意味着启动时要真的连一次
+    # Redis（租雪花机器号），而"建连接池"和"真连上"是两件事 —— 项目其余地方在 lifespan 里
+    # 只做前者。各环境自己决定开不开。
+    notify_enabled: bool = False
+    taskqueue_enabled: bool = True
+    # relay 空转时的轮询间隔（秒）。1 秒对定时公告、折叠冲刷、退避重试都够，
+    # 别追求更准：走索引的 SELECT ... LIMIT 在空扫时几乎零开销。
+    notify_relay_interval: float = 1.0
+    # relay 一次领多少任务
+    notify_relay_batch: int = 50
+    # sent 状态多久算卡死。必须大于最长任务的执行时间（大受众扇出可能几分钟），
+    # 否则正在跑的任务会被重复投递。
+    notify_stuck_after_seconds: int = 600
+
     # SSE。和 WebSocket 共用连接注册表和跨实例转发，业务侧发消息不区分两者，只是多一种
     # 前端接消息的方式：EventSource 自带断线重连，也能穿透只认普通 HTTP 的老网关。
     sse_enabled: bool = False

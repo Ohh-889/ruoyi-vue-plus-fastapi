@@ -14,6 +14,7 @@ from app.modules.dict.api.v1.routes import router as dict_router
 from app.modules.logininfor.api.v1.routes import router as logininfor_router
 from app.modules.menu.api.v1.routes import router as menu_router
 from app.modules.notice.api.v1.routes import router as notice_router
+from app.modules.notification.api.v1.routes import router as notification_router
 from app.modules.operlog.api.v1.routes import router as oper_log_router
 from app.modules.order.api.v1.routes import router as order_router
 from app.modules.post.api.v1.routes import router as post_router
@@ -38,6 +39,7 @@ router.include_router(dict_router)
 router.include_router(logininfor_router)
 router.include_router(menu_router)
 router.include_router(notice_router)
+router.include_router(notification_router)
 router.include_router(oper_log_router)
 router.include_router(order_router)
 router.include_router(post_router)

@@ -1,0 +1,51 @@
+from app.modules.notification.api.v1.schemas.inbox import (
+    CountsResponse,
+    InboxItemResponse,
+    InboxListQuery,
+    MsgIdsRequest,
+    SyncChangeResponse,
+    SyncQuery,
+    SyncResponse,
+)
+from app.modules.notification.api.v1.schemas.msg import (
+    AudiencePreviewResponse,
+    CatalogEntryResponse,
+    MsgListQuery,
+    MsgResponse,
+    MsgRevisionResponse,
+    MsgSaveRequest,
+    MsgStatsResponse,
+    PublishRequest,
+    ReviseRequest,
+    RevokeImpactResponse,
+    RevokeRequest,
+)
+from app.modules.notification.api.v1.schemas.preference import (
+    PreferenceItem,
+    PreferenceResponse,
+    PreferenceUpdateRequest,
+)
+
+__all__ = [
+    "AudiencePreviewResponse",
+    "CatalogEntryResponse",
+    "MsgRevisionResponse",
+    "MsgStatsResponse",
+    "CountsResponse",
+    "InboxItemResponse",
+    "InboxListQuery",
+    "MsgIdsRequest",
+    "MsgListQuery",
+    "MsgResponse",
+    "MsgSaveRequest",
+    "PreferenceItem",
+    "PreferenceResponse",
+    "PreferenceUpdateRequest",
+    "PublishRequest",
+    "ReviseRequest",
+    "RevokeImpactResponse",
+    "RevokeRequest",
+    "SyncChangeResponse",
+    "SyncQuery",
+    "SyncResponse",
+]

@@ -12,6 +12,8 @@ from app.api.websocket import router as websocket_router
 from app.config import get_settings
 from app.core.exceptions import register_error_mappings
 from app.core.operlog import OperLogRecorder, close_recorder, set_recorder
+from app.core.taskqueue import start_task_runners, stop_task_runners
+from app.core.taskqueue.runtime import INSTANCE_ID as TASK_INSTANCE_ID
 from app.infra.db import close_engine, get_engine, get_session_factory
 from app.infra.db.scoping import install_audit_filling, install_tenant_scoping
 from app.infra.mail import MAIL_ERROR_MAPPINGS, get_mailer
@@ -30,9 +32,12 @@ from app.modules.menu.exceptions import MENU_ERROR_MAPPINGS
 from app.modules.message.dependencies import register_message_handlers
 from app.modules.message.exceptions import MESSAGE_ERROR_MAPPINGS
 from app.modules.notice.exceptions import NOTICE_ERROR_MAPPINGS
+from app.modules.notification.exceptions import NOTIFICATION_ERROR_MAPPINGS
+from app.modules.notification.snowflake import start_snowflake, stop_snowflake
 from app.modules.operlog.exceptions import OPER_LOG_ERROR_MAPPINGS
 from app.modules.operlog.sink import DbSink
 from app.modules.order.api.errors import ORDER_ERROR_MAPPINGS
+from app.modules.permission.exceptions import PERMISSION_ERROR_MAPPINGS
 from app.modules.post.exceptions import POST_ERROR_MAPPINGS
 from app.modules.role.exceptions import ROLE_ERROR_MAPPINGS
 from app.modules.smscode.exceptions import SMS_CODE_ERROR_MAPPINGS
@@ -65,10 +70,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # 操作日志落库。放在这里而不是 import 期：sink 要拿会话工厂，而工厂要先有引擎。
     set_recorder(OperLogRecorder(DbSink(get_session_factory())))
     await start_realtime(redis)
+    if settings.notify_enabled:
+        # 雪花要排在 relay 之前：relay 派发的任务会发号，没有发号器会直接抛。
+        # 这一步会真的连 Redis（租机器号），所以跟着 NOTIFY_ENABLED 走。
+        await start_snowflake(redis, instance_id=TASK_INSTANCE_ID)
+    await start_task_runners(get_session_factory())
     try:
         yield
     finally:
-        # 先排空操作日志，再停实时推送（订阅还在用 Redis），最后关闭 Redis 和数据库。
+        # 顺序：先停 relay（它要用数据库），再排空操作日志，再停实时推送（订阅还在用
+        # Redis），最后关 Redis 和数据库。反了的话协程会在已经关掉的连接上醒来。
+        await stop_task_runners()
+        await stop_snowflake()
         await close_recorder()
         await close_realtime()
         await close_redis_client()
@@ -94,10 +107,12 @@ register_error_mappings(CONFIG_ERROR_MAPPINGS)
 register_error_mappings(DICT_ERROR_MAPPINGS)
 register_error_mappings(MENU_ERROR_MAPPINGS)
 register_error_mappings(NOTICE_ERROR_MAPPINGS)
+register_error_mappings(NOTIFICATION_ERROR_MAPPINGS)
 register_error_mappings(LOGIN_INFO_ERROR_MAPPINGS)
 register_error_mappings(OPER_LOG_ERROR_MAPPINGS)
 register_error_mappings(POST_ERROR_MAPPINGS)
 register_error_mappings(ROLE_ERROR_MAPPINGS)
+register_error_mappings(PERMISSION_ERROR_MAPPINGS)
 register_error_mappings(TENANT_ERROR_MAPPINGS)
 register_error_mappings(CLIENT_ERROR_MAPPINGS)
 register_error_mappings(EMAIL_CODE_ERROR_MAPPINGS)

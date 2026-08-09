@@ -20,6 +20,7 @@
 | 配置 | pydantic-settings（`app/config.py`） |
 | 缓存 | redis-py asyncio（`app/infra/redis/`） |
 | Lint/Format | Ruff（line-length 100，规则 `E,F,I,UP,B`） |
+| 日志 | structlog + 标准 logging 桥接（`app/core/logger.py`） |
 | 测试 | pytest + pytest-asyncio（`asyncio_mode = "auto"`） |
 
 ### 常用命令
@@ -71,12 +72,15 @@ app/
 │   ├── router.py           # 汇总各 API 版本
 │   ├── deps.py             # 共享依赖（RedisDep 等）
 │   ├── exception_handlers.py  # 按映射表把异常转成统一信封的 HTTP 响应
+│   ├── middleware.py       # 全局中间件（给每个请求定 id 并带回响应头）
 │   └── v1/
 │       ├── router.py       # 汇总 v1 各模块路由
 │       └── endpoints/      # 只放不属于任何业务上下文的接口（health、根路由）
 ├── core/                   # 技术内核：无 IO、无外部连接，import 就能用
 │   ├── exceptions.py       # 异常 → 状态码/业务码/对外文案 映射表
 │   ├── codes.py            # 与前端约定的协议码（成功码、登出/续签流程码）
+│   ├── logger.py           # structlog + 标准 logging 的渲染链
+│   ├── requestid.py        # 请求 id 上下文 + 给日志补 request_id 的处理器
 │   ├── response.py         # 统一响应信封 R[T]
 │   ├── pagination.py       # 分页入参 PageQuery / 出参 Page[T]
 │   └── operlog/            # 操作日志（声明 / 拦截 / 落库 三层解耦）
@@ -105,7 +109,7 @@ app/
 不等于必须按层建顶级目录。
 
 全局 `app/api/` 因此只留**真正跨模块、不属于任何业务**的东西：`router.py`（汇总挂载）、
-`deps.py`、`exception_handlers.py`、`middleware/`，以及 health 这类无主接口。
+`deps.py`、`exception_handlers.py`、`middleware.py`，以及 health 这类无主接口。
 新增业务模块时只动两处：`app/api/v1/router.py` 加一行 `include_router`，
 `app/main.py` 加一行 `register_error_mappings`，其余全部写在模块自己的目录内。
 
@@ -485,7 +489,35 @@ def get_user_service(session: SessionDep, depts: DeptServiceDep) -> UserService:
 - 唯一允许吞异常的地方：**旁路逻辑不能影响主流程**（如操作日志采集失败只记
   `logger.exception`）。吞的时候必须记日志并写明为什么可以吞。
 
-### 3.4 全局单例的写法
+### 3.4 日志
+
+**用 structlog，值走字段，不拼进句子。**
+
+```python
+import structlog
+
+logger = structlog.get_logger(__name__)
+
+logger.info("令牌已签发", user_id=user.id, client_id=client.id)  # ✓
+logger.info("令牌已签发 user_id=%s", user.id)  # ✗
+```
+
+拼进句子的值在日志系统里只是一串文本，想按 `user_id` 捞出某个人的全部操作就只能写正则去猜。
+`LOG_JSON=true` 时每条日志本身就是一个 JSON 对象，字段直接可查。
+
+- **同一批字段重复出现就先 `bind`**：`log = logger.bind(connection_id=..., user_id=...)`，
+  后面用 `log`。WebSocket 和 SSE 的连接循环是现成范例。
+- **字段名用英文蛇形**，值保持原类型（`int` 就是 `int`，别 `str()`）。事件名是中文短句，
+  说清发生了什么，不带变量。
+- **异常用 `logger.exception(...)` 或 `exc_info=True`**，堆栈两种输出形态下都完整保留。
+- **不要自己 `json.dumps` 再塞进消息**：整行本来就是 JSON，套两层的话采集器要解两次。
+- 渲染链只在 `app/core/logger.py` 配置，由 `app/main.py` 和 taskqueue worker 两个进程入口
+  各调一次 `setup_logging()`。**新增第三个进程入口时别忘了调**，否则那个进程的日志是标准库
+  默认格式。
+- 第三方库（uvicorn、SQLAlchemy）打的日志会被接进同一条链，不需要也不应该单独配。
+  `sqlalchemy.engine` 的级别故意不钉死，`DATABASE_ECHO` 靠它生效。
+
+### 3.5 全局单例的写法
 
 需要脱离请求上下文使用的资源（定时任务、CLI、消息消费者拿不到 `Request`），
 按 `infra/redis.py` / `core/operlog/recorder.py` 的既定模式来：
@@ -512,7 +544,7 @@ async def close_x() -> None:  # 在 lifespan 里关闭
 
 新加的资源必须挂进 `main.py` 的 `lifespan` 并注意**关闭顺序**。
 
-### 3.5 API 版本
+### 3.6 API 版本
 
 - 新增版本：`app/api/v2/`，在 `app/api/router.py` 挂上，**v1 保持不动**。
 - 已发布的 v1 契约只做**向后兼容**的修改（加可选字段可以，改字段名/类型/语义不行）。
@@ -677,7 +709,8 @@ async def get_order(serial: str, repo: OrderRepositoryDep) -> R[OrderResponse]:
 - 跨模块 import 对方的 `api/`（含 `api/deps.py`、`api/labels.py`、`api/v1/schemas`）。
   跨模块只走对方的 core 和 `dependencies.py`。
 - 在 `dependencies.py` 里 import 本模块的 `api/` —— 会把它的每个使用者都拖进本模块的 `api/`。
-- 给 `api/deps.py` 里的依赖包一层只做 `return get_x()` 的转发函数（3.4）。
+- 给 `api/deps.py` 里的依赖包一层只做 `return get_x()` 的转发函数（3.5）。
+- 用 `logging.getLogger()`，或者把值拼进日志消息而不是用 structlog 的字段（3.4）。
 - 同一张对象图在 HTTP 和 worker 两条路各装配一遍，而不抽 `wiring.py`（2.3）。
 - 加一条 `import-linter` 契约却不先写一行违规代码验证它会 BROKEN。
 - 建一张全局的实时消息类型表，或者把某个模块的 `type` 常量放进 `core/` / `infra/`。

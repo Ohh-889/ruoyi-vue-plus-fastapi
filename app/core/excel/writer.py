@@ -11,7 +11,6 @@ constant_memory 省下来的内存又花回去了。
 
 from __future__ import annotations
 
-import logging
 import os
 import tempfile
 from collections.abc import AsyncIterator, Sequence
@@ -23,6 +22,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+import structlog
 from anyio import to_thread
 from pydantic import BaseModel
 from xlsxwriter import Workbook
@@ -33,7 +33,7 @@ from app.config import get_settings
 from app.core.excel.columns import columns_of
 from app.core.excel.exceptions import ExcelTooManyRows
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 # 一个 sheet 最多 1048576 行，表头占掉一行。撞上去写出来的文件直接损坏，所以到点换 sheet。
 _SHEET_DATA_LIMIT = 1_048_576 - 1
@@ -128,7 +128,7 @@ class WorkbookWriter:
             await to_thread.run_sync(self._book.close)
         except Exception:
             # 关不掉也要接着删文件，否则每次失败的导出都在临时目录里留一份
-            logger.exception("导出中断后关闭 workbook 失败 path=%s", self._path)
+            logger.exception("导出中断后关闭 workbook 失败", path=str(self._path))
         self._path.unlink(missing_ok=True)
 
     def _start_sheet(self) -> Worksheet:

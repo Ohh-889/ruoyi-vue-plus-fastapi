@@ -9,11 +9,11 @@
 
 from __future__ import annotations
 
-import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from http import HTTPStatus
 
+import structlog
 from pydantic import BaseModel, Field, ValidationError
 
 from app.core.exceptions import public_message_for, resolve_error_mapping
@@ -25,7 +25,7 @@ from app.modules.message.constants import BROADCAST_SEND, DIRECT_SEND
 from app.modules.message.exceptions import MessageError
 from app.modules.message.service import MessageService
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 class DirectSendPayload(BaseModel):
@@ -103,10 +103,10 @@ def _parse[P: BaseModel](model: type[P], message: InboundMessage) -> P | None:
         # 只记键名不记值：消息体里可能有令牌或密码，operlog 那套按子串脱敏在这条链路上
         # 不生效。
         logger.info(
-            "上行消息不符合约定 connection_id=%s type=%s keys=%s",
-            message.connection_id,
-            message.type,
-            sorted(message.data),
+            "上行消息不符合约定",
+            connection_id=message.connection_id,
+            message_type=message.type,
+            keys=sorted(message.data),
         )
         return None
 
@@ -139,7 +139,7 @@ async def _rejection_to_reply(message: InboundMessage) -> AsyncIterator[None]:
         mapping = resolve_error_mapping(exc)
         if mapping is None:
             raise
-        logger.info("上行消息被拒绝 connection_id=%s %s", message.connection_id, exc)
+        logger.info("上行消息被拒绝", connection_id=message.connection_id, reason=str(exc))
         await message.reply(
             message_type=MESSAGE_ERROR,
             code=mapping.business_code,

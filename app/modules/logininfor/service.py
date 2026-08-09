@@ -15,11 +15,11 @@ IP 归属地查询（一个外部 HTTP 请求）；这里没有那一步，一�
 
 from __future__ import annotations
 
-import logging
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
+import structlog
 from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -43,7 +43,7 @@ from app.modules.logininfor.listing import LoginInfoCriteria
 from app.modules.logininfor.models import LoginInfo
 from app.modules.logininfor.repository import LoginInfoRepository
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,7 +151,7 @@ class LoginInfoService:
         """
         removed = await self._repository.delete_all()
         await self._session.commit()
-        logger.info("清空登录日志：%s 条", removed)
+        logger.info("清空登录日志", removed=removed)
 
     async def record(self, attempt: LoginAttempt) -> None:
         """记一条登录日志，自成一个事务。

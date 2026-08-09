@@ -10,13 +10,13 @@ SMTP 服务器：塞一个假 transport 就能验证身份回落、异常翻译�
 
 from __future__ import annotations
 
-import logging
 import time
 from collections.abc import Sequence
 from email.message import EmailMessage
 from typing import Protocol, runtime_checkable
 
 import aiosmtplib
+import structlog
 from aiosmtplib import (
     SMTPAuthenticationError,
     SMTPException,
@@ -30,7 +30,7 @@ from app.infra.mail.config import MailAccount, MailConfig, Sender, resolve_sende
 from app.infra.mail.exceptions import MailConfigError, MailDeliveryError, MailMessageError
 from app.infra.mail.message import Attachment, build_message
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 # 地址被服务器拒了，重发一样会被拒
 _ADDRESS_REJECTED = (SMTPRecipientsRefused, SMTPRecipientRefused, SMTPSenderRefused)
@@ -118,12 +118,12 @@ class Mailer:
         except Exception as exc:
             # 收件人地址不进日志：日志的可见范围比这次请求大得多，凭 message_id 就够定位。
             logger.warning(
-                "邮件发送失败 message_id=%s host=%s 收件人=%d 耗时=%dms：%s",
-                message_id,
-                self._config.host,
-                len(to),
-                _elapsed_ms(started),
-                exc,
+                "邮件发送失败",
+                message_id=message_id,
+                host=self._config.host,
+                recipients=len(to),
+                elapsed_ms=_elapsed_ms(started),
+                reason=str(exc),
             )
             translated = _translate(exc)
             if translated is exc:
@@ -131,12 +131,12 @@ class Mailer:
             raise translated from exc
 
         logger.info(
-            "邮件已发送 message_id=%s host=%s 收件人=%d 附件=%d 耗时=%dms",
-            message_id,
-            self._config.host,
-            len(to),
-            len(attachments),
-            _elapsed_ms(started),
+            "邮件已发送",
+            message_id=message_id,
+            host=self._config.host,
+            recipients=len(to),
+            attachments=len(attachments),
+            elapsed_ms=_elapsed_ms(started),
         )
         return message_id
 

@@ -8,11 +8,12 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 from collections.abc import AsyncIterator
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
+
+import structlog
 
 from app.infra.realtime import (
     ConnectionRegistry,
@@ -34,7 +35,7 @@ from app.infra.sse.stream import (
     format_retry,
 )
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 # 注册表里给这条连接打的标签，和 WebSocket 那边的 TRANSPORT 一样只进日志，不参与寻址。
 TRANSPORT = "sse"
@@ -87,15 +88,15 @@ async def sse_events(
         buffer_size_limit=options.outbound_buffer_size,
         queue_size_limit=options.outbound_queue_size,
     )
+    # 这条连接的每一行日志都要认得出是谁的，绑一次，后面统一用 log
+    log = logger.bind(connection_id=connection.id, user_id=principal.user_id)
     try:
         # connect() 之后的所有代码都必须在 try 里：漏在外面的话，那几行一旦抛异常，
         # finally 不执行，连接和它的写协程会一直挂到进程退出。
-        logger.info(
-            "SSE 已连接 connection_id=%s user_id=%s tenant_id=%s 该用户连接数=%d",
-            connection.id,
-            principal.user_id,
-            principal.tenant_id,
-            await registry.connection_count(principal.user_id),
+        log.info(
+            "SSE 已连接",
+            tenant_id=principal.tenant_id,
+            user_connection_count=await registry.connection_count(principal.user_id),
         )
         yield format_retry(options.retry_ms)
         # 和 WebSocket 保持同一个契约：前端收到 ready 才算连上。SSE 这边 onopen 本来就够用
@@ -128,7 +129,7 @@ async def sse_events(
                     yield await _terminate(registry, connection, POLICY_VIOLATION, "登录状态已失效")
                     return
                 except Exception:
-                    logger.exception("SSE 会话复核服务异常")
+                    log.exception("SSE 会话复核服务异常")
                     yield await _terminate(registry, connection, INTERNAL_ERROR, "SSE 服务异常")
                     return
                 next_auth_check = loop.time() + options.auth_check_interval
@@ -154,12 +155,10 @@ async def sse_events(
             chunk.done()
     finally:
         await _detach(registry, connection)
-        logger.info(
-            "SSE 已断开 connection_id=%s user_id=%s 该用户剩余连接数=%d 本机总连接数=%d",
-            connection.id,
-            principal.user_id,
-            await registry.connection_count(principal.user_id),
-            await registry.connection_count(),
+        log.info(
+            "SSE 已断开",
+            user_connection_count=await registry.connection_count(principal.user_id),
+            local_connection_count=await registry.connection_count(),
         )
 
 
@@ -177,11 +176,11 @@ async def _terminate(
     否则它可能正卡在一条再也没人来取的消息上。
     """
     logger.info(
-        "SSE 服务端主动结束 connection_id=%s user_id=%s code=%s reason=%s",
-        connection.id,
-        connection.user_id,
-        code,
-        reason,
+        "SSE 服务端主动结束",
+        connection_id=connection.id,
+        user_id=connection.user_id,
+        code=code,
+        reason=reason,
     )
     await registry.disconnect(connection, code=code, reason=reason)
     return format_close(code, reason)

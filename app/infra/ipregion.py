@@ -16,10 +16,11 @@ MaxMind 的 mmdb、内部的 IP 台账都行），在 lifespan 里 `set_ip_regio
 from __future__ import annotations
 
 import ipaddress
-import logging
 from typing import Protocol
 
-logger = logging.getLogger(__name__)
+import structlog
+
+logger = structlog.get_logger(__name__)
 
 # 和 RuoYi 的取值保持一致，前端和存量报表都按这几个字符串认。
 UNKNOWN_IP = "XX XX"

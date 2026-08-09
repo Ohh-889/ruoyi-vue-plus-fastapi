@@ -16,9 +16,9 @@
 
 from __future__ import annotations
 
-import logging
 from datetime import UTC, datetime
 
+import structlog
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.notification.audience import AudienceResolver
@@ -48,7 +48,7 @@ from app.modules.notification.sequence import allocate_seqs
 from app.modules.notification.signal import signal_inbox_changed
 from app.modules.notification.snowflake import next_id
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 def _now() -> datetime:
@@ -96,7 +96,7 @@ class Fanout:
 
         await self._msgs.finish_fanout(msg.id)
         await self._session.commit()
-        logger.info("扇出完成 msg_id=%s 新增收件箱行=%d", msg.id, total)
+        logger.info("扇出完成", msg_id=msg.id, inbox_rows=total)
         return total
 
     async def _next_chunk(

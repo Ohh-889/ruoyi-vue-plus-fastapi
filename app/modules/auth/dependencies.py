@@ -20,12 +20,12 @@ labels、没有 schemas——所以整个搬下来，`api/deps.py` 不再存在�
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Mapping
 from datetime import timedelta
 from typing import Annotated, Any
 from urllib.parse import urlsplit
 
+import structlog
 from fastapi import Depends, Request, params
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
@@ -59,7 +59,7 @@ from app.modules.user.dependencies import UserServiceDep
 # 处理器，业务码是 "401"，而前端要看到 8888 才会跳登录页。
 _bearer = HTTPBearer(auto_error=False, description="登录接口返回的 token")
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 def get_caller(request: Request) -> Caller:
@@ -301,7 +301,7 @@ async def get_optional_session(
         session = await service.resolve(token)
     except AuthError as exc:
         # 只在这里留一行：查"为什么这个人看到的是匿名视图"时要有据可依，而它不是故障。
-        logger.debug("匿名视图：令牌未通过校验 %s", exc)
+        logger.debug("匿名视图：令牌未通过校验", reason=str(exc))
         return None
 
     await _enter_data_scope(session, dynamic)

@@ -22,14 +22,15 @@
 
 from __future__ import annotations
 
-import logging
 from datetime import datetime, time, timedelta
 from enum import StrEnum
+
+import structlog
 
 from app.infra.redis.client import PrefixedRedis
 from app.infra.redis.counter import incr_with_ttl
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 # 计数器都收在这个命名空间下，方便运维单独观察，也让 delete_by_pattern("seq:*") 有意义。
 _KEY_NAMESPACE = "seq"
@@ -135,9 +136,9 @@ async def next_serial(
     serial = str(value)
     if len(serial) > width:
         logger.warning(
-            "单号序号已超出 %d 位：%s 发到 %s，定长解析的下游会出错，请调大 width",
-            width,
-            period_key,
-            serial,
+            "单号序号已超出配置的位数，定长解析的下游会出错，请调大 width",
+            width=width,
+            period_key=period_key,
+            serial=serial,
         )
     return f"{period_key if include_prefix else period_str}{serial.zfill(width)}"

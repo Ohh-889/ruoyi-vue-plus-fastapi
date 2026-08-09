@@ -23,11 +23,11 @@
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
+import structlog
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.tenant import require_current_tenant_id
@@ -35,7 +35,7 @@ from app.modules.notification.constants import TaskKind, TaskState
 from app.modules.notification.repository import EventRepository, TaskRepository
 from app.modules.notification.snowflake import next_id
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 # 写 outbox 行之后要唤醒 relay。用 session.info 上的标记 + after_commit 事件，
 # 见 app/core/taskqueue/relay.py 里那个监听器 —— 业务代码不用记得调 notify()。
@@ -83,7 +83,7 @@ async def emit(
     if not inserted:
         # 同一事实被消费了两次。这是正常情况（重试、双写、消息队列的 at-least-once），
         # 不是错误 —— 记 debug 而不是 warning，否则正常运行会刷屏。
-        logger.debug("事件重复，已忽略 event_type=%s dedupe_key=%s", event_type, dedupe_key)
+        logger.debug("事件重复，已忽略", event_type=event_type, dedupe_key=dedupe_key)
         return None
 
     await TaskRepository(session).upsert(

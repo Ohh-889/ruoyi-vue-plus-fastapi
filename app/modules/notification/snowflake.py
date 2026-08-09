@@ -17,14 +17,15 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 import secrets
 import time
 from contextlib import suppress
 
+import structlog
+
 from app.infra.redis import PrefixedRedis
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 # 2026-01-01T00:00:00Z。选一个刚过去的时刻当纪元，41 位毫秒能用到 2095 年。
 _EPOCH_MS = 1767225600000
@@ -151,9 +152,7 @@ class WorkerIdLease:
                 self._heartbeat = asyncio.create_task(
                     self._renew(), name=f"snowflake-lease:{candidate}"
                 )
-                logger.info(
-                    "雪花机器号已租到 worker_id=%d instance_id=%s", candidate, self._instance_id
-                )
+                logger.info("雪花机器号已租到", worker_id=candidate, instance_id=self._instance_id)
                 return candidate
         raise WorkerIdUnavailable(
             f"{_MAX_WORKER_ID + 1} 个机器号全被占用，检查是否有进程没有正常释放租约"
@@ -177,7 +176,7 @@ class WorkerIdLease:
         key = _LEASE_KEY.format(worker_id=worker_id)
         if await self._redis.get(key) == self._instance_id:
             await self._redis.delete(key)
-        logger.info("雪花机器号已归还 worker_id=%d", worker_id)
+        logger.info("雪花机器号已归还", worker_id=worker_id)
 
     async def _renew(self) -> None:
         """续租直到被取消。

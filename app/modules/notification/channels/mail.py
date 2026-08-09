@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-import logging
+import structlog
 
 from app.infra.mail import Mailer
 from app.infra.mail.exceptions import MailConfigError, MailDeliveryError, MailMessageError
@@ -19,7 +19,7 @@ from app.modules.notification.channels.base import (
 from app.modules.notification.constants import Channel, Intent
 from app.modules.notification.templates import ChannelPayload, MailPayload
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 class MailAdapter:

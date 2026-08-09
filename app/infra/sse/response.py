@@ -16,13 +16,14 @@ from __future__ import annotations
 
 import asyncio
 import json
-import logging
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
+import structlog
+
 from app.infra.sse.stream import format_comment, format_event
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 # 一段新产出的文本，data 是 {"text": "..."}。前端把它追加到已有内容后面。
 DELTA_EVENT = "delta"

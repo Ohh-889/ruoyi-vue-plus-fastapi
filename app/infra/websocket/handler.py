@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from http import HTTPStatus
 
+import structlog
 from fastapi import WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 
@@ -40,7 +40,7 @@ from app.infra.websocket.constants import (
 )
 from app.infra.websocket.sink import WebSocketSink
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 # 注册表里给这条连接打的标签。只进日志和写协程的名字，不参与寻址 —— 投递按人找连接。
 TRANSPORT = "websocket"
@@ -92,17 +92,17 @@ async def handle_websocket(
         buffer_size_limit=options.outbound_buffer_size,
         queue_size_limit=options.outbound_queue_size,
     )
+    # 这条连接的每一行日志都要认得出是谁的，绑一次，后面统一用 log
+    log = logger.bind(connection_id=connection.id, user_id=principal.user_id)
     try:
         # connect() 之后的所有代码都必须在 try 里：漏在外面的话，那几行一旦抛异常，
         # finally 不执行，连接和它的写协程会一直挂到进程退出。
         # 带上这个人当前的连接数：多设备、多标签页、WebSocket 和 SSE 并存都会让它大于 1，
         # 排查"消息收到两条"时先看这个。
-        logger.info(
-            "WebSocket 已连接 connection_id=%s user_id=%s tenant_id=%s 该用户连接数=%d",
-            connection.id,
-            principal.user_id,
-            principal.tenant_id,
-            await registry.connection_count(principal.user_id),
+        log.info(
+            "WebSocket 已连接",
+            tenant_id=principal.tenant_id,
+            user_connection_count=await registry.connection_count(principal.user_id),
         )
         # 前端要等这条才算连上。onopen 不行：握手失败也得先 accept 才发得出关闭码，
         # 那种情况下 onopen 照样触发，之后才 onclose。
@@ -122,11 +122,7 @@ async def handle_websocket(
             # 过期的令牌最多还能多用一分钟。
             expires_in = (principal.expires_at - datetime.now(UTC)).total_seconds()
             if expires_in <= 0:
-                logger.info(
-                    "WebSocket 令牌已到期，主动关闭 connection_id=%s user_id=%s",
-                    connection.id,
-                    principal.user_id,
-                )
+                log.info("WebSocket 令牌已到期，主动关闭")
                 await connection.close(code=TOKEN_STALE, reason="登录已过期")
                 return
             if loop.time() >= next_auth_check:
@@ -135,30 +131,18 @@ async def handle_websocket(
                 try:
                     principal = await validate_session()
                 except CredentialStale:
-                    logger.info(
-                        "WebSocket 令牌已轮换，主动关闭 connection_id=%s user_id=%s",
-                        connection.id,
-                        principal.user_id,
-                    )
+                    log.info("WebSocket 令牌已轮换，主动关闭")
                     await connection.close(code=TOKEN_STALE, reason="令牌已轮换")
                     return
                 except SessionInvalid:
-                    logger.info(
-                        "WebSocket 登录状态已失效，主动关闭 connection_id=%s user_id=%s",
-                        connection.id,
-                        principal.user_id,
-                    )
+                    log.info("WebSocket 登录状态已失效，主动关闭")
                     await connection.close(code=POLICY_VIOLATION, reason="登录状态已失效")
                     return
                 except Exception:
-                    logger.exception("WebSocket 会话复核服务异常")
+                    log.exception("WebSocket 会话复核服务异常")
                     await connection.close(code=INTERNAL_ERROR, reason="WebSocket 服务异常")
                     return
-                logger.debug(
-                    "WebSocket 会话复核通过 connection_id=%s user_id=%s",
-                    connection.id,
-                    principal.user_id,
-                )
+                log.debug("WebSocket 会话复核通过")
                 next_auth_check = loop.time() + options.auth_check_interval
                 continue
 
@@ -178,11 +162,7 @@ async def handle_websocket(
                 )
             if event.get("bytes") is not None:
                 # 对齐 Spring AbstractWebSocketHandler 的空实现：忽略，不转发，也不关闭连接。
-                logger.debug(
-                    "忽略 WebSocket 二进制消息 connection_id=%s user_id=%s",
-                    connection.id,
-                    principal.user_id,
-                )
+                log.debug("忽略 WebSocket 二进制消息")
                 continue
             message = event.get("text")
             if message is None:
@@ -198,27 +178,17 @@ async def handle_websocket(
     except WebSocketDisconnect:
         pass
     except (TimeoutError, OutboundBufferFull):
-        logger.warning(
-            "WebSocket 客户端接收过慢 connection_id=%s user_id=%s",
-            connection.id,
-            principal.user_id,
-        )
+        log.warning("WebSocket 客户端接收过慢")
         await connection.close(code=TRY_AGAIN_LATER, reason="客户端接收速度过慢")
     except Exception:
-        logger.exception(
-            "WebSocket 传输异常 connection_id=%s user_id=%s",
-            connection.id,
-            principal.user_id,
-        )
+        log.exception("WebSocket 传输异常")
         await connection.close(code=INTERNAL_ERROR, reason="WebSocket 传输异常")
     finally:
         await registry.disconnect(connection)
-        logger.info(
-            "WebSocket 已断开 connection_id=%s user_id=%s 该用户剩余连接数=%d 本机总连接数=%d",
-            connection.id,
-            principal.user_id,
-            await registry.connection_count(principal.user_id),
-            await registry.connection_count(),
+        log.info(
+            "WebSocket 已断开",
+            user_connection_count=await registry.connection_count(principal.user_id),
+            local_connection_count=await registry.connection_count(),
         )
 
 
@@ -234,15 +204,11 @@ async def _handle_text_message(
     max_message_size: int,
 ) -> bool:
     """处理一条文本消息，返回是否继续接收。返回 False 时连接已经关掉了。"""
+    log = logger.bind(connection_id=connection.id, user_id=connection.user_id)
     size = len(message.encode())
     if size > max_message_size:
         # 先判大小再记日志，反过来的话一条超限的大消息会被完整写进日志，然后才被拒绝
-        logger.warning(
-            "WebSocket 消息超过大小限制 connection_id=%s user_id=%s bytes=%s",
-            connection.id,
-            connection.user_id,
-            size,
-        )
+        log.warning("WebSocket 消息超过大小限制", bytes=size)
         await connection.close(code=MESSAGE_TOO_BIG, reason="消息超过大小限制")
         return False
     # 心跳判断排在业务日志之前。它每条连接每几十秒来一次，记成 INFO 会把真正的业务消息
@@ -250,28 +216,15 @@ async def _handle_text_message(
     #
     # 走纯文本不走信封：套一层 JSON 只是白烧带宽和解析。
     if message == PING:
-        logger.debug(
-            "收到 WebSocket 心跳 connection_id=%s user_id=%s",
-            connection.id,
-            connection.user_id,
-        )
+        log.debug("收到 WebSocket 心跳")
         await connection.send_text(PONG)
         return True
     # 只记长度不记内容。消息体里可能有令牌、密码，落进日志就是明文，operlog 那套按子串
     # 脱敏的机制在这条链路上是不生效的。
-    logger.info(
-        "收到 WebSocket 文本消息 connection_id=%s user_id=%s bytes=%s",
-        connection.id,
-        connection.user_id,
-        size,
-    )
+    log.info("收到 WebSocket 文本消息", bytes=size)
     command = _decode(message)
     if command is None:
-        logger.info(
-            "上行消息形状不对 connection_id=%s user_id=%s",
-            connection.id,
-            connection.user_id,
-        )
+        log.info("上行消息形状不对")
         await connection.send_text(
             encode_message(
                 MESSAGE_ERROR,
@@ -320,12 +273,10 @@ async def _handle_text_message(
     except UnsupportedMessageType:
         # 客户端发了一种没人认领的消息。这是客户端的问题，回一条 400 让它自己看，别断连接：
         # 前端通常同时挂着通知和别的能力，为一条发错的消息把整条连接踢掉是过度反应。
-        logger.info(
-            "未登记的上行消息类型 connection_id=%s user_id=%s type=%s 已登记=%s",
-            connection.id,
-            connection.user_id,
-            command.type,
-            dispatcher.types(),
+        log.info(
+            "未登记的上行消息类型",
+            message_type=command.type,
+            registered_types=dispatcher.types(),
         )
         await reply(
             message_type=MESSAGE_ERROR,
@@ -338,12 +289,7 @@ async def _handle_text_message(
     except Exception:
         # 一条消息处理失败不该断开连接：前端会当成网络故障并进入重连退避，而真正的原因
         # 只在服务端日志里。这里只有这一条消息失败，连接继续可用。
-        logger.exception(
-            "上行消息处理失败 connection_id=%s user_id=%s type=%s",
-            connection.id,
-            connection.user_id,
-            command.type,
-        )
+        log.exception("上行消息处理失败", message_type=command.type)
         await reply(
             message_type=MESSAGE_ERROR,
             code=str(HTTPStatus.INTERNAL_SERVER_ERROR),

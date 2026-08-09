@@ -11,9 +11,9 @@
 
 from __future__ import annotations
 
-import logging
 from http import HTTPStatus
 
+import structlog
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
@@ -30,7 +30,7 @@ from app.infra.sse import SSE_HEADERS, SseHandlerOptions, sse_events
 from app.modules.auth.dependencies import AuthServiceDep
 from app.modules.auth.exceptions import NotAuthenticated
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 settings = get_settings()
 
 router = APIRouter(tags=["sse"])

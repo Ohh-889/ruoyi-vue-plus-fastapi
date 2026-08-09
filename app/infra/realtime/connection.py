@@ -7,14 +7,15 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 from dataclasses import dataclass, field
 from typing import Protocol
 from uuid import uuid4
 
+import structlog
+
 from app.infra.realtime.constants import TRY_AGAIN_LATER
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 class ConnectionSendError(RuntimeError):
@@ -163,7 +164,7 @@ class ManagedConnection:
             await self.sink.close(code=code, reason=reason)
         except Exception:
             logger.debug(
-                "关闭 %s 连接失败 connection_id=%s", self.transport, self.id, exc_info=True
+                "关闭连接失败", transport=self.transport, connection_id=self.id, exc_info=True
             )
 
     async def _write_messages(self) -> None:
@@ -199,10 +200,10 @@ class ManagedConnection:
             raise
         except Exception as exc:
             logger.exception(
-                "%s 发送异常 connection_id=%s user_id=%s",
-                self.transport,
-                self.id,
-                self.user_id,
+                "发送异常",
+                transport=self.transport,
+                connection_id=self.id,
+                user_id=self.user_id,
             )
             async with self._state_lock:
                 self._closed = True
@@ -214,9 +215,9 @@ class ManagedConnection:
                 )
             except Exception:
                 logger.debug(
-                    "发送异常后关闭 %s 连接失败 connection_id=%s",
-                    self.transport,
-                    self.id,
+                    "发送异常后关闭连接失败",
+                    transport=self.transport,
+                    connection_id=self.id,
                     exc_info=True,
                 )
 

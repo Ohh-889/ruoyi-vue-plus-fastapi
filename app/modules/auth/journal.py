@@ -9,15 +9,16 @@
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass
+
+import structlog
 
 from app.core.exceptions import public_message_for, resolve_error_mapping
 from app.modules.client.service import AuthorizedClient
 from app.modules.logininfor.constants import LoginStatus
 from app.modules.logininfor.service import LoginAttempt, LoginInfoService
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 # 写进登录日志 msg 列的固定文案。失败那条的文案来自异常映射表，见 failure_message。
 LOGIN_SUCCESS_MESSAGE = "登录成功"
@@ -88,4 +89,4 @@ class LoginJournal:
                 )
             )
         except Exception:
-            logger.exception("登录日志写入失败 tenant=%s user=%s", tenant_id, username)
+            logger.exception("登录日志写入失败", tenant_id=tenant_id, username=username)

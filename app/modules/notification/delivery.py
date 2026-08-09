@@ -16,11 +16,11 @@
 
 from __future__ import annotations
 
-import logging
 import random
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 
+import structlog
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -40,7 +40,7 @@ from app.modules.notification.templates import (
 )
 from app.modules.user.models import User
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 # 退避上限 1 小时：再长的话供应商恢复之后积压会拖很久才发完，而通知过了一小时基本失去价值。
 _MAX_BACKOFF_SECONDS = 3600
@@ -83,7 +83,7 @@ class DeliveryService:
         """
         delivery = await self._deliveries.find_by_id(delivery_id)
         if delivery is None:
-            logger.warning("投递记录不存在，跳过 delivery_id=%s", delivery_id)
+            logger.warning("投递记录不存在，跳过", delivery_id=delivery_id)
             return False
 
         msg = await self._msgs.find_for_worker(delivery.msg_id)
@@ -120,7 +120,7 @@ class DeliveryService:
             # 渲染失败是装配问题，重试不会好。宁可让它进死信并告警，
             # 也不发一封带着 ${title} 的邮件出去 —— 后者会被用户截图。
             await self._fail(delivery, f"渲染失败：{exc}", permanent=True)
-            logger.error("模板渲染失败 delivery_id=%s", delivery_id, exc_info=True)
+            logger.error("模板渲染失败", delivery_id=delivery_id, exc_info=True)
             return False
 
         try:
@@ -135,7 +135,7 @@ class DeliveryService:
             # 适配器抛了没分类的异常。当可重试处理 —— 把未知错误当永久失败会静默丢消息，
             # 而多试几次的代价只是几条日志。
             await self._fail(delivery, f"未分类错误：{exc}", permanent=False)
-            logger.exception("投递抛出未分类异常 delivery_id=%s", delivery_id)
+            logger.exception("投递抛出未分类异常", delivery_id=delivery_id)
             return False
 
         await self._deliveries.mark_sent(delivery.id, provider_id)
@@ -160,11 +160,11 @@ class DeliveryService:
         if exhausted:
             # 进死信要能被监控发现：这是"某个用户永远收不到邮件"的唯一线索
             logger.error(
-                "投递终止 delivery_id=%s channel=%s attempts=%d error=%s",
-                delivery.id,
-                delivery.channel,
-                delivery.attempts,
-                error,
+                "投递终止",
+                delivery_id=delivery.id,
+                channel=delivery.channel,
+                attempts=delivery.attempts,
+                reason=error,
             )
 
     async def _cancel(self, delivery: NotifyDelivery, reason: str) -> None:

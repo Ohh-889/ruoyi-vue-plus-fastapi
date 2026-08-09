@@ -1,0 +1,130 @@
+"""日志基建：structlog 产出结构化字段，标准 logging 负责最终输出。
+
+业务里这样写，字段是字段，不拼进句子：
+
+    import structlog
+
+    logger = structlog.get_logger(__name__)
+    logger.info("令牌已签发", user_id=user.id, client_id=client.id)
+
+拼进句子的值到了日志系统里就只是一串文本，想按 user_id 捞出某个人的全部操作，只能写正则去
+猜。分开之后 JSON 那一路直接就是可查询的字段。
+
+两条链接到同一个渲染器上。structlog 那条负责我们自己的日志，标准 logging 那条负责 uvicorn、
+SQLAlchemy 这些只认标准库的第三方库。共享处理器（时间戳、级别、请求 id）两条都过，所以输出
+里没有两种形状。
+
+输出形态由 `LOG_JSON` 切：关着是给人看的彩色单行，开着是给采集器看的 JSON。
+"""
+
+from __future__ import annotations
+
+import logging.config
+
+import structlog
+from structlog.typing import EventDict, Processor
+
+from app.config import Settings
+from app.core.requestid import add_request_id
+
+
+def _drop_color_message(_logger: object, _method_name: str, event_dict: EventDict) -> EventDict:
+    """uvicorn 往 extra 里塞了一份带 ANSI 颜色码的同内容消息，ExtraAdder 会把它捡进来。
+
+    留着的话每条 uvicorn 日志都会多一个塞满转义符的重复字段。
+    """
+    event_dict.pop("color_message", None)
+    return event_dict
+
+
+def _shared_processors() -> list[Processor]:
+    """structlog 和标准 logging 两条链都要经过的处理器。"""
+    return [
+        add_request_id,
+        structlog.stdlib.add_log_level,
+        structlog.stdlib.add_logger_name,
+        structlog.processors.TimeStamper(fmt="iso", utc=False),
+        # 让第三方库 `logger.info("...", extra={"order_id": 1})` 里的字段也变成结构化字段
+        structlog.stdlib.ExtraAdder(),
+        _drop_color_message,
+    ]
+
+
+def _render_chain(use_json: bool) -> list[Processor]:
+    """渲染这一段。两种形态对异常的处理不同，所以连渲染器一起给。"""
+    if use_json:
+        return [
+            # 少了这一步，exc_info 会被 JSON 序列化成 traceback 对象的 repr
+            # （`<traceback object at 0x...>`），堆栈就此丢掉。
+            structlog.processors.format_exc_info,
+            # default=str 兜底 datetime / Decimal / UUID 这些不是原生 JSON 类型的值，
+            # 少了它，某条日志带上一个这样的值就会在序列化时炸掉，那条日志直接没了。
+            # ensure_ascii=False 让中文原样输出，不然满屏 \uXXXX。
+            structlog.processors.JSONRenderer(default=str, ensure_ascii=False),
+        ]
+    # ConsoleRenderer 自己会把 exc_info 渲染成带颜色的堆栈，不要在它前面加 format_exc_info
+    return [structlog.dev.ConsoleRenderer(colors=True)]
+
+
+def setup_logging(settings: Settings) -> None:
+    """配置全局日志，在 app 和 worker 两个入口各调一次。
+
+    调用点必须早于任何一行日志：配置之前打的日志走的是标准库的默认配置，格式对不上，
+    级别也不对。
+    """
+    shared = _shared_processors()
+
+    logging.config.dictConfig(
+        {
+            "version": 1,
+            # 不能禁用已存在的 logger，否则先于我们配好的 uvicorn 那几个会被静音
+            "disable_existing_loggers": False,
+            "formatters": {
+                "structured": {
+                    "()": structlog.stdlib.ProcessorFormatter,
+                    "processors": [
+                        structlog.stdlib.ProcessorFormatter.remove_processors_meta,
+                        *_render_chain(settings.log_json),
+                    ],
+                    # 只对没经过 structlog 的记录生效，补上共享字段，让第三方库的日志
+                    # 和我们自己的长一样
+                    "foreign_pre_chain": shared,
+                },
+            },
+            "handlers": {
+                "default": {
+                    "class": "logging.StreamHandler",
+                    "formatter": "structured",
+                },
+            },
+            "loggers": {
+                # 根保持 WARNING，第三方库不刷屏。它挡不住 app 的 DEBUG：过滤发生在产生
+                # 记录的那个 logger 上，之后只看 handler 的级别。
+                "": {"handlers": ["default"], "level": "WARNING"},
+                "app": {"level": settings.log_level},
+                # uvicorn 自带 handler 且不向上传播，不接管的话它那几行是另一种格式，
+                # JSON 采集时会成为解析不了的杂质
+                "uvicorn": {"handlers": ["default"], "level": "INFO", "propagate": False},
+                "uvicorn.error": {"handlers": ["default"], "level": "INFO", "propagate": False},
+                "uvicorn.access": {"handlers": ["default"], "level": "INFO", "propagate": False},
+                # sqlalchemy.engine 故意不写在这里：DATABASE_ECHO 靠 SQLAlchemy 自己调这个
+                # logger 的级别，在这里钉死会让那个开关失效。
+            },
+        }
+    )
+
+    structlog.configure(
+        processors=[
+            # 先按级别短路，不够级别的省掉后面所有处理
+            structlog.stdlib.filter_by_level,
+            *shared,
+            # 迁移期的保险：漏改成 logger.info("%s", x) 的地方照样渲染得出来
+            structlog.stdlib.PositionalArgumentsFormatter(),
+            structlog.processors.StackInfoRenderer(),
+            # 交给上面那个 ProcessorFormatter 做最终渲染，exc_info 由它自己处理
+            structlog.stdlib.ProcessorFormatter.wrap_for_formatter,
+        ],
+        logger_factory=structlog.stdlib.LoggerFactory(),
+        wrapper_class=structlog.stdlib.BoundLogger,
+        cache_logger_on_first_use=True,
+    )

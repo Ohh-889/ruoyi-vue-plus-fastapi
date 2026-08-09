@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-import logging
+import structlog
 
 from app.infra.db import get_session_factory
 from app.infra.realtime import get_dispatcher, send_to_all, send_to_users
@@ -14,7 +14,7 @@ from app.modules.message.handlers import register_handlers
 from app.modules.message.service import MessageService
 from app.modules.user.authority import get_user_authority
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 class _SuperAdminGate:
@@ -53,4 +53,4 @@ def register_message_handlers() -> None:
     service = MessageService(_publish_direct, _broadcast, _SuperAdminGate())
     dispatcher = get_dispatcher()
     register_handlers(dispatcher, service)
-    logger.info("实时消息模块已装配 上行命令=%s", dispatcher.types())
+    logger.info("实时消息模块已装配", inbound_types=dispatcher.types())

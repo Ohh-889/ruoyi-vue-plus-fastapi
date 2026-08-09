@@ -6,8 +6,7 @@
 
 from __future__ import annotations
 
-import logging
-
+import structlog
 from fastapi import APIRouter, WebSocket
 
 from app.api.deps import DispatcherDep, RegistryDep
@@ -24,7 +23,7 @@ from app.infra.websocket import WebSocketHandlerOptions, handle_websocket
 from app.modules.auth.dependencies import AuthServiceDep
 from app.modules.auth.exceptions import AuthError, ClientIdMismatch
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 settings = get_settings()
 
 router = APIRouter(tags=["websocket"])

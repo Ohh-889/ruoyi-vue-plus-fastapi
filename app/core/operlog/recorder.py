@@ -7,15 +7,15 @@
 from __future__ import annotations
 
 import asyncio
-import json
-import logging
 from collections.abc import Sequence
 from dataclasses import asdict
 from typing import Any, Protocol, runtime_checkable
 
+import structlog
+
 from app.core.operlog.types import OperLogEvent
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 @runtime_checkable
@@ -32,14 +32,16 @@ def event_to_dict(event: OperLogEvent) -> dict[str, Any]:
 
 
 class StdoutSink:
-    """结构化 JSON 输出，接数据库之前的默认实现。"""
+    """结构化输出，接数据库之前的默认实现。"""
 
     def __init__(self, logger_name: str = "app.operlog") -> None:
-        self._logger = logging.getLogger(logger_name)
+        self._logger = structlog.get_logger(logger_name)
 
     async def write(self, events: Sequence[OperLogEvent]) -> None:
         for event in events:
-            self._logger.info(json.dumps(event_to_dict(event), ensure_ascii=False))
+            # 字段直接摊进日志，不再自己 json.dumps。LOG_JSON 打开时整行本来就是 JSON，
+            # 再套一层会变成字符串里嵌 JSON，采集器要解两次才拿得到字段。
+            self._logger.info("操作日志", **event_to_dict(event))
 
 
 def _report_consumer_exit(task: asyncio.Task[None]) -> None:
@@ -69,7 +71,11 @@ class OperLogRecorder:
         try:
             self._queue.put_nowait(event)
         except asyncio.QueueFull:
-            logger.warning("操作日志队列已满，丢弃：%s %s", event.request_method, event.oper_url)
+            logger.warning(
+                "操作日志队列已满，丢弃",
+                method=event.request_method,
+                path=event.oper_url,
+            )
 
     def _ensure_consumer(self) -> None:
         """惰性起消费协程，顺带在它意外退出后重建。
@@ -95,7 +101,9 @@ class OperLogRecorder:
             await asyncio.wait_for(self._queue.join(), drain_timeout)
         except TimeoutError:
             logger.warning(
-                "操作日志未在 %.1fs 内写完，剩余 %d 条丢弃", drain_timeout, self._queue.qsize()
+                "操作日志没能在超时内写完，剩下的丢弃",
+                drain_timeout=drain_timeout,
+                dropped=self._queue.qsize(),
             )
         self._task.cancel()
         await asyncio.gather(self._task, return_exceptions=True)
@@ -113,7 +121,7 @@ class OperLogRecorder:
                 await self._sink.write(batch)
             except Exception:
                 # sink 挂掉不能带走消费协程，否则后面所有日志都堵死在队列里
-                logger.exception("操作日志写入失败，丢弃 %d 条", len(batch))
+                logger.exception("操作日志写入失败，整批丢弃", dropped=len(batch))
             finally:
                 for _ in batch:
                     self._queue.task_done()

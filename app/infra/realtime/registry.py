@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-import logging
+
+import structlog
 
 from app.infra.realtime.connection import (
     ConnectionSink,
@@ -18,7 +19,7 @@ from app.infra.realtime.constants import (
     TRY_AGAIN_LATER,
 )
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 class ConnectionRegistry:
@@ -253,11 +254,11 @@ class ConnectionRegistry:
             # 服务端推了超预算的消息，连接本身是好的。踢掉它等于把服务端的 bug 转嫁成
             # 一次全员掉线，而重连之后同样发不出去。
             logger.error(
-                "消息超过出站缓冲上限 transport=%s connection_id=%s user_id=%s: %s",
-                connection.transport,
-                connection.id,
-                connection.user_id,
-                error,
+                "消息超过出站缓冲上限",
+                transport=connection.transport,
+                connection_id=connection.id,
+                user_id=connection.user_id,
+                reason=str(error),
             )
             return
         if isinstance(error, OutboundBufferFull | TimeoutError):

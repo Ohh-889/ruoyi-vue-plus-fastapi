@@ -17,9 +17,10 @@ broker 压根没起来，三个入口都退化成只发本机。
 from __future__ import annotations
 
 import asyncio
-import logging
 from collections.abc import Iterable
 from uuid import uuid4
+
+import structlog
 
 from app.config import get_settings
 from app.infra.realtime.broker import RedisRealtimeBroker
@@ -30,7 +31,7 @@ from app.infra.redis import PrefixedRedis
 
 # 进程身份，broker 靠它认出自己发出去的消息、不再回投给本机。uuid4 是纯计算，放在 import
 # 期没有副作用；连接注册表就不行了，见 get_registry。
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 _instance_id = uuid4().hex
 # 本进程的连接注册表。惰性建，见 get_registry。
@@ -78,7 +79,7 @@ async def start_realtime(redis: PrefixedRedis, *, subscribe: bool = True) -> Non
     if not settings.realtime_redis_enabled:
         # 这条一定要打出来：关掉之后多实例部署上别的机器的连接会静默收不到消息，而单机
         # 开发看不出任何区别。
-        logger.warning("实时推送跨实例转发已关闭，消息只发本机 instance_id=%s", _instance_id)
+        logger.warning("实时推送跨实例转发已关闭，消息只发本机", instance_id=_instance_id)
         return
     if _broker is not None:
         logger.debug("实时推送跨实例转发已经起过了，跳过")
@@ -106,10 +107,10 @@ async def start_realtime(redis: PrefixedRedis, *, subscribe: bool = True) -> Non
     # 一眼能看出两个部署是不是订到了同一个频道上。
     # 订阅与否也打出来：发布专用的进程收不到消息是正常的，日志里要能区分这和"订阅挂了"。
     logger.info(
-        "实时推送已启动 instance_id=%s 投递频道=%s 模式=%s",
-        _instance_id,
-        channel,
-        "收发" if subscribe else "仅发布",
+        "实时推送已启动",
+        instance_id=_instance_id,
+        channel=channel,
+        mode="收发" if subscribe else "仅发布",
     )
 
 
@@ -126,7 +127,7 @@ async def close_realtime() -> None:
     # 先数再关，关完就是 0 了。这个数能说明发版时踢掉了多少人。
     remaining = await registry.connection_count()
     await registry.close_all()
-    logger.info("实时推送已停止 instance_id=%s 关闭连接=%d 条", _instance_id, remaining)
+    logger.info("实时推送已停止", instance_id=_instance_id, closed_connections=remaining)
 
 
 async def send_to_user(
@@ -181,11 +182,11 @@ async def send_to_users(
     # "为什么前端没收到"的第一现场：本机命中 0 条就说明这些人的连接不在本进程上，接着去看
     # 别的实例有没有收到那条转发。
     logger.info(
-        "定向投递 type=%s users=%s 本机命中=%d 条 跨实例转发=%s",
-        message_type,
-        targets,
-        sent,
-        "是" if cross_instance and _broker is not None else "否",
+        "定向投递",
+        message_type=message_type,
+        users=targets,
+        local_hits=sent,
+        forwarded=cross_instance and _broker is not None,
     )
     return sent
 
@@ -212,11 +213,11 @@ async def send_to_all(
     # tenant_id 是 None 时明确写出"所有租户"，别让人以为是漏打了：那种群发会把内容推给
     # 别的租户的人，日志里必须看得见。
     logger.info(
-        "群发 type=%s 租户=%s 本机命中=%d 条 跨实例转发=%s",
-        message_type,
-        tenant_id or "所有租户",
-        sent,
-        "是" if cross_instance and _broker is not None else "否",
+        "群发",
+        message_type=message_type,
+        tenant_id=tenant_id,
+        local_hits=sent,
+        forwarded=cross_instance and _broker is not None,
     )
     return sent
 

@@ -14,17 +14,18 @@ params 渲染成正文。
 
 from __future__ import annotations
 
-import logging
 import time
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal, Protocol, runtime_checkable
 
+import structlog
+
 from app.config import Settings, get_settings
 from app.infra.sms.exceptions import SmsConfigError, SmsMessageError
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 # 国内手机号的长度。只挡明显的手误，真正判定号码通不通的是那条短信发不发得出去。
 _PHONE_LENGTH = 11
@@ -85,12 +86,12 @@ class LogTransport:
     async def send(self, message: SmsMessage) -> str:
         receipt = uuid.uuid4().hex
         logger.warning(
-            "短信未真实发送（SMS_PROVIDER=log）receipt=%s 手机号=%s 签名=%s 模板=%s 变量=%s",
-            receipt,
-            message.phone,
-            message.sign_name or "(未配置)",
-            message.template_id or "(未配置)",
-            dict(message.params),
+            "短信未真实发送（SMS_PROVIDER=log）",
+            receipt=receipt,
+            phone=message.phone,
+            sign_name=message.sign_name,
+            template_id=message.template_id,
+            params=dict(message.params),
         )
         return receipt
 
@@ -129,22 +130,22 @@ class SmsSender:
         except Exception as exc:
             # 手机号脱敏，模板变量整个不进日志：验证码就在里面
             logger.warning(
-                "短信发送失败 provider=%s 手机号=%s 模板=%s 耗时=%dms：%s",
-                self._config.provider,
-                mask_phone(phone),
-                template_id,
-                _elapsed_ms(started),
-                exc,
+                "短信发送失败",
+                provider=self._config.provider,
+                phone=mask_phone(phone),
+                template_id=template_id,
+                elapsed_ms=_elapsed_ms(started),
+                reason=str(exc),
             )
             raise
 
         logger.info(
-            "短信已发送 receipt=%s provider=%s 手机号=%s 模板=%s 耗时=%dms",
-            receipt,
-            self._config.provider,
-            mask_phone(phone),
-            template_id,
-            _elapsed_ms(started),
+            "短信已发送",
+            receipt=receipt,
+            provider=self._config.provider,
+            phone=mask_phone(phone),
+            template_id=template_id,
+            elapsed_ms=_elapsed_ms(started),
         )
         return receipt
 

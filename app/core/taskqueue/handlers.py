@@ -15,10 +15,10 @@ server_default 兜底"→ 写成 '000000'，然后按租户查的语句谁都看
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+import structlog
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.taskqueue.broker import broker
@@ -32,7 +32,7 @@ from app.modules.notification.wiring import (
     build_publish_service,
 )
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 async def _with_session(work: Callable[[AsyncSession], Awaitable[Any]]) -> Any:
@@ -67,7 +67,7 @@ async def ingest_event(task_id: int) -> None:
         payload = await _payload_of(session, task_id)
         event = await EventRepository(session).find_by_id(int(payload["event_id"]))
         if event is None:
-            logger.warning("事件不存在，跳过 task_id=%s", task_id)
+            logger.warning("事件不存在，跳过", task_id=task_id)
             return
         with tenant_scope(event.tenant_id):
             await MsgFactory(session).from_event(event)
@@ -86,7 +86,7 @@ async def fanout_msg(task_id: int) -> None:
         service = build_publish_service(session)
         msg = await service.load_for_worker(msg_id)
         if msg is None:
-            logger.warning("消息不存在，跳过扇出 msg_id=%s", msg_id)
+            logger.warning("消息不存在，跳过扇出", msg_id=msg_id)
             return
         with tenant_scope(msg.tenant_id):
             await build_fanout(session).run(msg, service.audience_specs(msg))
@@ -118,7 +118,7 @@ async def publish_scheduled(task_id: int) -> None:
         service = build_publish_service(session)
         msg = await service.load_for_worker(msg_id)
         if msg is None:
-            logger.warning("消息不存在，跳过发布 msg_id=%s", msg_id)
+            logger.warning("消息不存在，跳过发布", msg_id=msg_id)
             return
         with tenant_scope(msg.tenant_id):
             await service.publish_now(msg)

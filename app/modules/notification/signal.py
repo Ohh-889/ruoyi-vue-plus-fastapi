@@ -11,13 +11,14 @@
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Collection
+
+import structlog
 
 from app.infra.realtime import send_to_users
 from app.modules.notification.constants import INBOX_CHANGED
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 async def signal_inbox_changed(seqs: dict[int, int]) -> None:
@@ -37,7 +38,7 @@ async def signal_inbox_changed(seqs: dict[int, int]) -> None:
         try:
             await send_to_users([user_id], {"change_seq": seq}, message_type=INBOX_CHANGED)
         except Exception:
-            logger.exception("通知信号推送失败 user_id=%s change_seq=%s", user_id, seq)
+            logger.exception("通知信号推送失败", user_id=user_id, change_seq=seq)
 
 
 async def signal_users(user_ids: Collection[int], seq_of: dict[int, int]) -> None:

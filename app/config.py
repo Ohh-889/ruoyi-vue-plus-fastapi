@@ -22,6 +22,12 @@ class Settings(BaseSettings):
     # 排查用；生产开着会把真正的故障淹掉。SQL 是独立开关，见 `database_echo`。
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
 
+    # 日志输出成一行 JSON 还是给人看的彩色文本。默认关，本地跑起来就是可读的。
+    #
+    # 生产环境应该打开：日志里带的是 user_id、order_id 这类结构化字段，采集器解析 JSON 之后
+    # 才能按字段查，否则只能对着整行文本写正则。
+    log_json: bool = False
+
     @field_validator("log_level", mode="before")
     @classmethod
     def _normalize_log_level(cls, value: object) -> object:
@@ -114,6 +120,9 @@ class Settings(BaseSettings):
     # 可信代理时才打开，否则审计日志里的 IP 不可信，按 IP 的限流也能被换个头绕开。
     # 操作日志和接口限流共用这一个判断，两处必须一致：一处信一处不信的话，日志记下的 IP
     # 和限流拦的 IP 不是同一个东西，出事时对不上。
+    #
+    # 它同时决定认不认调用方带来的 X-Request-ID。关着时每次请求都自己发一个新 id，开着才
+    # 沿用网关那个（形状不合法的照样丢掉重发），多个服务的日志因此能串成一条链。
     trust_proxy: bool = False
 
     # 接口限流总开关。关掉后挂了 rate_limit 依赖的接口不再计数，直接放行。压测和本地开发

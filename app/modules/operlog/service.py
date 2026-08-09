@@ -6,11 +6,11 @@
 
 from __future__ import annotations
 
-import logging
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
+import structlog
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.pagination import PageResult, PageWindow
@@ -20,7 +20,7 @@ from app.modules.operlog.listing import OperLogCriteria
 from app.modules.operlog.models import OperLog
 from app.modules.operlog.repository import OperLogRepository
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,4 +129,4 @@ class OperLogService:
         """
         removed = await self._repository.delete_all()
         await self._session.commit()
-        logger.info("清空操作日志：%s 条", removed)
+        logger.info("清空操作日志", removed=removed)

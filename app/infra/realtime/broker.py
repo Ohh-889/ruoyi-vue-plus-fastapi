@@ -7,16 +7,16 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 from contextlib import suppress
 
+import structlog
 from redis.asyncio.client import PubSub
 
 from app.infra.realtime.models import RealtimeDelivery
 from app.infra.realtime.registry import ConnectionRegistry
 from app.infra.redis import PrefixedRedis
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 class RedisRealtimeBroker:
@@ -61,11 +61,7 @@ class RedisRealtimeBroker:
         self._listener = asyncio.create_task(
             self._listen(), name=f"realtime-broker:{self._channel}"
         )
-        logger.info(
-            "Redis 订阅已建立 instance_id=%s 投递频道=%s",
-            self._instance_id,
-            self._channel,
-        )
+        logger.info("Redis 订阅已建立", instance_id=self._instance_id, channel=self._channel)
 
     async def publish(self, delivery: RealtimeDelivery) -> None:
         """把一条投递命令发到投递频道，让其他实例投给它们自己的连接。
@@ -93,7 +89,7 @@ class RedisRealtimeBroker:
         if pubsub is not None:
             await pubsub.unsubscribe(self._channel)
             await pubsub.aclose()
-        logger.info("Redis 订阅已停止 instance_id=%s", self._instance_id)
+        logger.info("Redis 订阅已停止", instance_id=self._instance_id)
 
     async def _listen(self) -> None:
         """投递收到的每条消息，直到被取消。
@@ -122,7 +118,7 @@ class RedisRealtimeBroker:
         # 自己发的回环：本机连接在 send_to_users 里已经同步发过一次了，这里再发一遍前端会
         # 收到两条。redis pub/sub 的发布者一定会收到自己的消息。
         if delivery.source == self._instance_id:
-            logger.debug("跳过自己发布的投递指令 source=%s", delivery.source)
+            logger.debug("跳过自己发布的投递指令", source=delivery.source)
             return
         if delivery.user_ids:
             counts = await asyncio.gather(
@@ -132,16 +128,16 @@ class RedisRealtimeBroker:
                 )
             )
             logger.info(
-                "收到跨实例定向投递 source=%s users=%s 本机命中=%d 条",
-                delivery.source,
-                delivery.user_ids,
-                sum(counts),
+                "收到跨实例定向投递",
+                source=delivery.source,
+                users=delivery.user_ids,
+                local_hits=sum(counts),
             )
         else:
             sent = await self._registry.broadcast(delivery.message, tenant_id=delivery.tenant_id)
             logger.info(
-                "收到跨实例群发 source=%s 租户=%s 本机命中=%d 条",
-                delivery.source,
-                delivery.tenant_id or "所有租户",
-                sent,
+                "收到跨实例群发",
+                source=delivery.source,
+                tenant_id=delivery.tenant_id,
+                local_hits=sent,
             )

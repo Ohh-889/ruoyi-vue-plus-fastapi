@@ -11,16 +11,16 @@
 
 from __future__ import annotations
 
-import logging
 from datetime import UTC, datetime, timedelta
 
+import structlog
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.notification.constants import TaskKind
 from app.modules.notification.ingest import schedule
 from app.modules.notification.repository import CursorRepository, TaskRepository
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 RECONCILE_INTERVAL = timedelta(hours=1)
 SWEEP_INTERVAL = timedelta(hours=24)
@@ -68,7 +68,7 @@ class Maintenance:
             cursor = user_ids[-1]
 
         # 指标名固定，别改：监控告警按它配的
-        logger.info("notify_unread_drift=%d", drift)
+        logger.info("未读计数对账完成", drift=drift)
         await self._reschedule(TaskKind.RECONCILE, RECONCILE_KEY, RECONCILE_INTERVAL)
         return drift
 
@@ -78,7 +78,7 @@ class Maintenance:
             older_than=_now() - TASK_RETENTION, limit=_BATCH * 10
         )
         await self._session.commit()
-        logger.info("清理通知任务行 %d 条", purged)
+        logger.info("清理通知任务行", purged=purged)
         await self._reschedule(TaskKind.SWEEP, SWEEP_KEY, SWEEP_INTERVAL)
         return purged
 

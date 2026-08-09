@@ -8,12 +8,12 @@
 
 from __future__ import annotations
 
-import logging
 import time
 from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime
 from typing import Any
 
+import structlog
 from fastapi import HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
@@ -28,7 +28,7 @@ from app.core.operlog.recorder import get_recorder
 from app.core.operlog.types import LogMeta, OperLogEvent, OperStatus
 from app.core.validation import VALIDATION_STATUS_CODE, validation_details
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 Handler = Callable[[Request], Coroutine[Any, Any, Response]]
 
@@ -105,7 +105,7 @@ def _record(
             )
         )
     except Exception:
-        logger.exception("采集操作日志失败：%s", handler_name)
+        logger.exception("采集操作日志失败", handler=handler_name)
 
 
 def _build_event(

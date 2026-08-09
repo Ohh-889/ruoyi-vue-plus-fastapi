@@ -20,11 +20,11 @@
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+import structlog
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.tenant import require_current_tenant_id
@@ -68,7 +68,7 @@ from app.modules.notification.sequence import allocate_seqs
 from app.modules.notification.signal import signal_inbox_changed
 from app.modules.notification.snowflake import next_id
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 def _now() -> datetime:
@@ -159,11 +159,11 @@ class MsgFactory:
     async def from_event(self, event: Any) -> NotifyMsg | None:
         rule = rule_for(event.event_type)
         if rule is None:
-            logger.warning("事件类型 %s 没有登记规则，不产生通知", event.event_type)
+            logger.warning("事件类型没有登记规则，不产生通知", event_type=event.event_type)
             return None
         payload = dict(event.payload)
         if rule.when is not None and not rule.when(payload):
-            logger.debug("事件 %s 未通过规则前置条件", event.id)
+            logger.debug("事件未通过规则前置条件", event_id=event.id)
             return None
 
         ref = rule.ref(payload) if rule.ref else None
@@ -361,7 +361,7 @@ class PublishService:
             msg.bcast_seq = await self._msgs.next_bcast_seq(msg.tenant_id)
             msg.fanout_state = "done"
             await self._session.commit()
-            logger.info("全员公告已发布 msg_id=%s bcast_seq=%s", msg.id, msg.bcast_seq)
+            logger.info("全员公告已发布", msg_id=msg.id, bcast_seq=msg.bcast_seq)
             return msg
 
         await schedule(
@@ -443,7 +443,7 @@ class PublishService:
             dedupe_key=f"{TaskKind.PROPAGATE.value}:{msg.id}:{msg.revision}",
         )
         await self._session.commit()
-        logger.info("消息已修订 msg_id=%s 新版本=%d renotify=%s", msg.id, msg.revision, renotify)
+        logger.info("消息已修订", msg_id=msg.id, revision=msg.revision, renotify=renotify)
         return msg
 
     # -- 撤回 --
@@ -484,7 +484,7 @@ class PublishService:
             dedupe_key=f"{TaskKind.PROPAGATE.value}:{msg.id}:{msg.revision}",
         )
         await self._session.commit()
-        logger.info("消息已撤回 msg_id=%s 取消投递=%d", msg.id, cancelled)
+        logger.info("消息已撤回", msg_id=msg.id, cancelled_deliveries=cancelled)
         return msg
 
     # -- 传播（后台任务调） --
@@ -507,7 +507,7 @@ class PublishService:
             await signal_inbox_changed(seqs)
             total += len(user_ids)
             cursor = user_ids[-1]
-        logger.info("传播完成 msg_id=%s 收件人=%d retracted=%s", msg.id, total, retracted)
+        logger.info("传播完成", msg_id=msg.id, recipients=total, retracted=retracted)
         return total
 
     # -- 辅助 --

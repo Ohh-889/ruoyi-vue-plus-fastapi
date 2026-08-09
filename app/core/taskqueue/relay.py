@@ -19,10 +19,10 @@ kiq 成功但标记失败会重复投递，所以**所有任务必须幂等** �
 from __future__ import annotations
 
 import asyncio
-import logging
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 
+import structlog
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import Session
@@ -32,7 +32,7 @@ from app.modules.notification.constants import TaskKind
 from app.modules.notification.ingest import DIRTY_FLAG
 from app.modules.notification.repository import TaskRepository
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 class TaskRelay:
@@ -68,7 +68,7 @@ class TaskRelay:
             return
         self._task = asyncio.create_task(self._consume(), name="notify-relay")
         self._task.add_done_callback(_report_exit)
-        logger.info("通知任务 relay 已启动 instance_id=%s", self._instance_id)
+        logger.info("通知任务 relay 已启动", instance_id=self._instance_id)
 
     async def aclose(self) -> None:
         task, self._task = self._task, None
@@ -112,7 +112,7 @@ class TaskRelay:
             for row in tasks:
                 handler = HANDLERS.get(TaskKind(row.kind))
                 if handler is None:
-                    logger.error("没有 %s 的处理器，任务作废 task_id=%s", row.kind, row.id)
+                    logger.error("没有对应的处理器，任务作废", kind=row.kind, task_id=row.id)
                     await repo.mark_failed(row.id, f"未注册的任务类型 {row.kind}", retry_at=None)
                     continue
                 await handler.kiq(row.id)
@@ -132,7 +132,7 @@ class TaskRelay:
         )
         reclaimed = await repo.reclaim_stuck(older_than=threshold)
         if reclaimed:
-            logger.warning("回收卡死的通知任务 %d 条", reclaimed)
+            logger.warning("回收卡死的通知任务", reclaimed=reclaimed)
 
 
 def _report_exit(task: asyncio.Task[None]) -> None:

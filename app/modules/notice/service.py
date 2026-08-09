@@ -8,11 +8,11 @@
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
+import structlog
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.pagination import PageResult, PageWindow
@@ -30,7 +30,7 @@ from app.modules.notice.models import Notice
 from app.modules.notice.repository import NoticeRepository
 from app.modules.user.service import UserService
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,7 +167,7 @@ class NoticeService:
                 tenant_id=get_current_tenant_id(),
             )
         except Exception:
-            logger.exception("公告推送失败：%s", text)
+            logger.exception("公告推送失败", text=text)
 
     async def _require(self, notice_id: int) -> Notice:
         notice = await self._repository.find_by_id(notice_id)

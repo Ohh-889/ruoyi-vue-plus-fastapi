@@ -36,11 +36,11 @@ worker 进程里**一条用户连接都没有**：它要往连接上推信号（
 
 from __future__ import annotations
 
-import logging
-
+import structlog
 from taskiq import TaskiqEvents, TaskiqState
 
 from app.config import get_settings
+from app.core.logger import setup_logging
 from app.core.taskqueue.broker import broker
 
 # import 一下就够：装饰器在 import 期把 7 个任务注册进 broker。
@@ -55,7 +55,10 @@ from app.infra.realtime import close_realtime, start_realtime
 from app.infra.redis import close_redis_client, get_redis_client
 from app.modules.notification.snowflake import start_snowflake, stop_snowflake
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
+
+# worker 不走 app/main.py，日志得自己配一遍，否则这个进程打的日志是标准库默认格式。
+setup_logging(get_settings())
 
 __all__ = ["broker"]
 
@@ -77,7 +80,7 @@ async def on_worker_startup(state: TaskiqState) -> None:
     # 只建发布通道，不订阅。见模块文档
     await start_realtime(redis, subscribe=False)
 
-    logger.info("通知 worker 已启动 instance_id=%s 任务数=%d", INSTANCE_ID, len(HANDLERS))
+    logger.info("通知 worker 已启动", instance_id=INSTANCE_ID, task_count=len(HANDLERS))
 
 
 @broker.on_event(TaskiqEvents.WORKER_SHUTDOWN)
@@ -87,4 +90,4 @@ async def on_worker_shutdown(state: TaskiqState) -> None:
     await close_realtime()
     await close_redis_client()
     await close_engine()
-    logger.info("通知 worker 已停止 instance_id=%s", INSTANCE_ID)
+    logger.info("通知 worker 已停止", instance_id=INSTANCE_ID)

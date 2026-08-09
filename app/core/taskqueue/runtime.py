@@ -5,16 +5,16 @@
 
 from __future__ import annotations
 
-import logging
 from uuid import uuid4
 
+import structlog
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import get_settings
 from app.core.taskqueue.broker import broker
 from app.core.taskqueue.relay import TaskRelay, set_relay
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 # 进程身份。relay 领取任务时写进 locked_by —— 卡死回收和"这个任务卡在哪台机器"都靠它。
 INSTANCE_ID = uuid4().hex

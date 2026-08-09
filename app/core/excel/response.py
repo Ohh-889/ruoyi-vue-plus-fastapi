@@ -10,14 +10,14 @@
 
 from __future__ import annotations
 
-import logging
 from pathlib import Path
 from urllib.parse import quote
 
+import structlog
 from starlette.background import BackgroundTask
 from starlette.responses import FileResponse
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
@@ -50,4 +50,4 @@ def _remove(path: Path) -> None:
         path.unlink(missing_ok=True)
     except OSError:
         # 响应已经发出去了，这里抛也回不到客户端。留日志让人去清临时目录。
-        logger.exception("导出的临时文件删不掉 path=%s", path)
+        logger.exception("导出的临时文件删不掉", path=str(path))

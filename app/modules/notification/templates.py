@@ -34,16 +34,17 @@
 from __future__ import annotations
 
 import json
-import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from string import Template
 from typing import Any
 
+import structlog
+
 from app.modules.notification.constants import Channel
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 # 文案基线目录。按 locale 分子目录，和前端 admin-i18n 一致。
 TEMPLATE_ROOT = Path(__file__).parent / "templates"
@@ -117,7 +118,7 @@ class TemplateRegistry:
             if found is not None:
                 if candidate != locale:
                     # 回退要留痕，否则"这个用户一直收到中文邮件"没人发现
-                    logger.info("模板回退 key=%s 请求=%s 实际=%s", key, locale, candidate)
+                    logger.info("模板回退", key=key, requested_locale=locale, used_locale=candidate)
                 return found, candidate
         raise TemplateNotFound(f"模板 {key} 在任何语言下都不存在")
 

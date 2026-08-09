@@ -20,6 +20,33 @@ uv run uvicorn app.main:app --reload
 - Swagger: http://127.0.0.1:8000/docs
 - 健康检查: http://127.0.0.1:8000/api/v1/health
 
+### 日志怎么写
+
+日志走 structlog，**值是字段，不拼进句子**：
+
+```python
+import structlog
+
+logger = structlog.get_logger(__name__)
+
+logger.info("令牌已签发", user_id=user.id, client_id=client.id)
+```
+
+拼进句子的值到了日志系统里就只是一串文本，想按 `user_id` 捞出某个人的全部操作只能写正则去猜。
+同一批字段重复出现时先 `bind` 一次：
+
+```python
+log = logger.bind(connection_id=connection.id, user_id=principal.user_id)
+log.info("WebSocket 已连接", tenant_id=principal.tenant_id)
+log.info("WebSocket 已断开", local_connection_count=await registry.connection_count())
+```
+
+`LOG_JSON=false`（默认）输出给人看的彩色单行，`LOG_JSON=true` 输出一行 JSON 给采集器，
+**生产应该打开**。两种形态共用一条渲染链，uvicorn、SQLAlchemy 这些只认标准库的第三方库
+也会被接进来，输出里不会出现第二种形状。
+
+异常一律用 `logger.exception(...)` 或 `exc_info=True`，堆栈在两种形态下都完整保留。
+
 ### 日志级别
 
 本项目 `app.*` 的日志级别由 `LOG_LEVEL` 控制，默认 `INFO`。排查问题时开到最低：
@@ -36,6 +63,28 @@ DEBUG 会打出 WebSocket 心跳、跳过自己的 redis 回环消息这类每�
 
 SQL 是独立开关：`DATABASE_ECHO=true`（会把明文参数写进日志，同样只在本地用）。
 
+### 请求 id
+
+每条日志都带一个 `request_id`，同一次请求打的所有日志用它串起来：
+
+```json
+{"method": "GET", "path": "/api/v1/nope", "status_code": 404, "reason": "Not Found", "event": "请求被拒绝", "request_id": "1f7fe2146b704fe5a40be03e78cc14ee", "level": "info", "logger": "app.api.exception_handlers", "timestamp": "2026-08-09T22:54:46.671178"}
+{"event": "127.0.0.1:55535 - \"GET /api/v1/nope HTTP/1.1\" 404", "request_id": "1f7fe2146b704fe5a40be03e78cc14ee", "level": "info", "logger": "uvicorn.access", "timestamp": "2026-08-09T22:54:46.671346"}
+{"event": "通知任务 relay 已停止", "request_id": "-", "level": "info", "logger": "app.core.taskqueue.relay", "timestamp": "2026-08-09T22:54:47.883587"}
+```
+
+uvicorn 的访问日志也带着同一个 id，前两行因此能对上。`-` 表示这行不属于任何请求
+（启动期、后台任务）。
+
+同一个 id 会跟着 `X-Request-ID` 响应头回到调用方，**报障时让用户把它贴过来，直接就能在日志里
+定位到那一次请求**。服务真崩了的那条 500 响应也带着它。
+
+入站的 `X-Request-ID` 默认不认，每次请求自己发一个新的。开了 `TRUST_PROXY` 才沿用网关发的那个，
+好让多个服务的日志串成一条链；形状不合法的（带换行、超长）照样丢掉重发 —— 这个值会被原样写进
+每一行日志，放行换行符等于让调用方伪造日志行。
+
+脱离请求的代码（定时任务、CLI、消息消费者）不需要做任何事，拿到的就是 `-`。
+
 ## 目录结构
 
 接口按版本划分，新增版本时在 `app/api/` 下新建 `v2/`，并在 `app/api/router.py` 中挂载即可，v1 保持不变。
@@ -46,6 +95,8 @@ app/
 ├── config.py                  # 配置（含 api_prefix，默认 /api）
 ├── core/                      # 技术内核：无 IO、无外部连接
 │   ├── exceptions.py          # 异常 → 状态码/业务码/文案 映射表
+│   ├── logger.py              # structlog + 标准 logging 的渲染链，两个入口各调一次
+│   ├── requestid.py           # 请求 id 上下文 + 给日志补 request_id 的处理器
 │   ├── security.py            # 密码哈希（bcrypt）
 │   ├── codes.py               # 与前端约定的协议码（成功码、登出/续签流程码）
 │   ├── response.py            # 统一响应信封 R[T]
@@ -110,6 +161,7 @@ app/
     ├── sse.py                 # /resource/sse 握手认证和事件流
     ├── deps.py                # 共享依赖（RedisDep / MailerDep / SessionDep / 连接注册表）
     ├── exception_handlers.py  # 按映射表构造统一信封的错误响应
+    ├── middleware.py          # 全局中间件（给每个请求定 id 并带回响应头）
     └── v1/
         ├── router.py          # 汇总 v1 各模块路由
         └── endpoints/         # 不属于任何业务上下文的接口

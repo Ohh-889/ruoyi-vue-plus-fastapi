@@ -1,16 +1,17 @@
-import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
 from app.api.exception_handlers import register_exception_handlers
+from app.api.middleware import RequestIdMiddleware
 from app.api.ratelimit import RATE_LIMIT_ERROR_MAPPINGS
 from app.api.router import router
 from app.api.sse import router as sse_router
 from app.api.websocket import router as websocket_router
 from app.config import get_settings
 from app.core.exceptions import register_error_mappings
+from app.core.logger import setup_logging
 from app.core.operlog import OperLogRecorder, close_recorder, set_recorder
 from app.core.taskqueue import start_task_runners, stop_task_runners
 from app.core.taskqueue.runtime import INSTANCE_ID as TASK_INSTANCE_ID
@@ -46,13 +47,9 @@ from app.modules.user.exceptions import USER_ERROR_MAPPINGS
 
 settings = get_settings()
 
-# Uvicorn 默认只配置 uvicorn.* logger，app.* 会继承根 logger 的 WARNING，导致业务日志全部
-# 被过滤。根 logger 保持 WARNING 避免第三方库刷屏，只单独开本项目这一档（LOG_LEVEL）。
-#
-# 根 logger 的 WARNING 不会挡住 app 的 DEBUG：过滤发生在产生记录的那个 logger 上，之后只看
-# handler 的级别，祖先 logger 的级别不再参与判断。
-logging.basicConfig(level=logging.WARNING)
-logging.getLogger("app").setLevel(settings.log_level)
+# 要早于任何一行日志：配置之前打出来的走标准库默认配置，格式和级别都不对。
+# uvicorn 先于我们配好它自己那几个 logger，这里会接管掉。
+setup_logging(settings)
 
 
 @asynccontextmanager
@@ -95,8 +92,10 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# 请求 id 要在最外层定下来，后面每一层打的日志才都带得上它。
+app.add_middleware(RequestIdMiddleware)
+
 # 各模块的领域异常映射必须在注册处理器之前登记进去。
-# 模块多起来之后，这几行会挪进 app/bootstrap/。
 register_error_mappings(AUTH_ERROR_MAPPINGS)
 register_error_mappings(CAPTCHA_ERROR_MAPPINGS)
 register_error_mappings(ORDER_ERROR_MAPPINGS)

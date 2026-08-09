@@ -21,8 +21,7 @@
 
 from __future__ import annotations
 
-import logging
-
+import structlog
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.tenant import require_current_tenant_id
@@ -35,7 +34,7 @@ from app.modules.notification.repository import (
 from app.modules.notification.sequence import allocate_seqs
 from app.modules.notification.signal import signal_inbox_changed
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 async def resolve_action(
@@ -61,7 +60,7 @@ async def resolve_action(
     if not msg_ids:
         # 业务对象没产生过通知是正常的（规则没配、受众为空、通知模块后接的）。
         # 不抛异常 —— 那会让业务方的写入路径挂在通知模块上。
-        logger.debug("没有指向 %s:%s 的通知，跳过处理态回写", ref_type, ref_id)
+        logger.debug("没有指向该引用的通知，跳过处理态回写", ref_type=ref_type, ref_id=ref_id)
         return 0
 
     inbox = InboxRepository(session)
@@ -84,7 +83,9 @@ async def resolve_action(
         total += len(user_ids)
         cursor = user_ids[-1]
 
-    logger.info("处理态已回写 ref=%s:%s state=%s 收件人=%d", ref_type, ref_id, state.value, total)
+    logger.info(
+        "处理态已回写", ref_type=ref_type, ref_id=ref_id, state=state.value, recipients=total
+    )
     return total
 
 

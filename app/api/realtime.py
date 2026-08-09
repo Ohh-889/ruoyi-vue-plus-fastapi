@@ -10,6 +10,7 @@ from __future__ import annotations
 from functools import lru_cache
 
 from fastapi import Request, WebSocket
+from fastapi.security.utils import get_authorization_scheme_param
 
 from app.infra.realtime import (
     CredentialStale,
@@ -27,10 +28,25 @@ Handshake = Request | WebSocket
 
 @lru_cache(maxsize=8)
 def _allowlist(raw: str) -> frozenset[str]:
+    """把配置里逗号分隔的白名单切成集合。
+
+    缓存不是为了扛并发，是因为解析结果没地方常驻：白名单以原始字符串的形式跟着每次调用
+    传进来，不缓存就每次握手切一遍。maxsize 按传输种类给，眼下只有 WebSocket 和 SSE
+    两个取值，余量留给以后加的传输和测试里换配置的用例。
+    """
     return frozenset(item.strip() for item in raw.split(",") if item.strip())
 
 
 def allowed_origin(connection: Handshake, raw_allowlist: str) -> bool:
+    """握手来源在不在白名单里。
+
+    白名单由调用方传原始配置串，这里不自己读 settings：两种传输各有各的一份
+    （websocket_allowed_origins / sse_allowed_origins），同一个部署完全可能只把其中
+    一种开给第三方站点。
+
+    "*" 表示不限来源，也是默认值。它让本机开发和同源部署不配也能跑，代价是线上忘了改
+    就等于这道检查不存在。
+    """
     origin = connection.headers.get("origin")
     if origin is None:
         # 只有浏览器会带 Origin，非浏览器客户端想绕过随手就能绕。这道检查防的是别的站点
@@ -50,16 +66,41 @@ def header_or_query(connection: Handshake, name: str) -> str | None:
 
 
 def credential(connection: Handshake, name: str) -> str | None:
-    value = header_or_query(connection, name)
-    if value is None:
+    """取出握手带的访问令牌，取不到给 None。
+
+    `Bearer x`（请求头的惯例写法）和裸令牌都收。查询参数里没人会写中间那个空格 —— 进 URL
+    要编码，前端十有八九不会编 —— 而浏览器的 WebSocket 和 EventSource 只能走查询参数。
+
+    拆分用 `get_authorization_scheme_param`，普通接口那条路上的 `HTTPBearer` 内部用的就是它。
+    握手这里不能直接复用 `HTTPBearer`（它要一个 Request，WebSocket 给不出；也只读
+    Authorization 头，拿不到查询参数），但"空格算几个、scheme 分不分大小写"这些跟着它走，
+    两条路不会因为各拆各的而对同一张令牌给出不同结果。
+
+    别的 scheme 开头的整串原样返回，不当场判无效：这一层只负责剥壳，令牌本身认不认得是
+    `AuthService` 的事，提前否掉只会让失败原因变成"格式不对"而不是真实原因。
+
+    剥完为空一律给 None，不给空串 —— 调用方判的是 `if token is None`，回空串会让这道门放行，
+    带着空令牌一路走到会话查询。
+    """
+    raw = header_or_query(connection, name)
+    if raw is None:
         return None
-    scheme, separator, token = value.partition(" ")
-    if separator and scheme.lower() == "bearer":
-        return token
-    return value
+    scheme, param = get_authorization_scheme_param(raw)
+    if scheme.lower() == "bearer":
+        return param or None
+    return raw.strip() or None
 
 
 def principal(session: AuthSession) -> RealtimePrincipal:
+    """把 auth 的会话裁成基础设施认识的那四个字段。
+
+    要这层翻译是因为 infra/realtime 不该认识 AuthSession：基础设施反过来依赖业务模块的话，
+    连接管理就没法脱开这套 auth 单独测，换个认证方案也得跟着改注册表。
+
+    裁掉的字段里最要紧的是 permissions/roles。那是签发那一刻算出来的快照，而一条长连接能
+    活几个小时，拿它判权限会让被改过授权的用户在长连接上一直用着旧的。长连接只需要知道
+    "这是谁"，要判权限就走一次普通接口，那条路上的会话是每次请求现取的。
+    """
     return RealtimePrincipal(
         user_id=session.user_id,
         tenant_id=session.tenant_id,

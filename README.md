@@ -149,9 +149,21 @@ app/modules/captcha/
 
 平铺**不等于不分层**，只是业务那几层不落成目录，职责对应关系一点没变。`api/` 下按
 "会不会因为发 v2 而出现第二份"分：会的进 `v1/`，装配不随版本变所以留在 `api/` 根上。
-**一个 HTTP 接口都没有的模块**（`tenant`）不建 `api/`，装配放模块根上的 `dependencies.py`；
-被别的模块依赖的模块（`user` / `role` / `client`）装配同样放在那里，因为跨模块 import 对方的
-`api/` 是不允许的。
+
+**装配写哪个文件，由"谁会用到它"决定，只有两个去处：**
+
+| 谁会用到 | 写哪 | 例子 |
+| --- | --- | --- |
+| 别的模块也要拿 | 模块根 `dependencies.py` | `UserServiceDep`、`DictDataServiceDep`、`CurrentUserDep` |
+| 只有本模块的路由用 | `api/deps.py` | `UserLabelsDep`、`MenuCallerDep`、`TenantAdminServiceDep` |
+
+判据是**跨模块 import 对方的 `api/` 是不允许的**——`api/` 是模块的私有面，里头是路由、
+schema 和展示用的 labels。这条以前只写在几个文件的 docstring 里，靠人记，结果被违反了 11 次；
+现在由 `pyproject.toml` 的 `[tool.importlinter]` 契约卡住，见下文「架构契约」。
+
+同一条规则反过来也成立：`dependencies.py` **不许 import 本模块的 `api/`**。展示用的 labels
+依赖 `api/labels.py`，所以 `XxxLabelsDep` 一律待在 `api/deps.py`——写进 `dependencies.py` 的话，
+每个 import 本模块装配的人都会被传递地拖进本模块的 `api/`。
 
 **复杂档：模块内分四层。** 适用于有状态机、多条不变量、要发领域事件的核心业务。
 现成范例 `app/modules/order/`（下单 / 支付 / 取消 / 查询，接真业务时可以整个删掉）：
@@ -191,7 +203,7 @@ app/modules/order/              # 一个限界上下文
 
 ### 依赖注入
 
-用 FastAPI 自带的 `Depends`，装配集中在每个模块的 `api/deps.py`（没有接口的模块：`dependencies.py`），
+用 FastAPI 自带的 `Depends`，装配按上表分在 `dependencies.py` 和 `api/deps.py`，
 **不引入 `dependency-injector` 这类 DI 容器**：
 
 ```python
@@ -202,11 +214,53 @@ async def get_captcha_code(service: CaptchaServiceDep) -> R[CaptchaResponse]: ..
 ```
 
 不是"不需要依赖注入"——服务本身就是构造函数注入，`Depends` 也是个带请求级缓存的容器。
-不上第三方容器是因为它的收益（深依赖图自动接线、多进程入口共用同一套装配）目前一条都用不上，
-而代价是实打实的：每个端点要 `@inject`、每个模块要登记进 wiring 列表，**这两样漏了都不报错**。
+
+不上第三方容器的关键理由是**请求级 scope**。整个事务模型建立在"一个请求一个会话、整张对象图
+共用它"上（`infra/db/session.py`），靠的就是 `Depends` 默认 `use_cache=True`——`SessionDep`
+在同一个请求里解析多少次都是同一个会话对象，事务边界因此落得住。`dependency-injector` 没有
+请求 scope，它的 `Factory` 每次解析都新建；换过去之后一个用例里的写操作会散进好几个事务，
+而这种 bug 只在并发写和部分失败时才显形。
+
+**第二个进程入口已经出现了**（taskiq worker），但它没有把天平推向容器。同一张对象图被两条路
+装配时，解法是把构造抽成一个只收会话的纯函数，两边共用：
+
+```python
+# app/modules/notification/wiring.py —— HTTP 和 worker 共用这一份
+def build_delivery_service(session: AsyncSession) -> DeliveryService: ...
+
+
+# api/deps.py            外面套 Depends(SessionDep)   → 请求级会话
+# core/taskqueue/handlers.py  外面套自己开的会话        → 任务级会话
+```
+
+以前 `DeliveryService` 的适配器表和模板注册表在两边各写一遍，`AudienceResolver` 的仓储也是，
+改一处漏一处就会出现"接口投递走邮件、后台补投不走"这种只在一条路上复现的故障。
 
 **这个决定可以安全推迟**：`Annotated[X, Depends(...)]` 是隔离带，将来换容器时端点签名一行不动。
-触发条件（某个 service 依赖 4+ 对象、或出现 worker/CLI 第二个进程入口）写在 `CLAUDE.md` 2.5。
+真到了非换不可那天，优先看 `svcs`——它有明确的请求 scope，且设计上和 `Depends` 共存而不是取代。
+
+### 架构契约
+
+分层规则不靠人记，写成 `pyproject.toml` 的 `[tool.importlinter]`，CI 每次跑：
+
+```bash
+uv run lint-imports
+```
+
+五条契约，每条上面都注明它挡的是哪个具体问题：
+
+| 契约 | 挡什么 |
+| --- | --- |
+| 装配层分层 | `dependencies.py` 之间逆向或成环 |
+| 模块之间不许 import 对方的 `api/` | 私有面被跨模块拿走 |
+| permission 不许 import auth | auth ↔ permission 死环 |
+| infra / shared 不许 import 业务模块 | 设施反向依赖业务 |
+| core 通用件不许 import 业务模块 | 同上，taskqueue 是明示的例外 |
+
+它查的是**间接链**，不只是直接 import。比如把 `menu/api/deps.py` 合回 `menu/dependencies.py`，
+报的就是 `permission → menu → auth` 这条三跳环——这类环人工 review 基本看不出来。
+
+改动被拦下时，先看契约上方的注释：那里写着这条边为什么不该存在，以及原来是怎么绕过去的。
 
 技术设施分 `core/` 和 `infra/` 两层，**分界是会不会碰 IO**：无 IO 的技术内核（异常映射、
 操作日志采集端）放 `core/`，碰 IO、持有连接、要挂进 lifespan 的（redis、发号器，以及以后的

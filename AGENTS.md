@@ -156,8 +156,9 @@ app/modules/captcha/            # 现成范例
 | 业务规则 | 暂时寄居在 `service.py` 或值对象里 —— **长到第 4 条就该升档** |
 
 普通档**允许 `service.py` 直接 import `repository.py`**：不建 Protocol 端口、不搞领域/ORM
-双模型、不为对称造只有 getter 的实体。但 `api/deps.py` 那个注入口子**不许省** —— 省掉
-之后测试只能 monkeypatch 模块属性，换个 import 写法就断（对照 `app.dependency_overrides`）。
+双模型、不为对称造只有 getter 的实体。但那个装配口子（`dependencies.py` 或
+`api/deps.py`，按上面的判据选）**不许省** —— 省掉之后测试只能 monkeypatch 模块属性，换个
+import 写法就断（对照 `app.dependency_overrides`）。
 
 #### 复杂档：模块内分四层
 
@@ -210,10 +211,42 @@ app/modules/order/          # 现成范例，跑得通、有测试覆盖
 
 1. 依赖方向向内（2.1）。普通档表现为 `router → service → repository`，反过来不行。
 2. 接口层不写业务判断 —— 普通档的 `api/v1/routes.py` 同样一个业务 `if` 都不该有。
-3. 跨模块只走对方的用例入口（`service.py` / `application/`），其余文件一律不许 import。
+3. 跨模块只碰对方的 **core** 和 **`dependencies.py`** 两层，**`api/` 是模块的私有面**
+   （见下面「装配写哪个文件」）。
 4. 每个模块必须有 `README.md`：对外入口、业务规则在哪、已知的临时实现和缺口。
 5. 测试目录镜像模块结构（第 5 节）。
 6. 纯技术设施（缓存客户端、日志、限流）不进 `modules/`，按 2.5 的判据放 `core/` 或 `infra/`。
+
+#### 装配写哪个文件
+
+每个模块从下往上是三层，**别的模块只能碰到下面两层**：
+
+| 层 | 内容 | 谁能 import |
+| --- | --- | --- |
+| core | `service.py` / `repository.py` / `models.py` / `domain/` … | 所有人 |
+| `dependencies.py` | 模块根上的 FastAPI 装配 | 所有人 |
+| `api/` | 路由、schema、`api/deps.py`、展示用的 `labels.py` | **只有本模块**（组装根取 router 除外） |
+
+装配写哪个文件，由**谁会用到它**决定，只有这两个去处：
+
+| 谁会用到 | 写哪 | 例子 |
+| --- | --- | --- |
+| 别的模块也要拿 | 模块根 `dependencies.py` | `UserServiceDep`、`DictDataServiceDep`、`CurrentUserDep` |
+| 只有本模块的路由用 | `api/deps.py` | `UserLabelsDep`、`MenuCallerDep`、`TenantAdminServiceDep` |
+
+反过来同样成立：**`dependencies.py` 不许 import 本模块的 `api/`。** 展示用的标签依赖
+`api/labels.py`，所以 `XxxLabelsDep` 一律待在 `api/deps.py` —— 写进 `dependencies.py` 的话，
+每个 import 本模块装配的人都会被**传递地**拖进本模块的 `api/`。
+
+这两条都由 CI 卡（2.5 末尾）。判据统一成一句话：**`api/` 是模块的私有面。**
+
+一个模块的装配确实需要劈成 `dependencies.py` + `api/deps.py` 两个文件时，**在文件顶部写清
+合并会撞上哪个环** —— `menu` / `tenant` / `user` 三个模块就是这么劈的，理由各自写在文件上。
+
+#### 两条路装同一张图时
+
+同一张对象图被 HTTP 和 worker 两条路装配，**不要各写一遍**：抽成只收会话的纯函数放模块根的
+`wiring.py`，两边共用。范例 `app/modules/notification/wiring.py`，理由见 2.5。
 
 ### 2.4 三种"数据对象"不要混用
 
@@ -285,20 +318,41 @@ v1 的字段名。转换写在接口层：请求体上的 `to_*()`、响应体�
 一种登录方式一个模块（`password.py` / `email.py`），共同的 Protocol 在 `base.py`，`__init__.py`
 只做 re-export 好让包外的 import 不跟着文件名变。加一种方式就是加一个文件，改一种不碰另一种。
 
-**另外还会长出一个目录，到了再建，不要提前：** 出现**第二个进程入口**（worker / CLI）→ 建
-`app/bootstrap/`，把 lifespan 的启停顺序和"端口 ← 实现"的注入（`set_recorder(DbSink())`
-这类）收敛到一处。否则组装逻辑会被复制，而"先排空日志队列再关 redis"这种知识必须只有一个家。
+**第二个进程入口已经有了**（taskiq worker，`app/core/taskqueue/`）。当时预案是建
+`app/bootstrap/` 收敛组装，实际没建 —— 业务对象图按模块就近放 `<模块>/wiring.py` 更省事，
+两条路各自往上包一层会话（2.5）。`app/bootstrap/` 这个目录**不要再建**。
+
+lifespan 的启停顺序仍然只有一个家：`app/main.py`。"先排空日志队列再关 redis"这类知识写在
+那里，不要散进各个入口。
 
 #### 依赖注入：什么时候才轮到 DI 容器
 
-**默认用 FastAPI 的 `Depends` + 模块内的 `api/deps.py`，不引入 `dependency-injector`
-这类容器。** 出现下面**任意一条**才考虑：
+**默认用 FastAPI 的 `Depends`，不引入 `dependency-injector` 这类容器。**
 
-1. 某个 service 依赖 **4 个以上**对象，且它们各自还有依赖 —— 手写开始出现层层 `get_*`；
-2. 出现**第二个进程入口**（worker / CLI / 消息消费者），同一套对象图要装配两遍。
+最硬的理由是**请求级 scope**。整个事务模型建立在"一个请求一个会话、整张对象图共用它"上
+（`infra/db/session.py`），靠的就是 `Depends` 默认 `use_cache=True`：`SessionDep` 在同一个请求里
+解析多少次都是同一个会话对象，事务边界因此落得住。`dependency-injector` 没有请求 scope，
+它的 `Factory` 每次解析都新建；换过去之后一个用例里的写操作会散进好几个事务，而**这种 bug
+只在并发写和部分失败时才显形**。
 
-触发时**先建 `app/bootstrap/`**（纯函数装配，零依赖，解决绝大部分多入口问题）；等纯函数
-开始明显重复、或需要按环境整组替换实现，再上容器。
+原来写在这里的第二条触发条件（"出现第二个进程入口"）**已经发生了** —— taskiq worker。它没有
+把天平推向容器，因为这个问题有更便宜的解法：**同一张对象图被两条路装配时，把构造抽成一个只
+收会话的纯函数，摆在模块根的 `wiring.py`，两边共用。**
+
+```python
+# app/modules/notification/wiring.py —— HTTP 和 worker 共用这一份
+def build_delivery_service(session: AsyncSession) -> DeliveryService: ...
+
+
+# api/deps.py                  外面套 Depends(SessionDep)  → 请求级会话
+# core/taskqueue/handlers.py   外面套自己开的会话           → 任务级会话
+```
+
+不抽的代价是实打实的：`DeliveryService` 的适配器表和模板注册表曾经在两边各写一遍，改一处漏
+一处就是"接口投递走邮件、后台补投不走"这种只在一条路上复现的故障。
+
+真到了非换容器不可那天，**优先看 `svcs`** —— 它有明确的请求 scope，且设计上和 `Depends` 共存
+而不是取代。
 
 **这个决定可以安全推迟**，因为 `Annotated[X, Depends(...)]` 是一层隔离带：换方案时端点签名
 一行不动，只改各模块的 `api/deps.py` 和测试里 override 的写法（容器要用
@@ -314,28 +368,31 @@ v1 的字段名。转换写在接口层：请求体上的 `to_*()`、响应体�
 这类），而且里面只能放**没有业务语义**的东西 —— `Money`、`BaseUser` 属于某个上下文，
 共享它等于把两个上下文焊死。两个模块各写一遍基类，比过早统一便宜得多。
 
-**依赖方向靠工具卡，不靠自觉。** 第一个业务模块落地时把 `import-linter` 配进 CI：
+#### 依赖方向靠工具卡，不靠自觉
 
-```toml
-[[tool.importlinter.contracts]]
-name = "分层：外层可以依赖内层，反之不行"
-type = "layers"
-layers = ["app.api", "app.infra", "app.core"]
+**已经配好了**：契约写在 `pyproject.toml` 的 `[tool.importlinter]`，CI 每次跑
+`uv run lint-imports`。加规则改那里，别在文档里加一条"约定"就算数 —— 光写在文档里的禁令，
+半年内一定被破，这个项目已经验证过一次：「跨模块 import 对方 `api/`」这条只写在几个文件的
+docstring 里，结果被违反了 11 次。
 
-[[tool.importlinter.contracts]]
-name = "限界上下文之间互相隔离"
-type = "independence"
-modules = ["app.modules.order", "app.modules.user"]
+现有五条：
 
-[[tool.importlinter.contracts]]
-name = "领域层不碰框架"
-type = "forbidden"
-source_modules = ["app.modules.*.domain"]
-forbidden_modules = ["fastapi", "sqlalchemy", "redis", "app.infra"]
-```
+| 契约 | 挡什么 |
+| --- | --- |
+| 装配层分层 | `dependencies.py` 之间逆向或成环 |
+| 模块之间不许 import 对方的 `api/` | 私有面被跨模块拿走 |
+| permission 不许 import auth | auth ↔ permission 死环 |
+| infra / shared 不许 import 业务模块 | 设施反向依赖业务 |
+| core 通用件不许 import 业务模块 | 同上，`core/taskqueue` 是明示的例外 |
 
-第 7 节那些禁令光写在文档里，半年内一定被破。`independence` 这条能在 CI 上直接挡住
-"跨模块 import 对方 `domain/`"，比 code review 靠谱。
+它查的是**间接链**，不只是直接 import。比如把 `menu/api/deps.py` 合回 `menu/dependencies.py`，
+报的是 `permission → menu → auth` 这条三跳环 —— 这类环人工 review 基本看不出来。
+
+**加契约前先跑一遍反证**：故意写一行违规代码，确认它真的 BROKEN。一条永远 KEPT 的契约等于
+没有契约，而它会让人误以为这块被守着。
+
+**被拦下时先读契约上方的注释**，那里写着这条边为什么不该存在。不要靠加 `ignore_imports` 绕过
+去 —— 要绕就得先说明白为什么这次是例外，并把理由写进注释。
 
 ---
 
@@ -374,6 +431,35 @@ await close_redis_client()
 - **为每个决定都论证一遍备选方案**。只有踩过坑、别人会重复踩的才写。
 
 一条注释的合格线：**说清楚为什么，然后闭嘴。** 上面那段 `close_recorder()` 是标准长度。
+
+#### 每个对外可见的名字都要说明用途
+
+模块级常量、类型别名、函数、类、以及 `Annotated[...]` 依赖别名，**都要有一行说明它是干什么
+用的**。用途不是实现：不写这个名字的代码怎么跑，写清楚它给谁用、什么时候该选它、有什么不
+明显的前提。
+
+```python
+# key 的前缀和租户段由客户端自动加，业务侧写裸 key
+RedisDep = Annotated[PrefixedRedis, Depends(get_redis_client)]
+# 默认 SMS_PROVIDER=log，只把短信写进日志不往外发
+SmsSenderDep = Annotated[SmsSender, Depends(get_sms_sender)]
+```
+
+函数用 docstring，一句话说清它解决什么问题；参数和返回值靠类型注解表达，不要在 docstring 里
+再抄一遍类型。名字和类型已经说尽了的，**不要为了凑注释而复述**：
+
+```python
+# ✗ 复述，删掉
+# 获取用户服务
+def get_user_service(...) -> UserService: ...
+
+# ✓ 说清了为什么这么装
+def get_user_service(session: SessionDep, depts: DeptServiceDep) -> UserService:
+    # service 和仓储共用这一个会话对象，事务边界因此落在用例上
+    return UserService(session, UserRepository(session), depts)
+```
+
+判据：**读的人看完这行知不知道"什么时候该用它"。** 知道就够了，不知道就补一句。
 
 ### 3.2 类型
 
@@ -416,9 +502,15 @@ async def close_x() -> None:  # 在 lifespan 里关闭
     ...
 ```
 
-同时在 `api/deps.py` 包一层 `Annotated[X, Depends(...)]`，好处是测试里能用
-`app.dependency_overrides` 替换。新加的资源必须挂进 `main.py` 的 `lifespan`
-并注意**关闭顺序**。
+同时在 `app/api/deps.py` 给一个 `Annotated[X, Depends(get_x)]` 别名，**`Depends` 里直接写
+`get_x`，不要再包一层只做 `return get_x()` 的转发函数**。转发函数换不来任何东西：
+`dependency_overrides` 的 key 可以是任何 callable，`dependency_overrides[get_x]` 本来就能替换。
+包一层只会多出一个空函数和一条"它确实转发了"的同义反复测试。
+
+非 HTTP 场景（定时任务、CLI、消息消费者）拿不到 `Request`，走不了依赖解析，靠 `set_x()` 换实现——
+这是 `set_x()` 存在的理由，和 `Depends` 那条路无关，两者不要混为一谈。
+
+新加的资源必须挂进 `main.py` 的 `lifespan` 并注意**关闭顺序**。
 
 ### 3.5 API 版本
 
@@ -519,9 +611,28 @@ async def get_order(serial: str, repo: OrderRepositoryDep) -> R[OrderResponse]:
   必须挂 `CurrentUserDep`**，漏挂等于这个端点看得见所有租户。
 - 审计列 `create_by` / `update_by` / `create_dept` 自动填，取当前操作者上下文，拿不到就
   留空 —— 定时任务和脚本写进来的数据本来就没有操作人，不要编一个假 id。
-- 上下文由请求入口设（`modules/auth/api/deps.py` 的 `_enter_data_scope`）。脱离请求的
+- 上下文由请求入口设（`modules/auth/dependencies.py` 的 `_enter_data_scope`）。脱离请求的
   场景（定时任务、CLI、消息消费者）自己用 `tenant_scope()` / `operator_scope()` 开，
   **不要**用那两个 `set_*` 函数，它们不复位。
+
+### 4.5 实时推送（`app/infra/realtime`）
+
+- **下行信封必须带 `type`**，命名统一 `模块.资源.动作` 三级。`send_to_user` / `send_to_users`
+  / `send_to_all` 的 `message_type` 是必填关键字参数。两级命名在模块多起来之后一定撞名，
+  撞名的表现是前端把两个模块的消息当成同一种处理。
+- **业务类型由各模块自己定**（`app/modules/message/constants.py` 是范例），**不许建全局类型
+  表** —— 同 2.2 不集中放路由的理由。协议自己那三个（`system.connection.ready` /
+  `system.connection.closed` / `system.message.error`）在 `realtime/constants.py`。
+- **上行按 `type` 分发**，加一种能力等于加一个处理器加一行 `dispatcher.register(...)`，
+  传输层一行不改。处理器是 controller：解 data、开数据层上下文、调用例、转回执。
+  **业务规则不在处理器里**，在用例里 —— 同一个用例 HTTP 也要能调。
+- 回执类型由传输层拼成命令类型加 `.result`，处理器不要自己声明第二套形状。
+- **用例不写死消息类型。** 用例只知道"投给这些人"，`message_type` 在装配处绑
+  （`app/modules/message/dependencies.py` 的 `_publish_direct`），换传输或者改类型名不用动
+  业务规则。
+- **投递是至多一次的**（Redis Pub/Sub：不存离线消息、不重放、不保证顺序）。必达的通知要先
+  落库，再用推送提醒前端刷新。
+- 上行处理器只在**启动时**登记（`app/main.py`），在请求里登记会让它们越积越多。
 
 ## 5. 测试
 
@@ -562,6 +673,11 @@ async def get_order(serial: str, repo: OrderRepositoryDep) -> R[OrderResponse]:
 - 静默吞异常且不记日志。
 - 空 `except:` / 裸 `except Exception: pass`。
 - 为了"以后可能用到"提前抽象出没有第二个实现的接口 —— YAGNI 优先于对称美。
-- 在 2.5 的触发条件出现前引入 DI 容器（`dependency-injector` 一类）—— 用 `Depends`
-  + 模块内 `api/deps.py`；换方案时端点一行不用改，没有"提前统一"的必要。
-- 跨模块直接 import 对方的 `api/` / `repository.py` 等非用例入口文件（普通档同理）。
+- 引入 DI 容器（`dependency-injector` 一类）—— 它没有请求 scope，会拆散事务边界（2.5）。
+- 跨模块 import 对方的 `api/`（含 `api/deps.py`、`api/labels.py`、`api/v1/schemas`）。
+  跨模块只走对方的 core 和 `dependencies.py`。
+- 在 `dependencies.py` 里 import 本模块的 `api/` —— 会把它的每个使用者都拖进本模块的 `api/`。
+- 给 `api/deps.py` 里的依赖包一层只做 `return get_x()` 的转发函数（3.4）。
+- 同一张对象图在 HTTP 和 worker 两条路各装配一遍，而不抽 `wiring.py`（2.3）。
+- 加一条 `import-linter` 契约却不先写一行违规代码验证它会 BROKEN。
+- 建一张全局的实时消息类型表，或者把某个模块的 `type` 常量放进 `core/` / `infra/`。

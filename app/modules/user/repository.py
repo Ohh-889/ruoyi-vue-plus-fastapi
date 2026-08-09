@@ -103,7 +103,10 @@ class UserRepository:
     async def find_by_id(self, user_id: int) -> User | None:
         """按用户 id 取整行，找不到返回 None。
 
-        不带租户条件：user_id 是全局唯一的主键，再按租户过滤只会在账号换过租户时把人查丢。
+        不带 tenant_id 参数：登录和续签走到这里时调用链上还没有租户上下文，按主键点查本来就
+        够——id 是全局唯一的，而且它是上一步按租户查出来的。登录之后的管理接口走到这里时
+        scoping 会补一个租户条件，账号改不了租户（`infra/db/scoping.py` 的 CrossTenantWrite
+        拦着），所以那个条件恒真，不会把人查丢。
         """
         stmt = select(User).where(User.id == user_id, User.del_flag == DelFlag.EXISTS)
         return await self._session.scalar(stmt)

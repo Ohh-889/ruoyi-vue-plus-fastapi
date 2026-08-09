@@ -17,6 +17,7 @@ from app.infra.db.identity import get_current_operator, set_current_operator
 from app.modules.auth.dependencies import CurrentUserDep, OptionalUserDep, get_auth_service
 from app.modules.auth.exceptions import NotAuthenticated
 from app.modules.auth.session import AuthSession
+from app.modules.tenant.dependencies import get_dynamic_tenant_service
 
 TENANT = "000007"
 
@@ -47,6 +48,17 @@ class _StubAuthService:
         return _session()
 
 
+class _StubDynamicTenantService:
+    """没人切过租户，直接返回会话里那家。
+
+    真的那个要读 redis（`tenant/dynamic.py`），多租户开着时每个已登录请求都会读一次。这里
+    的用例只验上下文传不传得到，接上真 redis 会让它跟着开关和本机有没有 redis 一起飘。
+    """
+
+    async def effective_tenant_id(self, *, user_id: int, session_tenant_id: str) -> str:
+        return session_tenant_id
+
+
 def _scope() -> dict[str, Any]:
     operator = get_current_operator()
     return {
@@ -69,6 +81,7 @@ def client() -> Iterator[TestClient]:
         return _scope()
 
     app.dependency_overrides[get_auth_service] = _StubAuthService
+    app.dependency_overrides[get_dynamic_tenant_service] = _StubDynamicTenantService
 
     # 上一条用例可能在同一个线程里留下值，先清干净再验。
     set_current_tenant_id(None)

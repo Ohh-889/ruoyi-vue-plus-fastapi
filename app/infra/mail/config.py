@@ -23,14 +23,19 @@ class MailConfig:
     port: int = 465
     user: str = ""
     password: str = ""
+    # 默认发件地址，可以带显示名写成 `客服 <no-reply@example.com>`
     from_addr: str = ""
+    # 加密方式跟端口是配套的：465 用 SSL，587 用 STARTTLS，两者互斥
     use_ssl: bool = True
     use_starttls: bool = False
+    # 一次发信从连接到交互结束的整体超时，别让发信把请求线程吊死
     timeout: float = 10.0
     attachment_max_mb: float = 10.0
+    # 关掉时不校验也不发信，让默认部署可以完全不配 SMTP
     enabled: bool = True
 
     def __post_init__(self) -> None:
+        """配置错误在构造时就报出来，而不是拖到第一次发信才暴露。"""
         if not self.enabled:
             # 没启用就不校验：默认部署不配 SMTP，构造一个空配置不该让应用起不来
             return
@@ -51,10 +56,16 @@ class MailConfig:
 
     @property
     def attachment_max_bytes(self) -> int:
+        """换算成字节，好跟附件长度直接比。配置项用 MB 是因为人按 MB 来想这个上限。"""
         return int(self.attachment_max_mb * 1024 * 1024)
 
     @classmethod
     def from_settings(cls, settings: Settings) -> MailConfig:
+        """从应用配置构造。
+
+        本模块只在这一处认识 Settings，其余代码一律传 MailConfig，于是测试和多租户
+        场景都能自己造配置，不用去改全局设置。
+        """
         return cls(
             host=settings.mail_host,
             port=settings.mail_port,
@@ -78,13 +89,17 @@ class MailAccount:
     """
 
     from_addr: str = ""
+    # 账号和密码要成对给，只给一半的后果见 resolve_sender
     user: str = ""
     password: str = ""
 
 
 @dataclass(frozen=True, slots=True)
 class Sender:
-    """一次发信最终用的身份。"""
+    """一次发信最终用的身份，三个字段都是回落算完的结果。
+
+    单独一个类型，是为了让 transport 拿到的东西不带"这里可能是空、要再去看配置"的语义。
+    """
 
     from_addr: str
     user: str
@@ -98,8 +113,8 @@ def resolve_sender(config: MailConfig, account: MailAccount | None) -> Sender:
 
     - 账号和密码作为一对整体覆盖。只换 user 却沿用配置里的密码，登录必然失败，而 SMTP
       的认证错误看不出是哪一半配错了。
-    - from_addr 空缺时先回落到本次的 user，再考虑配置里的默认发件地址。只传了账号密码
-      换邮箱发信是最常见的用法，此时信上署名必须跟着换。
+    - from_addr 空缺时先回落到本次的 user，再考虑配置里的默认发件地址，最后是配置里的
+      登录账号。只传了账号密码换邮箱发信是最常见的用法，此时信上署名必须跟着换。
     """
     account = account or MailAccount()
 

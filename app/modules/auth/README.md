@@ -2,7 +2,7 @@
 
 认证上下文。对应 RuoYi 的 `AuthController` + `SysLoginService` + `SysRegisterService`。
 
-已经做完：账号密码登录、邮箱验证码登录、手机验证码登录、登出、令牌续签、当前用户、注册、
+已经做完：账号密码登录、邮箱验证码登录、手机验证码登录、登出、令牌续签、注册、
 多端登录和在线设备管理、登录页的租户下拉框。第三方登录还没有。
 
 ## 对外入口
@@ -15,7 +15,6 @@
 | `POST /auth/sms/code` | 给手机号发登录验证码 |
 | `POST /auth/logout` | 退出登录，两张令牌一起作废。令牌过期或没带也回成功 |
 | `POST /auth/refreshToken` | 拿刷新令牌换一对新的 |
-| `GET /auth/getUserInfo` | 当前登录用户，需要带令牌 |
 | `GET /auth/online` | 我的在线设备，最近登录的在前，`isCurrent` 标出本机 |
 | `DELETE /auth/online/others` | 下线除本机外的所有设备，返回下线了几台 |
 | `DELETE /auth/online/{token_id}` | 下线指定设备，`token_id` 取自在线列表 |
@@ -26,19 +25,31 @@
 | `DELETE /auth/lockout/{identity}` | 解锁连错锁住的账号，返回原来锁没锁着，**要超管** |
 | `POST /auth/register` | 自助注册，成功返回新账号的 `user_id` 和 `username` |
 
-模块内的用例入口有两个：`service.py` 的 `AuthService`（登录、登出、续签、解析令牌）和
-`registration.py` 的 `RegistrationService`（自助注册）。分开是因为两边改动的理由不一样，
-交集只有"都往登录日志里记一笔"；合在一起时 `AuthService` 要同时握着验证码服务和令牌仓储，
-而其中任何一个都只有一半方法用得上。
+模块内的用例入口有三个：
 
-发邮箱和手机验证码不在这两个里，它们是 `strategies/email.py` 的 `EmailLogin.send_code()` 和
+| 入口 | 管什么 |
+| --- | --- |
+| `service.py` 的 `AuthService` | 登录、登出、续签、解析令牌 |
+| `online/` 的 `OnlineService` | 在线会话的查询和强退 |
+| `registration.py` 的 `RegistrationService` | 自助注册 |
+
+分开是因为三边改动的理由不一样。注册和登录的交集只有"都往登录日志里记一笔"，合在一起时
+`AuthService` 要同时握着验证码服务和令牌仓储，而其中任何一个都只有一半方法用得上；在线会话
+那几个用例只用得上令牌仓储一个依赖，改它们的理由是管理端那张表格，不是认证规则。
+
+三者不互相调用。登录挤设备、登出销毁会话和强退动的是同一批 key，那是 `repository.py` 的事。
+
+发邮箱和手机验证码不在这三个里，它们是 `strategies/email.py` 的 `EmailLogin.send_code()` 和
 `strategies/sms.py` 的 `SmsLogin.send_code()` —— 挑战由谁发出、由谁判对错是同一个决定，
 拆开写迟早配出两套规则。
+
+"当前登录用户"也不在这里，是 user 模块的 `GET /system/user/getInfo`：那份响应体要带角色和
+菜单按钮，数据在 user / role / menu 那边，放 auth 会把三个模块反向拖进来。
 
 图形验证码在 `modules/captcha`，`GET /auth/code` 由那个模块提供；邮箱验证码的生成和投递在
 `modules/emailcode`，手机验证码在 `modules/smscode`。它们共用 `/auth` 前缀。
 
-**别的模块要"当前登录的是谁"，声明 `api/deps.py` 的 `CurrentUserDep`**，拿到的是
+**别的模块要"当前登录的是谁"，声明 `dependencies.py` 的 `CurrentUserDep`**，拿到的是
 `AuthSession`（`user_id` / `tenant_id` / `username` / `nickname`）。它和 `service.py` 一样是
 本模块的对外入口，其余文件不要 import。
 
@@ -66,25 +77,32 @@ async def create_order(body: CreateOrderRequest, me: CurrentUserDep) -> R[OrderR
 ## 目录：哪些文件会因为发 v2 而多出一份
 
 ```
+dependencies.py        装配。不随版本变
 api/
-├── deps.py            装配。不随版本变
 └── v1/
-    ├── routes.py      路由
+    ├── routes/        路由。登录那一组和在线会话那一组各一个文件
     └── schemas/       对外契约
 credentials/           登录凭据，用例的入参。一种方式一个模块
 registration.py        注册用例 + 它的入参和出参
-online.py              在线列表的筛选条件和结果
+online/                在线会话的用例 + 它的筛选条件和结果
 service.py             登录、登出、续签、解析令牌
 repository.py          令牌在 redis 里怎么存
 strategies/            每种登录方式怎么认人
 session/               令牌、设备、会话记录
 ```
 
+包再往下一个类一个文件，文件名是类名的蛇形写法；`__init__.py` 只做 re-export，包外从它
+import，不要点到子模块。
+
 判据是"这个文件会不会因为发 v2 而出现第二份"。会的进 `v1/`，不会的留在外面。装配的是
-service 和 repository，和契约版本无关，所以 `deps.py` 在 `api/` 根上而不是 `api/v1/` 里。
+service 和 repository，和契约版本无关，所以它不在 `api/v1/` 里。
+
+装配整个摆在模块根的 `dependencies.py`，本模块没有 `api/deps.py`：十六个模块的路由要挂
+`CurrentUserDep` / `SuperAdminDep` / `require_perm`，而跨模块 import 对方的 `api/` 由 CI 拦着。
+本文件里也没有任何只有 api 层用得着的东西。
 
 **`api/v1/schemas/` 里的类型不出这个包。** 用例收发的是 `credentials/` / `registration.py` /
-`online.py` 里的内部类型，两边靠请求体上的 `to_*()` 和响应体上的 `from_*()` 接起来：
+`online/` 里的内部类型，两边靠请求体上的 `to_*()` 和响应体上的 `from_*()` 接起来：
 
 ```python
 tokens = await service.login(body.to_credentials(), caller=caller)
@@ -163,7 +181,7 @@ LoginRequest = Annotated[
 比 RuoYi 那句 `containsBean` 早一步：不用进用例就挡下了，而且 OpenAPI 会渲染成带
 `discriminator` 的 `oneOf`，Swagger 上能按类型切换表单。
 
-**认人用策略注册表**（`strategies/` + `api/deps.py` 的 `get_login_strategies`）。策略
+**认人用策略注册表**（`strategies/` + `dependencies.py` 的 `get_login_strategies`）。策略
 只负责**各方式真正不同的那一步**：验它自己的挑战、把凭据换成一个用户。一种方式一个模块
 （`strategies/password.py`、`strategies/email.py`），共同的形状在 `strategies/base.py`。
 
@@ -182,7 +200,7 @@ RuoYi 的五个策略各自抄了一遍建 token 的六行，改令牌时长要�
 3. `api/v1/schemas/` 加一个请求体变体文件，写它的 `to_credentials()`，加进 `login_request.py`
    那个联合，并在同文件的 `_EXAMPLES` 里加一条示例；
 4. `strategies/` 下加一个模块，写一个实现 `identify` 的类，在 `__init__.py` 导出；
-5. `api/deps.py` 的 `get_login_strategies` 加一行。
+5. `dependencies.py` 的 `get_login_strategies` 加一行。
 
 漏掉第 2、4、5 步和第 3 步的示例，`tests/modules/auth/test_strategies.py` 会红 —— 它拿联合
 的成员、`to_credentials()` 产出的 `grant_type`、注册表的键和示例的键四方对比。RuoYi 靠"容器
@@ -405,7 +423,7 @@ ZSET 下标分页：脏 sid 是读到设备为空时才发现的，只读一页�
 
 分页和筛选长在同一个 `OnlineQuery` 上，不能拆成几个参数——FastAPI（0.140）只要看到端点还有
 别的查询参数，就会把查询模型当成一个名叫 `query` 的普通参数，然后报"缺少 query"。用例收的
-是它翻出来的 `DeviceFilter`（`online.py`），返回 `DevicePage`，接口层再拼成
+是它翻出来的 `DeviceFilter`（`online/`），返回 `DevicePage`，接口层再拼成
 `R[Page[UserOnline]]`。
 
 对照 RuoYi 的同一张列表（`SysUserOnlineController.list`）：

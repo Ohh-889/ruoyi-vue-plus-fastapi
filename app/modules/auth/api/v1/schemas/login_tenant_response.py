@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.modules.tenant.service import TenantChoices, TenantOption
+from app.modules.tenant.dto import TenantChoices, TenantOption
 
 
 class LoginTenantOption(BaseModel):

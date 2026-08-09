@@ -1,9 +1,10 @@
-"""登录会话的生命周期：登录、续签、登出、下线设备，以及"这张令牌是谁"。
+"""登录会话的生命周期：登录、续签、登出，以及"这张令牌是谁"。
 
 本模块自己不碰任何表。用户和租户各自的规则留在各自的模块里，这一层只决定"先验什么、
 再验什么"。令牌是本模块自己的东西，存取在 repository.py。
 
-自助注册不在这里，见 registration.py：它和令牌没有关系，改动的理由也不一样。
+自助注册不在这里，见 registration.py；在线列表和强退见 online/：三者和令牌生命周期的
+交集都只有一点点，改动的理由各不一样。
 
 登录日志（`sys_logininfor`）记在 `journal.py`。RuoYi 把 `recordLogininfor` 撒在五个策略和
 注册服务里，一共八处，加一种登录方式就得记得再抄一遍；这里所有方式共用 `login` 里的那一个
@@ -37,7 +38,6 @@ from app.modules.auth.journal import (
     LoginJournal,
     failure_message,
 )
-from app.modules.auth.online import DeviceFilter, DevicePage
 from app.modules.auth.repository import TokenRepository
 from app.modules.auth.session import (
     AuthSession,
@@ -285,66 +285,7 @@ class AuthService:
             raise ClientIdMismatch("clientId 与签发令牌的端不一致")
         return session
 
-    # --- 在线设备 -----------------------------------------------------------
-
-    async def list_devices(self, me: AuthSession) -> list[OnlineDevice]:
-        """当前用户还登着的设备，最近登录的排在前面。
-
-        只列自己的。管理员强退别人是另一件事，那要先解决 user 模块和本模块的依赖方向，
-        见 README 的缺口。
-        """
-        return await self._tokens.list_devices(me.tenant_id, me.user_id)
-
-    async def kick_device(self, me: AuthSession, sid: str) -> None:
-        """下线自己名下的某一台设备，也可以是当前这台。
-
-        那台不存在、已经下线过、或者根本不是自己的，都当作已经完成——和 logout 一样，这类
-        动作重复调用不该报错。"这个 sid 存不存在"也不值得如实回答。
-        """
-        await self._tokens.revoke(me.tenant_id, me.user_id, sid)
-
-    async def kick_other_devices(self, me: AuthSession) -> int:
-        """下线除当前这台之外的所有设备，返回下线了几台。"""
-        return await self._tokens.revoke_others(me.tenant_id, me.user_id, keep_sid=me.sid)
-
-    async def list_user_devices(self, tenant_id: str, user_id: int) -> list[OnlineDevice]:
-        """某个账号的在线设备。管理端查别人用，没有"本机"这个概念。"""
-        return await self._tokens.list_devices(tenant_id, user_id)
-
-    async def list_tenant_devices(self, tenant_id: str, criteria: DeviceFilter) -> DevicePage:
-        """整个租户还在线的会话，最近登录的在前。管理端的在线用户列表。
-
-        筛选和分页都在读完之后做。索引里可能有已经过期的 sid，只有把设备读出来才知道哪些
-        还活着，所以按 ZSET 下标分页会每页都少几条、总数也对不上。
-        """
-        devices = await self._tokens.list_tenant_devices(tenant_id)
-        if criteria.ip:
-            devices = [online for online in devices if online.device.ip == criteria.ip]
-        if criteria.username:
-            devices = [online for online in devices if online.device.username == criteria.username]
-
-        page = devices[criteria.offset : criteria.offset + criteria.size]
-        return DevicePage(records=page, total=len(devices))
-
-    async def kick_session(self, tenant_id: str, sid: str) -> None:
-        """管理端强退一台设备，不需要先知道它属于谁——`sid` 直接取自全站在线列表那一行。
-
-        只踢得到本租户的：`tenant_id` 取自调用者自己的会话。踢不到（已经下线、或者根本是
-        别的租户的）一样当作完成，和 `kick_device` 同理，这个 sid 存不存在不值得如实回答。
-
-        和 `kick_user` 一样不判调用方有没有资格，那是接口上那道依赖该管的事。
-        """
-        await self._tokens.revoke_session(tenant_id, sid)
-
-    async def kick_user(self, tenant_id: str, user_id: int) -> int:
-        """下线一个账号的全部设备，返回下线了几台。
-
-        停用账号、重置密码、管理员强退都走这一条。**它不判调用方有没有资格**，那是调用它的
-        用例或者接口上那道依赖该管的事，这里只负责把会话作废这件事做干净。
-
-        用户模块以后加"停用账号"时调它，这样停用就是立刻生效的，不用等一个访问令牌的有效期。
-        """
-        return await self._tokens.revoke_all(tenant_id, user_id)
+    # --- 多端登录 -----------------------------------------------------------
 
     async def _make_room(
         self, tenant_id: str, user_id: int, *, keep_sid: str, client: AuthorizedClient | None

@@ -26,11 +26,13 @@ from app.modules.auth.constants import GrantType
 from app.modules.auth.dependencies import (
     get_auth_service,
     get_email_login,
+    get_online_service,
     get_registration_service,
     get_sms_login,
 )
 from app.modules.auth.journal import LoginJournal
 from app.modules.auth.lockout import LoginLockout
+from app.modules.auth.online import OnlineService
 from app.modules.auth.registration import RegistrationService
 from app.modules.auth.repository import TokenRepository
 from app.modules.auth.service import AuthService
@@ -38,7 +40,7 @@ from app.modules.auth.strategies import EmailLogin, LoginStrategy, PasswordLogin
 from app.modules.client.service import AuthorizedClient
 from app.modules.logininfor.service import LoginAttempt
 from app.modules.permission.service import Authority
-from app.modules.tenant.service import TenantChoices
+from app.modules.tenant.dto import TenantChoices
 from app.modules.user.service import AuthenticatedUser
 from tests.infra.redis.conftest import PREFIX, FakePrefixedRedis
 
@@ -453,6 +455,12 @@ def service(
 
 
 @pytest.fixture
+def online(tokens: TokenRepository) -> OnlineService:
+    """在线列表和强退。和 `service` 共用同一个令牌仓储，两边看到的是同一批设备。"""
+    return OnlineService(tokens)
+
+
+@pytest.fixture
 def registration(
     users: FakeUserService,
     tenants: FakeTenantService,
@@ -481,11 +489,13 @@ def sms_login(
 def auth_client(
     client: TestClient,
     service: AuthService,
+    online: OnlineService,
     registration: RegistrationService,
     email_login: EmailLogin,
     sms_login: SmsLogin,
 ) -> Iterator[TestClient]:
     app.dependency_overrides[get_auth_service] = lambda: service
+    app.dependency_overrides[get_online_service] = lambda: online
     app.dependency_overrides[get_registration_service] = lambda: registration
     app.dependency_overrides[get_email_login] = lambda: email_login
     app.dependency_overrides[get_sms_login] = lambda: sms_login

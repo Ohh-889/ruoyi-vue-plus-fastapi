@@ -38,6 +38,7 @@ from app.modules.auth.constants import GrantType
 from app.modules.auth.exceptions import AuthError, NotAuthenticated
 from app.modules.auth.journal import Caller, LoginJournal
 from app.modules.auth.lockout import LoginLockout
+from app.modules.auth.online import OnlineService
 from app.modules.auth.registration import RegistrationService
 from app.modules.auth.repository import TokenRepository
 from app.modules.auth.service import AuthService
@@ -201,6 +202,16 @@ def get_auth_service(
 
 
 AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
+
+
+def get_online_service(
+    tokens: Annotated[TokenRepository, Depends(get_token_repository)],
+) -> OnlineService:
+    return OnlineService(tokens)
+
+
+# 在线列表和强退。用户模块以后加"停用账号"要立刻生效的话，声明的也是它
+OnlineServiceDep = Annotated[OnlineService, Depends(get_online_service)]
 
 
 def get_registration_service(

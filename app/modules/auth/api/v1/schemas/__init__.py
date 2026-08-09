@@ -7,7 +7,7 @@
 注册接口是蛇形，因为它没有现成的前端契约，当时对齐的是 RuoYi RegisterBody。两套刻意不统一：
 把哪一边改成另一边都是单方面破坏一个已经在用的调用方。
 
-这些类型不出这个包。用例收发的是 `credentials/` / `registration.py` / `online.py` 里的内部
+这些类型不出这个包。用例收发的是 `credentials/` / `registration.py` / `online/` 里的内部
 类型，两边靠请求体上的 `to_*()` 和响应体上的 `from_*()` 接起来。出 v2 时新建一个
 `api/v2/schemas/` 就够了，`service.py` 一行不用动。
 

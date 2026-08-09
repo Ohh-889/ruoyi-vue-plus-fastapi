@@ -1,13 +1,8 @@
-"""在线会话列表的查询条件和结果。
-
-对外那张表长什么样在 `api/v1/schemas/user_online.py`，这里只有用例自己要的形状。
-"""
+"""在线会话列表的查询条件。"""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-
-from app.modules.auth.session import OnlineDevice
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,14 +21,3 @@ class DeviceFilter:
     @property
     def offset(self) -> int:
         return (self.current - 1) * self.size
-
-
-@dataclass(frozen=True, slots=True)
-class DevicePage:
-    """筛选分页之后的一页在线会话。
-
-    `total` 是筛完的总条数，不是这一页的条数。分页控件要靠它算出一共有几页。
-    """
-
-    records: list[OnlineDevice]
-    total: int

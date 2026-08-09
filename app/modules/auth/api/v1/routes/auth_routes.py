@@ -1,19 +1,10 @@
-"""认证路由。
-
-和验证码模块共用 /auth 前缀，FastAPI 按完整路径匹配，不冲突。
+"""登录、登出、续签、发码、注册、解锁。
 
 `/refreshToken` 这个路径是驼峰，不是笔误：前端 skyroc-admin 的 `AUTH_URLS` 里写死的就是它，
 改成别的写法要两个仓库一起发版。
 
 "当前登录用户"不在这里，在 `/system/user/getInfo`（user 模块）：那份响应体要带角色和菜单
 按钮，数据在 user / role / menu 那边，放 auth 会把三个模块反向拖进来。
-
-接口层只做三件事：解析入参、调用例、转响应。注册开没开、验证码验不验、令牌认不认，都在
-service 里。
-
-用例收发的都是 `credentials/` / `registration.py` / `online.py` 里的内部类型，这里那几行
-`to_*()` / `from_*()` 就是契约和用例之间的全部接触面。出 v2 时新建一个 `api/v2/`，
-`service.py` 一行不用动。
 """
 
 from __future__ import annotations
@@ -21,28 +12,25 @@ from __future__ import annotations
 from http import HTTPStatus
 from typing import Annotated
 
-from fastapi import APIRouter, Path, Query
+from fastapi import APIRouter, Path
 
-from app.core.crypto import CryptoRoute, api_encrypt
-from app.core.operlog import BusinessType, OperLogRoute, oper_log
-from app.core.pagination import Page
+from app.core.crypto import api_encrypt
+from app.core.operlog import BusinessType, oper_log
 from app.core.response import R
+from app.modules.auth.api.v1.routes.secure_route import SecureRoute
 from app.modules.auth.api.v1.schemas import (
     EmailCodeRequest,
     LoginRequest,
     LoginTenantResponse,
     LoginTokenResponse,
-    OnlineQuery,
     RefreshTokenRequest,
     RegisterRequest,
     RegisterResponse,
     SmsCodeRequest,
-    UserOnline,
 )
 from app.modules.auth.dependencies import (
     AuthServiceDep,
     CallerDep,
-    CurrentUserDep,
     EmailLoginDep,
     LoginLockoutDep,
     OptionalBearerTokenDep,
@@ -54,21 +42,14 @@ from app.modules.auth.dependencies import (
     TenantServiceDep,
 )
 
-
-class SecureRoute(CryptoRoute, OperLogRoute):
-    """先解密再采集操作日志。两个 Route 都是包一层再调 super()，反过来继承的话日志里记的是密文。"""
-
-
 # 登录、登出、注册**故意不标 @oper_log**：这三件事已经进了登录日志（sys_logininfor），那张表
 # 的字段就是为它们设计的——客户端、浏览器、操作系统、失败原因，操作日志一样都没有，而
 # oper_name 在登录时还没有身份可填，只会是空的。两边都记等于同一件事写两张表，还得同时维护。
-# RuoYi 同理：AuthController 上一个 @Log 都没有。
 #
 # 发码接口保留：它记的是"谁的邮箱或手机号在什么时候被请求发码"，登录日志不覆盖这件事。
 
-
-# route_class 不从父路由继承，每个 router 都要自己声明
-router = APIRouter(prefix="/auth", tags=["auth"], route_class=SecureRoute)
+# 前缀和 tags 挂在 `__init__.py` 的父路由上，route_class 不从父路由继承，要自己声明
+router = APIRouter(route_class=SecureRoute)
 
 
 # 查询接口不标 @oper_log
@@ -134,75 +115,6 @@ async def refresh_token(
     return R.ok(LoginTokenResponse.from_tokens(await service.refresh(body.refresh_token)))
 
 
-# 查询接口不标 @oper_log
-@router.get("/online", response_model=R[list[UserOnline]], summary="我的在线设备")
-async def list_online(session: CurrentUserDep, service: AuthServiceDep) -> R[list[UserOnline]]:
-    """当前账号还登着的设备，最近登录的排在前面，`isCurrent` 标出本机。"""
-    devices = await service.list_devices(session)
-    return R.ok([UserOnline.from_device(online, session) for online in devices])
-
-
-# 带固定路径的几条都要声明在 /online/{token_id} 前面：FastAPI 按声明顺序匹配，反过来的话
-# others、all、user 会被当成一个 sid 传进去，然后什么都踢不掉。
-@router.delete("/online/others", response_model=R[int], summary="下线其他设备")
-@oper_log("用户认证", business_type=BusinessType.FORCE)
-async def kick_other_devices(session: CurrentUserDep, service: AuthServiceDep) -> R[int]:
-    """下线除本机之外的所有设备，返回下线了几台。改完密码、发现账号被别人用着的时候用它。"""
-    return R.ok(await service.kick_other_devices(session), msg="已下线其他设备")
-
-
-# 查询接口不标 @oper_log
-@router.get("/online/all", response_model=R[Page[UserOnline]], summary="全站在线会话")
-async def list_tenant_online(
-    query: Annotated[OnlineQuery, Query()], admin: SuperAdminDep, service: AuthServiceDep
-) -> R[Page[UserOnline]]:
-    """本租户所有还在线的会话，最近登录的在前。租户取自调用者自己的会话。
-
-    分页和筛选条件都在 `OnlineQuery` 一个模型里，不能拆成几个参数，理由见那个类。
-    """
-    page = await service.list_tenant_devices(admin.tenant_id, query.to_filter())
-    return R.ok(
-        Page.of(
-            [UserOnline.from_device(online) for online in page.records],
-            total=page.total,
-            query=query,
-        )
-    )
-
-
-@router.delete("/online/all/{token_id}", response_model=R[None], summary="强退指定会话")
-@oper_log("用户认证", business_type=BusinessType.FORCE)
-async def kick_session(token_id: str, admin: SuperAdminDep, service: AuthServiceDep) -> R[None]:
-    """强退别人的某一台设备，`token_id` 取自 `GET /auth/online/all` 的同一行。
-
-    挂在 /online/all 下面是因为它踢的就是那张表里的一行；`/online/{token_id}` 是用户下线
-    自己的设备，只认自己名下的 sid，两条路的权限和范围都不一样。
-    """
-    await service.kick_session(admin.tenant_id, token_id)
-    return R.ok(msg="已强制下线")
-
-
-# 查询接口不标 @oper_log
-@router.get(
-    "/online/user/{user_id}",
-    response_model=R[list[UserOnline]],
-    summary="某账号的在线设备",
-)
-async def list_user_online(
-    user_id: int, admin: SuperAdminDep, service: AuthServiceDep
-) -> R[list[UserOnline]]:
-    """管理端查别人的在线设备。只能查本租户的账号——`tenant_id` 取自调用者自己的会话。"""
-    devices = await service.list_user_devices(admin.tenant_id, user_id)
-    return R.ok([UserOnline.from_device(online) for online in devices])
-
-
-@router.delete("/online/user/{user_id}", response_model=R[int], summary="强退某个账号")
-@oper_log("用户认证", business_type=BusinessType.FORCE)
-async def kick_user(user_id: int, admin: SuperAdminDep, service: AuthServiceDep) -> R[int]:
-    """把一个账号的全部设备下线，返回下线了几台。停用账号时也该调这个用例。"""
-    return R.ok(await service.kick_user(admin.tenant_id, user_id), msg="已强制下线")
-
-
 @router.delete("/lockout/{identity}", response_model=R[bool], summary="解锁被锁定的账号")
 @oper_log("账户解锁", business_type=BusinessType.OTHER)
 async def unlock_account(
@@ -219,14 +131,6 @@ async def unlock_account(
     三种方式各按自己的身份计数。租户取自调用者自己的会话，传不了别家的。
     """
     return R.ok(await lockout.unlock(admin.tenant_id, identity), msg="解锁成功")
-
-
-@router.delete("/online/{token_id}", response_model=R[None], summary="下线指定设备")
-@oper_log("用户认证", business_type=BusinessType.FORCE)
-async def kick_device(token_id: str, session: CurrentUserDep, service: AuthServiceDep) -> R[None]:
-    """下线自己名下的某一台设备。那台不在了、或者根本不是自己的，一样回成功。"""
-    await service.kick_device(session, token_id)
-    return R.ok(msg="已下线该设备")
 
 
 @router.post(

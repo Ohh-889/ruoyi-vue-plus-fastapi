@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from datetime import timedelta
 from typing import Any
 
@@ -13,19 +14,25 @@ from fastapi.testclient import TestClient
 
 from app.core.codes import Code
 from app.main import app
+from app.modules.auth.api.v1.routes import router as auth_router
+from app.modules.auth.api.v1.routes.online_routes import router as online_router
+from app.modules.auth.api.v1.routes.secure_route import SecureRoute
 from app.modules.auth.dependencies import (
     get_auth_service,
     get_email_login,
     get_login_lockout,
+    get_online_service,
     get_registration_service,
     get_sms_login,
 )
+from app.modules.auth.online import OnlineService
 from app.modules.auth.repository import TokenRepository
+from app.modules.auth.service import AuthService
 from app.modules.client.exceptions import ClientDisabled, ClientNotFound
 from app.modules.emailcode.exceptions import EmailCodeTooFrequent
 from app.modules.smscode.exceptions import SmsCodeTooFrequent
 from app.modules.tenant.dependencies import get_tenant_service
-from app.modules.tenant.service import TenantChoices, TenantOption
+from app.modules.tenant.dto import TenantChoices, TenantOption
 from app.modules.user.dependencies import get_user_service
 from app.modules.user.exceptions import BadCredentials, NotSuperAdmin
 from tests.encrypted_client import post_encrypted
@@ -53,6 +60,38 @@ VALID = {"username": "alice", "password": "s3cret"}
 
 def post_register(client: TestClient, v1_prefix: str, **body: Any) -> Any:
     return client.post(f"{v1_prefix}/auth/register", json={**VALID, **body})
+
+
+def test_every_auth_route_keeps_the_secure_route_class() -> None:
+    """两个子路由合并成一个之后，route_class 不能丢。
+
+    丢了的话强退那几条照样是 200，只是一条操作日志都不写；登录那条会拿密文当明文解析。
+    """
+
+    def walk(router: object) -> Iterator[object]:
+        for route in router.routes:  # type: ignore[attr-defined]
+            inner = getattr(route, "original_router", None)
+            if inner is None:
+                yield route
+            else:
+                yield from walk(inner)
+
+    routes = list(walk(auth_router))
+
+    assert len(routes) == 15
+    assert all(isinstance(route, SecureRoute) for route in routes)
+
+
+def test_the_fixed_online_paths_are_declared_before_the_sid_one() -> None:
+    """others / all / user 排在 `/online/{token_id}` 后面的话，它们会被当成一个 sid 传进去。
+
+    FastAPI 按声明顺序匹配，改不出 404，只会静悄悄地什么都踢不掉。
+    """
+    paths = [route.path for route in online_router.routes]  # type: ignore[attr-defined]
+
+    catch_all = paths.index("/online/{token_id}")
+    for fixed in ("/online/others", "/online/all", "/online/user/{user_id}"):
+        assert paths.index(fixed) < catch_all
 
 
 def test_registering_returns_the_new_account_in_the_envelope(
@@ -645,13 +684,23 @@ def test_kicking_the_others_is_not_read_as_a_device_id(
 # --- 管理端强退 ---------------------------------------------------------------
 
 
+def use_sessions(service: AuthService, tokens: TokenRepository) -> None:
+    """把登录和在线会话两条路接到同一个令牌仓储上。
+
+    只换 `get_auth_service` 的话，`/online` 那几条会落到真实装配上，读的是本机 redis 而不是
+    这个用例刚登进去的那几台设备。
+    """
+    app.dependency_overrides[get_auth_service] = lambda: service
+    app.dependency_overrides[get_online_service] = lambda: OnlineService(tokens)
+
+
 def test_an_ordinary_account_cannot_manage_someone_elses_sessions(
     client: TestClient, v1_prefix: str, tokens: TokenRepository
 ) -> None:
     """角色模块落地前这道门只认超管。放开它等于让任何登录用户把别人踢下线。"""
     users = FakeUserService(super_admin_error=NotSuperAdmin(ALICE.id))
     service = make_service(users, FakeTenantService(), FakeCaptchaService(enabled=False), tokens)
-    app.dependency_overrides[get_auth_service] = lambda: service
+    use_sessions(service, tokens)
     app.dependency_overrides[get_user_service] = lambda: users
     token = login(client, v1_prefix).json()["data"]["token"]
 
@@ -668,7 +717,7 @@ def test_a_super_admin_can_force_an_account_offline(
 ) -> None:
     users = FakeUserService()
     service = make_service(users, FakeTenantService(), FakeCaptchaService(enabled=False), tokens)
-    app.dependency_overrides[get_auth_service] = lambda: service
+    use_sessions(service, tokens)
     app.dependency_overrides[get_user_service] = lambda: users
     victim = login(client, v1_prefix).json()["data"]["token"]
     admin = login(client, v1_prefix).json()["data"]["token"]
@@ -690,7 +739,7 @@ def test_a_super_admin_can_force_a_single_session_offline(
     """对应 RuoYi 的 forceLogout：从全站列表上挑一行踢掉，其余会话不受影响。"""
     users = FakeUserService()
     service = make_service(users, FakeTenantService(), FakeCaptchaService(enabled=False), tokens)
-    app.dependency_overrides[get_auth_service] = lambda: service
+    use_sessions(service, tokens)
     app.dependency_overrides[get_user_service] = lambda: users
     victim = login(client, v1_prefix).json()["data"]["token"]
     admin = login(client, v1_prefix).json()["data"]["token"]
@@ -714,7 +763,7 @@ def test_an_ordinary_account_cannot_force_a_session_offline(
 ) -> None:
     users = FakeUserService(super_admin_error=NotSuperAdmin(ALICE.id))
     service = make_service(users, FakeTenantService(), FakeCaptchaService(enabled=False), tokens)
-    app.dependency_overrides[get_auth_service] = lambda: service
+    use_sessions(service, tokens)
     app.dependency_overrides[get_user_service] = lambda: users
     token = login(client, v1_prefix).json()["data"]["token"]
 
@@ -732,7 +781,7 @@ def test_the_admin_device_list_is_not_read_as_a_device_id(
     """/online/user/{id} 要排在 /online/{token_id} 前面，否则 user 会被当成一个 sid。"""
     users = FakeUserService()
     service = make_service(users, FakeTenantService(), FakeCaptchaService(enabled=False), tokens)
-    app.dependency_overrides[get_auth_service] = lambda: service
+    use_sessions(service, tokens)
     app.dependency_overrides[get_user_service] = lambda: users
     token = login(client, v1_prefix).json()["data"]["token"]
 
@@ -750,7 +799,7 @@ def test_the_tenant_online_list_comes_back_paged(
 ) -> None:
     users = FakeUserService()
     service = make_service(users, FakeTenantService(), FakeCaptchaService(enabled=False), tokens)
-    app.dependency_overrides[get_auth_service] = lambda: service
+    use_sessions(service, tokens)
     app.dependency_overrides[get_user_service] = lambda: users
     login(client, v1_prefix)
     admin = login(client, v1_prefix).json()["data"]["token"]
@@ -772,7 +821,7 @@ def test_the_tenant_online_list_needs_a_super_admin(
 ) -> None:
     users = FakeUserService(super_admin_error=NotSuperAdmin(ALICE.id))
     service = make_service(users, FakeTenantService(), FakeCaptchaService(enabled=False), tokens)
-    app.dependency_overrides[get_auth_service] = lambda: service
+    use_sessions(service, tokens)
     app.dependency_overrides[get_user_service] = lambda: users
     token = login(client, v1_prefix).json()["data"]["token"]
 
@@ -790,7 +839,7 @@ def test_the_tenant_online_list_never_leaks_a_usable_token(
     """RuoYi 的同一张列表把 token 明文当 tokenId 发出去，看得到列表就等于拿到所有人的登录态。"""
     users = FakeUserService()
     service = make_service(users, FakeTenantService(), FakeCaptchaService(enabled=False), tokens)
-    app.dependency_overrides[get_auth_service] = lambda: service
+    use_sessions(service, tokens)
     app.dependency_overrides[get_user_service] = lambda: users
     victim = login(client, v1_prefix).json()["data"]["token"]
     admin = login(client, v1_prefix).json()["data"]["token"]
@@ -810,7 +859,7 @@ def test_the_tenant_online_list_filters_by_the_camel_case_names(
     """筛选参数叫 ipaddr / userName，跟 RuoYi 的在线用户列表一致。"""
     users = FakeUserService()
     service = make_service(users, FakeTenantService(), FakeCaptchaService(enabled=False), tokens)
-    app.dependency_overrides[get_auth_service] = lambda: service
+    use_sessions(service, tokens)
     app.dependency_overrides[get_user_service] = lambda: users
     admin = login(client, v1_prefix).json()["data"]["token"]
     headers = {"Authorization": f"Bearer {admin}"}

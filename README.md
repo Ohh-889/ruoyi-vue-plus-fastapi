@@ -1667,8 +1667,15 @@ Retry-After: 5
 完整异常带堆栈写进 `app.api.exception_handlers` logger。
 
 新增映射改 `app/core/exceptions.py` 的 `ERROR_MAPPINGS` 一处即可，`register_exception_handlers`
-会自动注册。**没登记的异常不会被兜底**，照常往上抛走 FastAPI 默认的 500（也就没有信封）——
-静默把未知异常转成一个漂亮的 500 信封，等于把真正的 bug 藏进正常响应里。
+会自动注册。**没登记的异常也会套上信封**（500 + `"服务内部错误"`），完整堆栈只进日志。
+
+这不会把 bug 藏起来：starlette 的 `ServerErrorMiddleware` 在处理器把响应发出去之后仍然会
+重新抛出异常，uvicorn 照常打栈、APM 照常上报。反过来不套信封的代价出现在最要命的时候 ——
+服务真崩了，客户端拿到的是纯文本 `Internal Server Error`，前端拦截器解析不出 `code`，
+弹给用户的是"网络异常"而不是"服务内部错误"。
+
+`APP_DEBUG=true` 时 starlette 那一层会绕过处理器直接返回 traceback 页面，**生产环境必须
+关掉**，否则内网路径和源码片段会直接回给客户端。
 
 映射表放在 `core/` 而不是 `api/`，是因为操作日志也要用它算真实状态码（core 不能 import api）。
 所以 redis 连不上时，客户端收到 503，审计日志记的也是 503，不会一个 503 一个 500 对不上。

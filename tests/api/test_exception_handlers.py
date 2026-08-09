@@ -70,6 +70,18 @@ async def client(app: FastAPI) -> AsyncIterator[AsyncClient]:
         yield async_client
 
 
+@pytest.fixture
+async def lenient_client(app: FastAPI) -> AsyncIterator[AsyncClient]:
+    """看未处理异常那条响应用。
+
+    默认的 transport 会把 starlette 重新抛出来的异常继续抛给调用方，拿不到已经发出去的
+    响应。真实部署里抛出去的那一下是给 uvicorn 和 APM 的，客户端收到的是响应。
+    """
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    async with AsyncClient(transport=transport, base_url="http://test") as async_client:
+        yield async_client
+
+
 async def test_lock_failure_returns_503(client: AsyncClient) -> None:
     response = await client.get("/lock")
 
@@ -127,10 +139,37 @@ async def test_full_exception_still_reaches_the_log(
     assert CONNECTION_ERROR_DETAIL in caplog.text
 
 
-async def test_unmapped_exception_is_not_swallowed(client: AsyncClient) -> None:
-    """没登记的异常必须继续往上抛，不能被兜底成一个假的 5xx，哪怕代价是它不带信封。"""
+async def test_unmapped_exception_still_returns_the_envelope(lenient_client: AsyncClient) -> None:
+    """服务崩了也要给前端认得出的形状，否则拦截器解析不出 code，用户看到的是"网络异常"。"""
+    response = await lenient_client.get("/unmapped")
+
+    assert response.status_code == 500
+    assert response.json() == {"code": "500", "msg": "服务内部错误", "data": None}
+
+
+async def test_unmapped_exception_is_still_raised_after_responding(client: AsyncClient) -> None:
+    """套了信封不等于把 bug 吞了：starlette 发完响应仍然重新抛，uvicorn 和 APM 照常收得到。"""
     with pytest.raises(ValueError, match="跟 redis 无关"):
         await client.get("/unmapped")
+
+
+async def test_unmapped_exception_never_leaks_its_own_message(
+    lenient_client: AsyncClient,
+) -> None:
+    response = await lenient_client.get("/unmapped")
+
+    assert "跟 redis 无关" not in response.text
+
+
+async def test_unmapped_exception_reaches_the_log_with_a_stack(
+    lenient_client: AsyncClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.ERROR, logger="app.api.exception_handlers"):
+        await lenient_client.get("/unmapped")
+
+    (record,) = caplog.records
+    assert record.exc_info is not None
+    assert "跟 redis 无关" in caplog.text
 
 
 # ---- 框架自带的两类响应也要套信封 ----

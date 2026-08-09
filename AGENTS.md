@@ -623,8 +623,11 @@ async def get_order(serial: str, repo: OrderRepositoryDep) -> R[OrderResponse]:
 - 列表接口用 `R[Page[X]]`，`Page` 的四个字段名（`records/total/current/size`）**对齐前端
   表格组件**，不是命名偏好，改一个字母就是全站故障。
 - `Code.SUCCESS` 与前端 `.env` 的 `VITE_SERVICE_SUCCESS_CODE` 是同一份契约，改它要两边一起改。
-- **没登记的异常仍然不兜底**（照常上抛、不带信封）：静默转成一个漂亮的 500 信封会把真正的
-  bug 藏进正常响应里，这条优先于"形状统一"。
+- **没登记的异常也套信封**（500 + "服务内部错误"），由 `handle_unexpected_error` 兜住。
+  套信封藏不住 bug：starlette 的 `ServerErrorMiddleware` 调完处理器、把响应发出去之后仍然会
+  重新抛出异常，uvicorn 照常打栈、APM 照常上报。不套的代价出现在最要命的时候，服务真崩了，
+  客户端拿到的是纯文本 `Internal Server Error`，前端拦截器解析不出 code，弹给用户的是
+  "网络异常"。`APP_DEBUG=true` 时那一层会绕过处理器直接回 traceback 页面，生产必须关掉。
 
 ---
 

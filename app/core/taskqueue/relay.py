@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
+from time import monotonic
 
 import structlog
 from sqlalchemy import event
@@ -45,12 +46,23 @@ class TaskRelay:
         instance_id: str,
         interval: float | None = None,
         batch: int | None = None,
+        reclaim_interval: float | None = None,
     ) -> None:
         settings = get_settings()
         self._session_factory = session_factory
         self._instance_id = instance_id
         self._interval = interval if interval is not None else settings.notify_relay_interval
         self._batch = batch if batch is not None else settings.notify_relay_batch
+        # 回收不跟着领取的节奏走，理由见 _reclaim_if_due。取"卡死判定时长"的一半：
+        # 一行卡住之后最多再等这么久就会被捞回来。
+        self._reclaim_interval = (
+            reclaim_interval
+            if reclaim_interval is not None
+            else settings.notify_stuck_after_seconds / 2
+        )
+        # 下一次该回收的时刻，单调时钟。初值 0 让第一轮就回收：进程刚起来时表里很可能正
+        # 躺着上一个进程崩溃留下的 sent 行，那正是回收要处理的情况。
+        self._next_reclaim = 0.0
         # maxsize=1：唤醒信号不需要排队，一个就够 —— 协程醒来后会领走**所有**到期的任务
         self._wake: asyncio.Queue[None] = asyncio.Queue(maxsize=1)
         self._task: asyncio.Task[None] | None = None
@@ -103,7 +115,7 @@ class TaskRelay:
 
         async with self._session_factory() as session:
             repo = TaskRepository(session)
-            await self._reclaim(repo)
+            await self._reclaim_if_due(repo)
             tasks = await repo.claim_due(instance_id=self._instance_id, limit=self._batch)
             # 先提交领取，再 kiq。反过来的话 worker 可能在领取提交之前就跑完并试图
             # 把这行标成 done，而那行还是 pending。
@@ -118,6 +130,19 @@ class TaskRelay:
                 await handler.kiq(row.id)
             await session.commit()
             return len(tasks)
+
+    async def _reclaim_if_due(self, repo: TaskRepository) -> None:
+        """到点才回收，不跟着领取每秒跑一次。
+
+        领取那条 SELECT 必须每秒跑：别的实例写的任务行不会给本进程发信号。回收找的却是卡了
+        `NOTIFY_STUCK_AFTER_SECONDS`（默认 600 秒）的行，跟着一起跑等于为了找"十分钟后才可能
+        出现"的行每秒写一次库 —— 空转时每个实例每天八万多次无谓的 UPDATE 事务，多实例还要乘。
+        """
+        now = monotonic()
+        if now < self._next_reclaim:
+            return
+        self._next_reclaim = now + self._reclaim_interval
+        await self._reclaim(repo)
 
     async def _reclaim(self, repo: TaskRepository) -> None:
         """回收卡死的任务。

@@ -16,6 +16,7 @@ from app.api.manifests import all_manifests
 from app.api.ratelimit import RATE_LIMIT_ERROR_MAPPINGS
 from app.core.exceptions import ErrorMapping
 from app.infra.mail import MAIL_ERROR_MAPPINGS
+from app.infra.oss import OSS_ERROR_MAPPINGS
 from app.infra.sms import SMS_ERROR_MAPPINGS
 
 # 横切设施的映射：不属于任何业务模块，但一样要有面向调用方的状态码和文案。
@@ -23,6 +24,7 @@ INFRA_ERROR_MAPPINGS: tuple[Mapping[type[Exception], ErrorMapping], ...] = (
     RATE_LIMIT_ERROR_MAPPINGS,
     MAIL_ERROR_MAPPINGS,
     SMS_ERROR_MAPPINGS,
+    OSS_ERROR_MAPPINGS,
 )
 
 

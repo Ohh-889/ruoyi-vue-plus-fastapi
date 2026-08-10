@@ -1,0 +1,211 @@
+"""文件用例：上传传去哪、下载读得回来、删除两边都删、私有桶签临时地址。"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.pagination import PageWindow
+from app.infra.oss import AccessPolicy, OssObjectNotFound
+from app.modules.oss.constants import ConfigStatus
+from app.modules.oss.exceptions import (
+    DefaultOssConfigMissing,
+    EmptyUploadFile,
+    OssNotFound,
+    UploadFileTooLarge,
+)
+from app.modules.oss.listing import OssCriteria
+from app.modules.oss.models import Oss
+from app.modules.oss.service import OssService, UploadCommand
+from tests.modules.oss.conftest import (
+    MAX_UPLOAD_BYTES,
+    BytesSource,
+    RecordingConnector,
+    an_oss,
+    an_oss_config,
+    store,
+)
+
+
+def an_upload(
+    *, name: str = "头像.png", data: bytes = b"png-bytes", content_type: str | None = "image/png"
+) -> UploadCommand:
+    return UploadCommand(
+        original_name=name, content_type=content_type, size=len(data), source=BytesSource(data)
+    )
+
+
+async def rows_in(session: AsyncSession) -> list[Oss]:
+    return list((await session.scalars(select(Oss))).all())
+
+
+async def test_an_upload_lands_in_the_default_bucket_and_gets_a_record(
+    service: OssService, session: AsyncSession, connector: RecordingConnector
+) -> None:
+    await store(session, an_oss_config(1))
+
+    view = await service.upload(an_upload())
+
+    storage = connector.storages[0]
+    assert storage.objects[view.file_name] == b"png-bytes"
+    assert view.original_name == "头像.png"
+    assert view.file_suffix == ".png"
+    assert view.service == "minio"
+    assert len(await rows_in(session)) == 1
+
+
+async def test_the_object_key_carries_the_configured_prefix_and_the_suffix(
+    service: OssService, session: AsyncSession
+) -> None:
+    await store(session, an_oss_config(1, prefix="image"))
+
+    view = await service.upload(an_upload())
+
+    assert view.file_name.startswith("image/")
+    assert view.file_name.endswith(".png")
+
+
+async def test_the_stored_size_and_content_type_go_into_ext1(
+    service: OssService, session: AsyncSession
+) -> None:
+    await store(session, an_oss_config(1))
+
+    view = await service.upload(an_upload(data=b"1234"))
+
+    assert json.loads(view.ext1 or "{}") == {"fileSize": 4, "contentType": "image/png"}
+
+
+async def test_a_file_without_a_name_is_refused(service: OssService, session: AsyncSession) -> None:
+    await store(session, an_oss_config(1))
+
+    with pytest.raises(EmptyUploadFile):
+        await service.upload(an_upload(name=""))
+
+    assert await rows_in(session) == []
+
+
+async def test_a_file_over_the_limit_is_refused_before_it_is_read(
+    service: OssService, session: AsyncSession, connector: RecordingConnector
+) -> None:
+    await store(session, an_oss_config(1))
+
+    with pytest.raises(UploadFileTooLarge):
+        await service.upload(an_upload(data=b"x" * (MAX_UPLOAD_BYTES + 1)))
+
+    assert connector.storages == []
+
+
+async def test_uploading_without_a_default_config_fails_loudly(service: OssService) -> None:
+    with pytest.raises(DefaultOssConfigMissing):
+        await service.upload(an_upload())
+
+
+async def test_a_public_bucket_keeps_the_plain_url(
+    service: OssService, session: AsyncSession
+) -> None:
+    await store(session, an_oss_config(1, access_policy=AccessPolicy.PUBLIC))
+
+    view = await service.upload(an_upload())
+
+    assert view.url == f"http://127.0.0.1:9000/skroc/{view.file_name}"
+
+
+async def test_a_private_bucket_gets_a_temporary_url(
+    service: OssService, session: AsyncSession
+) -> None:
+    await store(session, an_oss_config(1, access_policy=AccessPolicy.PRIVATE))
+
+    view = await service.upload(an_upload())
+
+    assert view.url.startswith("https://signed.example.com/")
+
+
+async def test_a_file_whose_config_is_gone_still_lists_with_its_stored_url(
+    service: OssService, session: AsyncSession
+) -> None:
+    """配置被删了不该让整个列表页 500，用户看到的是一个点不开的链接。"""
+    await store(session, an_oss(1, service_key="removed"))
+
+    result = await service.list_files(OssCriteria(), PageWindow(1, 10))
+
+    assert result.records[0].url == "http://127.0.0.1:9000/skroc/2026/08/10/abc123.png"
+
+
+async def test_a_download_reads_the_object_back(service: OssService, session: AsyncSession) -> None:
+    await store(session, an_oss_config(1))
+    uploaded = await service.upload(an_upload(data=b"hello"))
+
+    view, stream = await service.open_download(uploaded.id)
+
+    assert view.original_name == "头像.png"
+    assert stream.content_length == 5
+    assert b"".join([chunk async for chunk in stream.chunks]) == b"hello"
+
+
+async def test_downloading_a_record_whose_object_is_gone_says_so(
+    service: OssService, session: AsyncSession
+) -> None:
+    await store(session, an_oss_config(1), an_oss(1))
+
+    with pytest.raises(OssObjectNotFound):
+        await service.open_download(1)
+
+
+async def test_downloading_an_unknown_id_is_a_not_found(service: OssService) -> None:
+    with pytest.raises(OssNotFound):
+        await service.open_download(404)
+
+
+async def test_deleting_removes_the_object_and_the_record(
+    service: OssService, session: AsyncSession, connector: RecordingConnector
+) -> None:
+    await store(session, an_oss_config(1))
+    uploaded = await service.upload(an_upload())
+
+    await service.delete([uploaded.id])
+
+    assert connector.storages[0].deleted == [uploaded.file_name]
+    assert await rows_in(session) == []
+
+
+async def test_deleting_a_batch_with_a_missing_id_deletes_nothing(
+    service: OssService, session: AsyncSession, connector: RecordingConnector
+) -> None:
+    await store(session, an_oss_config(1))
+    uploaded = await service.upload(an_upload())
+
+    with pytest.raises(OssNotFound):
+        await service.delete([uploaded.id, 404])
+
+    assert connector.storages[0].deleted == []
+    assert len(await rows_in(session)) == 1
+
+
+async def test_files_from_different_configs_go_back_to_their_own_bucket(
+    service: OssService, session: AsyncSession, connector: RecordingConnector
+) -> None:
+    """默认配置后来改了，历史文件仍然回到当初存它的那个桶。"""
+    await store(
+        session,
+        an_oss_config(1, config_key="minio", status=ConfigStatus.SPARE),
+        an_oss_config(2, config_key="aliyun", bucket_name="other", status=ConfigStatus.DEFAULT),
+        an_oss(1, service_key="minio"),
+    )
+
+    await service.delete([1])
+
+    buckets = {storage.config.config_key for storage in connector.storages}
+    assert buckets == {"minio"}
+
+
+async def test_list_by_ids_skips_the_ones_that_are_gone(
+    service: OssService, session: AsyncSession
+) -> None:
+    await store(session, an_oss_config(1), an_oss(1))
+
+    views = await service.list_by_ids([1, 404])
+
+    assert [view.id for view in views] == [1]

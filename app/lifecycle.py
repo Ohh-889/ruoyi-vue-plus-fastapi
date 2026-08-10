@@ -19,6 +19,7 @@ from app.core.taskqueue.runtime import INSTANCE_ID as TASK_INSTANCE_ID
 from app.infra.db import close_engine, get_engine, get_session_factory
 from app.infra.db.scoping import install_audit_filling, install_tenant_scoping
 from app.infra.mail import get_mailer
+from app.infra.oss import close_storage_factory
 from app.infra.realtime import close_realtime, start_realtime
 from app.infra.redis import close_redis_client, get_redis_client
 from app.infra.sms import get_sms_sender
@@ -44,6 +45,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
         get_mailer()  # 同理：TLS 开关冲突这类配置错，要在启动时炸而不是等第一封信
         get_sms_sender()  # 同理：认不出的 SMS_PROVIDER 要在启动时炸而不是等第一条验证码
+
+        # 对象存储客户端是按需建的（配置存在数据库里，启动时还不知道有几套），这里只登记
+        # 关闭。不建的话，进程退出时那些 aiohttp 连接池会被 GC 抱怨"session 未关闭"。
+        stack.push_async_callback(close_storage_factory)
 
         # 只能暴露连接串本身的语法错误：建引擎不连接，连不上要等第一条 SQL
         get_engine()

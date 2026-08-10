@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.infra.db import session_scope
 from app.infra.mail import Mailer, get_mailer
+from app.infra.oss import StorageFactory, get_storage_factory
 from app.infra.realtime import (
     ConnectionRegistry,
     InboundDispatcher,
@@ -33,6 +34,8 @@ RedisDep = Annotated[PrefixedRedis, Depends(get_redis_client)]
 MailerDep = Annotated[Mailer, Depends(get_mailer)]
 # 默认 SMS_PROVIDER=log，只把短信写进日志不往外发
 SmsSenderDep = Annotated[SmsSender, Depends(get_sms_sender)]
+# 按配置复用对象存储客户端。配置本身从 sys_oss_config 读，不在这里
+StorageFactoryDep = Annotated[StorageFactory, Depends(get_storage_factory)]
 # WebSocket 和 SSE 共用这一张注册表
 RegistryDep = Annotated[ConnectionRegistry, Depends(get_registry)]
 # 上行消息按 type 找处理器的路由表，处理器由各模块在启动时登记

@@ -289,6 +289,15 @@ class Settings(BaseSettings):
     # 大导出要能挪到挂载卷上。
     excel_tmp_dir: str = ""
 
+    # 上传到对象存储的单个文件大小上限（MB）。
+    #
+    # 走的是服务器中转，所以这个值同时决定了一次上传占着一个 worker 多久：100MB 的文件在
+    # 10Mbps 的上行下要占八十秒。真要传大文件应该改成前端直传，见 modules/oss/README.md。
+    #
+    # 反向代理那一层也有自己的上限（nginx 的 client_max_body_size 默认只有 1MB），两处对不上
+    # 时先撞上的是代理，报的是 413 而且不带业务信封。
+    oss_max_upload_mb: float = Field(default=50.0, gt=0)
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

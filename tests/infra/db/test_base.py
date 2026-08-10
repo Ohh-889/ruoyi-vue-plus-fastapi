@@ -9,6 +9,7 @@ from app.modules.logininfor import models as logininfor_models  # noqa: F401
 from app.modules.notice import models as notice_models  # noqa: F401
 from app.modules.notification import models as notification_models  # noqa: F401
 from app.modules.operlog import models as operlog_models  # noqa: F401
+from app.modules.oss import models as oss_models  # noqa: F401
 from app.modules.tenant import models as tenant_models  # noqa: F401
 from app.modules.user.models import User
 
@@ -39,6 +40,8 @@ def test_abstract_bases_do_not_create_tables() -> None:
         "sys_notify_msg_revision",
         "sys_notify_preference",
         "sys_notify_task",
+        "sys_oss",
+        "sys_oss_config",
         "sys_post",
         "sys_role",
         "sys_role_dept",

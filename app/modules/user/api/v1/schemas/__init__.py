@@ -32,7 +32,12 @@ from app.modules.user.api.v1.schemas.user_import_row import (
 from app.modules.user.api.v1.schemas.user_info_response import UserInfoResponse
 from app.modules.user.api.v1.schemas.user_list_query import UserListQuery
 from app.modules.user.api.v1.schemas.user_option_query import UserOptionQuery
+from app.modules.user.api.v1.schemas.user_password_change_request import (
+    UserPasswordChangeRequest,
+)
 from app.modules.user.api.v1.schemas.user_password_request import UserPasswordRequest
+from app.modules.user.api.v1.schemas.user_profile_request import UserProfileRequest
+from app.modules.user.api.v1.schemas.user_profile_response import UserProfileResponse
 from app.modules.user.api.v1.schemas.user_response import UserResponse
 from app.modules.user.api.v1.schemas.user_save_request import UserSaveRequest
 from app.modules.user.api.v1.schemas.user_status_request import UserStatusRequest
@@ -52,7 +57,10 @@ __all__ = [
     "UserFilterQuery",
     "UserListQuery",
     "UserOptionQuery",
+    "UserPasswordChangeRequest",
     "UserPasswordRequest",
+    "UserProfileRequest",
+    "UserProfileResponse",
     "UserResponse",
     "UserSaveRequest",
     "UserStatusRequest",

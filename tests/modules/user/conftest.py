@@ -14,7 +14,7 @@ from app.modules.tenant.exceptions import TenantAccountLimitReached
 from app.modules.user.directory import UserDirectory
 from app.modules.user.models import User
 from app.modules.user.repository import UserRepository
-from app.modules.user.service import UserAdminService, UserService
+from app.modules.user.service import UserAdminService, UserProfileService, UserService
 
 # 导入时给新账号设的初始密码。测试里写死一个，不跟着 .env 走。
 IMPORT_PASSWORD = "imported-s3cret"
@@ -69,6 +69,13 @@ def service(async_session: AsyncSession, repository: UserRepository) -> UserServ
     # 部门用真的，不用替身：`dept_name` 要不要跟着身份出来，只有连着库才验得出来
     depts = DeptService(DeptRepository(async_session), UserDirectory(UserRepository(async_session)))
     return UserService(async_session, repository, depts)
+
+
+@pytest.fixture
+def profile_service(async_session: AsyncSession, repository: UserRepository) -> UserProfileService:
+    # 部门用真的：改完资料回的那一行要带 dept_name，替身验不出来
+    depts = DeptService(DeptRepository(async_session), UserDirectory(UserRepository(async_session)))
+    return UserProfileService(async_session, repository, depts)
 
 
 class StubRoleCatalog:

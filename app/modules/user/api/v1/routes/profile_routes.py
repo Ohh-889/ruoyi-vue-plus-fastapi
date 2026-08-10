@@ -1,0 +1,72 @@
+"""个人中心 v1 路由，对应 RuoYi SysProfileController。
+
+路径沿用 RuoYi 的 `/system/user/profile`，改密码那条是 `updatePwd`。
+
+**这三条挂 `CurrentUserDep` 而不是 `SuperAdminDep`**：改的是自己那一行，谁都该进得来。用户
+id 只从会话取，请求体里没有这个字段。
+
+RuoYi 那边每条写接口还挂着 `DataPermissionHelper.ignore(...)`，因为"改自己"不该被数据权限
+拦住。本项目还没有数据权限那一层，所以这里什么都不用做。
+
+头像上传（RuoYi 的 `POST /avatar`）没有迁过来：它要把文件落进对象存储，再把 oss_id 写回
+`sys_user.avatar`，而 `app/modules/oss/` 目前只有表结构，对象存储客户端那一层还没建。
+"""
+
+from __future__ import annotations
+
+from fastapi import APIRouter
+
+from app.core.operlog import BusinessType, OperLogRoute, oper_log
+from app.core.response import R
+from app.modules.auth.dependencies import CurrentUserDep
+from app.modules.user.api.deps import UserBindingLoaderDep, UserProfileServiceDep
+from app.modules.user.api.v1.schemas import (
+    UserPasswordChangeRequest,
+    UserProfileRequest,
+    UserProfileResponse,
+)
+from app.modules.user.dependencies import UserServiceDep
+
+router = APIRouter(
+    prefix="/system/user/profile", tags=["system-user-profile"], route_class=OperLogRoute
+)
+
+
+# 查询接口不标 @oper_log
+@router.get("", response_model=R[UserProfileResponse], summary="获取个人信息")
+async def get_profile(
+    session: CurrentUserDep, users: UserServiceDep, loader: UserBindingLoaderDep
+) -> R[UserProfileResponse]:
+    """本人那一行，加上他的角色名和岗位名拼成的两个串。"""
+    item = await users.get_profile(session.user_id)
+    return R.ok(UserProfileResponse.of(item, await loader.of(item)))
+
+
+@router.put("", response_model=R[UserProfileResponse], summary="修改个人信息")
+@oper_log("个人信息", business_type=BusinessType.UPDATE)
+async def update_profile(
+    body: UserProfileRequest,
+    session: CurrentUserDep,
+    service: UserProfileServiceDep,
+    loader: UserBindingLoaderDep,
+) -> R[UserProfileResponse]:
+    """改自己的昵称、邮箱、手机号、性别。
+
+    RuoYi 回的是 `R<Void>`，这里回改完的那一份，和本模块新增、修改用户两条接口一致：改完昵称
+    右上角要立刻显示新的，前端不用再打一次 `GET /profile`。
+    """
+    item = await service.update(session.user_id, body.to_draft())
+    return R.ok(UserProfileResponse.of(item, await loader.of(item)), msg="修改成功")
+
+
+@router.put("/updatePwd", response_model=R[None], summary="修改密码")
+# oldPassword / newPassword 都按子串命中自动脱敏，不用再写 exclude_params
+@oper_log("个人信息", business_type=BusinessType.UPDATE)
+async def update_password(
+    body: UserPasswordChangeRequest, session: CurrentUserDep, service: UserProfileServiceDep
+) -> R[None]:
+    """改自己的密码。旧密码对不上、新旧密码相同都拒。"""
+    await service.change_password(
+        session.user_id, old_password=body.old_password, new_password=body.new_password
+    )
+    return R.ok(msg="修改成功")

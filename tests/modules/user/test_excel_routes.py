@@ -19,7 +19,7 @@ from app.main import app
 from app.modules.auth.dependencies import get_super_admin
 from app.modules.user.api.deps import get_user_admin_service, get_user_labels
 from app.modules.user.api.labels import DictLabels, UserLabels
-from app.modules.user.api.v1 import routes as routes_module
+from app.modules.user.api.v1.routes import user_routes as routes_module
 from app.modules.user.dependencies import get_user_service
 from app.modules.user.listing import UserListFilter, UserListItem
 from app.modules.user.service import ImportFailure, ImportTally, UserImport

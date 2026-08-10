@@ -134,6 +134,22 @@ class SelfDeletionRejected(UserError):
         self.user_id = user_id
 
 
+class OldPasswordMismatch(UserError):
+    """个人中心改密码时，给的旧密码对不上。"""
+
+    def __init__(self, user_id: int) -> None:
+        super().__init__(f"旧密码不正确：{user_id}")
+        self.user_id = user_id
+
+
+class PasswordUnchanged(UserError):
+    """新密码和现在这个一样，改了等于没改。"""
+
+    def __init__(self, user_id: int) -> None:
+        super().__init__(f"新密码与旧密码相同：{user_id}")
+        self.user_id = user_id
+
+
 class UnknownRoleAssigned(UserError):
     """勾中的角色里有不存在的。"""
 
@@ -192,6 +208,10 @@ USER_ERROR_MAPPINGS: dict[type[Exception], ErrorMapping] = {
     SuperAdminRoleNotAssignable: ErrorMapping(
         HTTPStatus.FORBIDDEN, "不允许为普通用户分配超级管理员角色"
     ),
+    # 400 而不是 401：他的令牌是好的，不对的是请求体里那个旧密码。给 401 会被前端的拦截器
+    # 当成登录失效，直接把正在改密码的人踢回登录页。
+    OldPasswordMismatch: ErrorMapping(HTTPStatus.BAD_REQUEST, "旧密码不正确"),
+    PasswordUnchanged: ErrorMapping(HTTPStatus.BAD_REQUEST, "新密码不能与旧密码相同"),
     # 400 而不是 404：找不到的不是请求的那个用户，是请求体里带的关联 id，这条请求本身有问题。
     UnknownRoleAssigned: ErrorMapping(HTTPStatus.BAD_REQUEST, "选中的角色不存在，请刷新后重试"),
     UnknownPostAssigned: ErrorMapping(HTTPStatus.BAD_REQUEST, "选中的岗位不存在，请刷新后重试"),

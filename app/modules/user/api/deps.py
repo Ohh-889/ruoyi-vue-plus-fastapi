@@ -24,7 +24,7 @@ from app.modules.user.api.binding import UserBindingLoader
 from app.modules.user.api.labels import UserLabels, load_user_labels
 from app.modules.user.dependencies import UserServiceDep
 from app.modules.user.repository import UserRepository
-from app.modules.user.service import UserAdminService
+from app.modules.user.service import UserAdminService, UserProfileService
 
 
 def get_user_admin_service(
@@ -47,6 +47,15 @@ def get_user_admin_service(
 
 
 UserAdminServiceDep = Annotated[UserAdminService, Depends(get_user_admin_service)]
+
+
+def get_user_profile_service(session: SessionDep, depts: DeptServiceDep) -> UserProfileService:
+    # service 和仓储共用这一个会话对象，事务边界因此落在用例上
+    return UserProfileService(session, UserRepository(session), depts)
+
+
+# 个人中心那三条路由用，别的模块要"改某个人的资料"该走 UserAdminService
+UserProfileServiceDep = Annotated[UserProfileService, Depends(get_user_profile_service)]
 
 
 def get_user_binding_loader(

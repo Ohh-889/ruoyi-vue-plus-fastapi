@@ -2,12 +2,13 @@
 
 用户上下文。对应 RuoYi 的 `sys_user`，但只承担"用户是谁"，角色、部门、菜单各自是别的上下文。
 
-当前有表结构、用例，以及 RuoYi `SysUserController` 的全部接口。
+当前有表结构、用例，RuoYi `SysUserController` 的全部接口，以及 `SysProfileController` 的个人
+中心（头像上传除外，见已知缺口）。
 
 ## 对外入口
 
-HTTP。路径沿用 RuoYi 的驼峰写法，前端不用改；权限点模块接入前，除 `getInfo` 外都只允许超级
-管理员调用（`getInfo` 是每个登录用户都要打的接口，挡了谁都进不去）。
+HTTP。路径沿用 RuoYi 的驼峰写法，前端不用改；权限点模块接入前，除 `getInfo` 和个人中心那三条
+外都只允许超级管理员调用（那几条是每个登录用户都要打的，挡了谁都进不去）。
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
@@ -27,6 +28,13 @@ HTTP。路径沿用 RuoYi 的驼峰写法，前端不用改；权限点模块接
 | POST | `/system/user/importTemplate` | 下载导入模板 |
 | GET | `/system/user/` | 新增表单的角色候选（不带 id 的那条） |
 | GET | `/system/user/{userId}` | 详情 + 角色和岗位候选 |
+| GET | `/system/user/profile` | 个人中心：本人 + 角色名和岗位名拼的两个串 |
+| PUT | `/system/user/profile` | 改自己的昵称、邮箱、手机号、性别 |
+| PUT | `/system/user/profile/updatePwd` | 改自己的密码，要验旧密码 |
+
+路由分两个文件（`api/v1/routes/user_routes.py` 和 `profile_routes.py`），对应 RuoYi 那两个
+Controller。**个人中心那一份必须先 include**，否则 `/system/user/profile` 会被
+`/system/user/{userId}` 抢先匹配，然后按"用户 id 不是整数"回 422。
 
 列表支持账号、昵称、状态、手机号、创建时间、部门子树、用户 id 筛选，以及
 `orderByColumn/isAsc` 白名单排序。兼容 RuoYi 的 `pageNum/pageSize` 和
@@ -50,6 +58,15 @@ HTTP。路径沿用 RuoYi 的驼峰写法，前端不用改；权限点模块接
   表单回填读 id。没挂任何角色或岗位的人是空数组，不会是 null。
 - **`roleId` 这个字段没有**。RuoYi SysUserVo 里有它，但那边也没有任何查询会填，位置换成了
   `posts`，和 `roles` 对称。
+- **个人中心的 `user` 用的是列表和详情里同一份 `UserResponse`**，没有照抄 ProfileUserVo。那份
+  在 RuoYi 是为了绕开脱敏注解才单开的，本项目的手机号和邮箱不脱敏，再来一份只是多一处要跟着
+  改的契约。`roleGroup` / `postGroup` 照旧给，个人中心页面直接显示它们。
+- **改个人信息回的也是改完那一份**，RuoYi 是 `R<Void>`。改完昵称右上角要立刻显示新的，前端不用
+  再打一次 `GET /profile`。
+- **个人中心的邮箱和手机号收空串当没填。** 表单里清空是正常操作，清空后前端回传的是 `""`，
+  不转成 null 会撞上格式校验，用户看到的是一条 422 而不是"已保存"。RuoYi 那边是 Jakarta 的
+  `@Email` 对空串放行，行为对齐它。管理端新增 / 修改用户那两个请求体没有这条，它们的表单不会
+  提交空串。
 
 `service.py` 的 `UserService`（查询和登录相关），外部模块只调它，不要 import `models.py` /
 `repository.py`：
@@ -93,6 +110,20 @@ HTTP。路径沿用 RuoYi 的驼峰写法，前端不用改；权限点模块接
 - `delete(user_ids, operator_id=)` —— 软删一批，连角色和岗位关联一起清掉。
 - `reset_password(user_id, password)` / `change_status(user_id, status)` /
   `assign_roles(user_id, role_ids)`。
+
+`service.py` 的 `UserProfileService`，个人中心那两条写用例，一次调用一个事务：
+
+- `update(user_id, ProfileDraft)` —— 改昵称、邮箱、手机号、性别。`ProfileDraft` 只有这四项，
+  账号名、状态、部门、角色、岗位都不在里面：少收一个字段就少一条越权路径。
+- `change_password(user_id, old_password=, new_password=)` —— 旧密码对不上抛
+  `OldPasswordMismatch`，新旧相同抛 `PasswordUnchanged`，两条都是 400。从没设过密码的账号
+  （`password` 是空串那个哨兵值）一律对不上，只能找管理员重置——放行的话，谁先拿一个空的旧
+  密码打过来，谁就把那个账号占为己有了。
+
+**它没有并进 `UserAdminService`**，不只是为了少几个依赖：那边每条写路径都先过
+`_require_editable`，超管账号一律拦掉，而超管本人当然要能改自己的昵称和密码。合起来就得在每个
+方法上开一个"是本人就放行"的口子，漏开一次就是一条越权。用户 id 一律由路由从会话里取，这一层
+不认"请求体里的 userId"。
 
 **读写分成两个类**，理由和 role、dept 那边一样：`UserService` 被 auth、role、post、menu 四个
 模块依赖着，而写用例要问角色和岗位模块"勾中的这些还在不在"。塞进同一个类，那几个模块的对象
@@ -255,6 +286,9 @@ service 是每请求一个，所以生命周期正好是一次导入。修完之
   没改的账号会一直用着那个共用密码。要补的是 `sys_user` 上的 `pwd_update_date` 列 + 登录时
   判一下从没改过密码就跳转改密页，涉及 `auth` 模块，单独做。
 - **没有找回密码流程。** 用户自己忘了密码只能找管理员重置。
+- **头像上传没迁**（RuoYi `SysProfileController` 的 `POST /system/user/profile/avatar`）。它要
+  把文件落进对象存储再把 oss_id 写回 `sys_user.avatar`，而 `app/modules/oss/` 目前只有表结构，
+  `app/infra/oss/` 那层客户端还没建。跟 `SysOssController` 一起做。
 - **数据权限还没有。** RuoYi 的 `checkUserDataScope` 会挡住"看别的部门的人"，本项目还没有
   数据权限模块，所以这些接口目前是租户内全可见，只靠超管门禁挡着。角色的 `dataScope` 已经
   存下来了，缺的是把它翻译成查询条件的那一层。

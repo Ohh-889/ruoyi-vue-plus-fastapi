@@ -24,6 +24,8 @@ from app.modules.user.exceptions import (
     EmailNotRegistered,
     EmailTaken,
     NotSuperAdmin,
+    OldPasswordMismatch,
+    PasswordUnchanged,
     PhoneNotRegistered,
     PhoneTaken,
     SelfDeletionRejected,
@@ -96,6 +98,20 @@ class UserDraft:
     remark: str | None = None
     role_ids: tuple[int, ...] = ()
     post_ids: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ProfileDraft:
+    """当事人在个人中心能改的那几项。
+
+    比 `UserDraft` 少的都是他不该自己动的：账号名、状态、部门、角色、岗位。少收一个字段就少
+    一条越权路径，所以这里不是把 `UserDraft` 拿来复用再忽略几项。
+    """
+
+    nickname: str
+    email: str | None = None
+    phone: str | None = None
+    sex: Sex = Sex.UNKNOWN
 
 
 @dataclass(frozen=True, slots=True)
@@ -451,6 +467,66 @@ class UserService:
 
         await self._session.commit()
         return user.id
+
+
+class UserProfileService:
+    """个人中心：当事人改自己的资料和密码。一次调用一个事务。
+
+    没有跟 `UserAdminService` 合在一起，不只是为了少几个依赖。那边每条写路径都先过
+    `_require_editable`，超管账号一律拦掉，而超管本人当然要能改自己的昵称和密码。合起来就得
+    在每个方法上开一个"是本人就放行"的口子，漏开一次就是一条越权。
+
+    用户 id 一律由调用方从会话里取，方法签名收的是它。这一层不认"请求体里的 userId"。
+    """
+
+    def __init__(
+        self, session: AsyncSession, repository: UserRepository, depts: DeptService
+    ) -> None:
+        self._session = session
+        self._repository = repository
+        self._depts = depts
+
+    async def update(self, user_id: int, draft: ProfileDraft) -> UserListItem:
+        """改自己的昵称、邮箱、手机号、性别。"""
+        user = await self._require(user_id)
+        await self._ensure_unique(draft, user_id=user_id)
+
+        user.nickname = draft.nickname
+        user.email = draft.email
+        user.phonenumber = draft.phone
+        user.sex = draft.sex
+        await self._session.commit()
+        return _item(user, await self._depts.name_of(user.dept_id))
+
+    async def change_password(self, user_id: int, *, old_password: str, new_password: str) -> None:
+        """改自己的密码，旧密码要对得上。明文只到这一层，落库的是哈希。
+
+        从没设过密码的账号（`password` 存的是空串那个哨兵值）在这里一律对不上，只能找管理员
+        重置。放行的话，谁先拿一个空的旧密码打过来，谁就把那个账号占为己有了。
+        """
+        user = await self._require(user_id)
+        if not verify_password(old_password, user.password):
+            raise OldPasswordMismatch(user_id)
+        if verify_password(new_password, user.password):
+            raise PasswordUnchanged(user_id)
+
+        user.password = hash_password(new_password)
+        await self._session.commit()
+
+    async def _require(self, user_id: int) -> User:
+        user = await self._repository.find_by_id(user_id)
+        if user is None:
+            # 这里找不到的是发请求的人自己，令牌发出去之后账号被删了。抛 `UserNotFound` 的话
+            # 他收到的是 404"用户不存在"，而实际该发生的是被登出。
+            raise SessionUserGone(user_id)
+        return user
+
+    async def _ensure_unique(self, draft: ProfileDraft, *, user_id: int) -> None:
+        """手机号和邮箱只在填了的时候查：没填的存 NULL，两行 NULL 在唯一性上不算冲突。"""
+        if draft.phone and await self._repository.exists_phone(draft.phone, exclude_id=user_id):
+            raise PhoneTaken(draft.phone)
+        if draft.email and await self._repository.exists_email(draft.email, exclude_id=user_id):
+            raise EmailTaken(draft.email)
 
 
 class UserAdminService:

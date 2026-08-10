@@ -1,4 +1,4 @@
-"""用户管理 v1 路由。
+"""用户管理 v1 路由，对应 RuoYi SysUserController。个人中心那几条在 `profile_routes.py`。
 
 路径沿用 RuoYi 的驼峰写法（`getInfo`、`optionselect`、`resetPwd`、`changeStatus`、
 `authRole`），改成别的写法要两个仓库一起发版。

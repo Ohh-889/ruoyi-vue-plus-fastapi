@@ -423,8 +423,8 @@ ZSET 下标分页：脏 sid 是读到设备为空时才发现的，只读一页�
 
 分页和筛选长在同一个 `OnlineQuery` 上，不能拆成几个参数——FastAPI（0.140）只要看到端点还有
 别的查询参数，就会把查询模型当成一个名叫 `query` 的普通参数，然后报"缺少 query"。用例收的
-是它翻出来的 `DeviceFilter`（`online/`），返回 `DevicePage`，接口层再拼成
-`R[Page[UserOnline]]`。
+是它翻出来的 `DeviceFilter`（`online/`）加一个 `PageWindow`，返回
+`PageResult[OnlineDevice]`，接口层再拼成 `R[Page[UserOnline]]`。
 
 对照 RuoYi 的同一张列表（`SysUserOnlineController.list`）：
 

@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 from fakeredis import FakeAsyncRedis
 
+from app.core.pagination import PageWindow
 from app.infra.ipregion import LOCAL_ADDRESS
 from app.modules.auth.credentials import EmailCredentials, PasswordCredentials, SmsCredentials
 from app.modules.auth.exceptions import (
@@ -789,7 +790,11 @@ async def test_a_failed_refresh_takes_the_device_off_the_list(
         await service.refresh(token.refresh_token)
 
     assert await online.list_devices(me) == []
-    assert (await online.list_tenant_devices(ALICE.tenant_id, DeviceFilter())).total == 0
+    assert (
+        await online.list_tenant_devices(
+            ALICE.tenant_id, DeviceFilter(), PageWindow(current=1, size=10)
+        )
+    ).total == 0
 
 
 async def test_the_issued_pair_reports_its_own_lifetimes(

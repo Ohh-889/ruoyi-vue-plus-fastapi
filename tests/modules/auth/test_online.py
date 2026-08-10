@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import pytest
 
+from app.core.pagination import PageWindow
 from app.modules.auth.exceptions import NotAuthenticated
 from app.modules.auth.journal import Caller
 from app.modules.auth.online import DeviceFilter, OnlineService
@@ -18,6 +19,9 @@ from app.modules.auth.service import AuthService
 
 from .conftest import ALICE
 from .test_login import a_login
+
+# 只关心筛选结果、不关心翻页的用例统一用它，省得每条都写一遍分页参数
+_FIRST_PAGE = PageWindow(current=1, size=10)
 
 # --- 管理端强退 ---------------------------------------------------------------
 
@@ -65,7 +69,7 @@ async def test_the_tenant_list_covers_every_account(
     await service.login(a_login())
     await service.login(a_login())
 
-    page = await online.list_tenant_devices(ALICE.tenant_id, DeviceFilter())
+    page = await online.list_tenant_devices(ALICE.tenant_id, DeviceFilter(), _FIRST_PAGE)
 
     assert page.total == 2
     assert len(page.records) == 2
@@ -75,7 +79,9 @@ async def test_the_tenant_list_pages(service: AuthService, online: OnlineService
     for _ in range(3):
         await service.login(a_login())
 
-    page = await online.list_tenant_devices(ALICE.tenant_id, DeviceFilter(current=2, size=2))
+    page = await online.list_tenant_devices(
+        ALICE.tenant_id, DeviceFilter(), PageWindow(current=2, size=2)
+    )
 
     assert page.total == 3
     assert len(page.records) == 1
@@ -85,7 +91,9 @@ async def test_the_tenant_list_filters_by_ip(service: AuthService, online: Onlin
     await service.login(a_login(), caller=Caller(ip="10.0.0.1"))
     await service.login(a_login(), caller=Caller(ip="10.0.0.2"))
 
-    page = await online.list_tenant_devices(ALICE.tenant_id, DeviceFilter(ip="10.0.0.2"))
+    page = await online.list_tenant_devices(
+        ALICE.tenant_id, DeviceFilter(ip="10.0.0.2"), _FIRST_PAGE
+    )
 
     assert page.total == 1
     assert page.records[0].device.ip == "10.0.0.2"
@@ -96,8 +104,12 @@ async def test_the_tenant_list_filters_by_username(
 ) -> None:
     await service.login(a_login())
 
-    hit = await online.list_tenant_devices(ALICE.tenant_id, DeviceFilter(username=ALICE.username))
-    miss = await online.list_tenant_devices(ALICE.tenant_id, DeviceFilter(username="nobody"))
+    hit = await online.list_tenant_devices(
+        ALICE.tenant_id, DeviceFilter(username=ALICE.username), _FIRST_PAGE
+    )
+    miss = await online.list_tenant_devices(
+        ALICE.tenant_id, DeviceFilter(username="nobody"), _FIRST_PAGE
+    )
 
     assert hit.total == 1
     assert miss.total == 0
@@ -113,7 +125,7 @@ async def test_a_kicked_session_leaves_the_tenant_list(
 
     await online.kick_other_devices(me)
 
-    page = await online.list_tenant_devices(ALICE.tenant_id, DeviceFilter())
+    page = await online.list_tenant_devices(ALICE.tenant_id, DeviceFilter(), _FIRST_PAGE)
     assert [record.sid for record in page.records] == [me.sid]
 
 
@@ -124,4 +136,6 @@ async def test_logging_out_leaves_the_tenant_list(
 
     await service.logout(token.access_token)
 
-    assert (await online.list_tenant_devices(ALICE.tenant_id, DeviceFilter())).total == 0
+    assert (
+        await online.list_tenant_devices(ALICE.tenant_id, DeviceFilter(), _FIRST_PAGE)
+    ).total == 0

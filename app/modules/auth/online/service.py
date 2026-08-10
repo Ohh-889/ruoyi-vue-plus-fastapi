@@ -10,8 +10,8 @@
 
 from __future__ import annotations
 
+from app.core.pagination import PageResult, PageWindow
 from app.modules.auth.online.device_filter import DeviceFilter
-from app.modules.auth.online.device_page import DevicePage
 from app.modules.auth.repository import TokenRepository
 from app.modules.auth.session import AuthSession, OnlineDevice
 
@@ -40,7 +40,9 @@ class OnlineService:
         """某个账号的在线设备。管理端查别人用，没有"本机"这个概念。"""
         return await self._tokens.list_devices(tenant_id, user_id)
 
-    async def list_tenant_devices(self, tenant_id: str, criteria: DeviceFilter) -> DevicePage:
+    async def list_tenant_devices(
+        self, tenant_id: str, criteria: DeviceFilter, window: PageWindow
+    ) -> PageResult[OnlineDevice]:
         """整个租户还在线的会话，最近登录的在前。管理端的在线用户列表。
 
         筛选和分页都在读完之后做。索引里可能有已经过期的 sid，只有把设备读出来才知道哪些
@@ -52,8 +54,11 @@ class OnlineService:
         if criteria.username:
             devices = [online for online in devices if online.device.username == criteria.username]
 
-        page = devices[criteria.offset : criteria.offset + criteria.size]
-        return DevicePage(records=page, total=len(devices))
+        # total 给的是筛完的总条数，不是这一页的——分页控件靠它算一共有几页
+        return PageResult(
+            records=devices[window.offset : window.offset + window.size],
+            total=len(devices),
+        )
 
     async def kick_session(self, tenant_id: str, sid: str) -> None:
         """管理端强退一台设备，不需要先知道它属于谁——`sid` 直接取自全站在线列表那一行。

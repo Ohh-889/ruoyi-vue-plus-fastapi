@@ -50,14 +50,10 @@ async def list_tenant_online(
 
     分页和筛选条件都在 `OnlineQuery` 一个模型里，不能拆成几个参数，理由见那个类。
     """
-    page = await service.list_tenant_devices(admin.tenant_id, query.to_filter())
-    return R.ok(
-        Page.of(
-            [UserOnline.from_device(online) for online in page.records],
-            total=page.total,
-            query=query,
-        )
+    result = await service.list_tenant_devices(
+        admin.tenant_id, query.to_filter(), query.to_window()
     )
+    return R.ok(Page.from_result(result.map(UserOnline.from_device), query=query))
 
 
 @router.delete("/online/all/{token_id}", response_model=R[None], summary="强退指定会话")

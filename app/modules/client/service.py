@@ -19,7 +19,7 @@ from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.pagination import PageResult, PageWindow
+from app.core.pagination import PageResult, PageWindow, iter_pages
 from app.modules.client.constants import (
     DEFAULT_ACTIVE_TIMEOUT_SECONDS,
     DEFAULT_TOKEN_TIMEOUT_SECONDS,
@@ -153,23 +153,11 @@ class ClientService:
         result = await self._repository.page(criteria, page)
         return result.map(_view)
 
-    async def iter_export_pages(
+    def iter_export_pages(
         self, criteria: ClientCriteria, *, size: int = EXPORT_PAGE_SIZE
     ) -> AsyncIterator[list[ClientView]]:
-        """按页交出导出数据，整张表不同时进内存。
-
-        用 offset 翻页，所以导出期间有人新增或删除客户端时，页边界上可能重复或漏掉一行。换成
-        按 id 游标能避免，但那样就不支持按任意列排序了，而导出要跟着列表页的排序走。
-        """
-        current = 1
-        while True:
-            result = await self.list_clients(criteria, PageWindow(current, size))
-            if not result.records:
-                return
-            yield result.records
-            if current * size >= result.total:
-                return
-            current += 1
+        """按页交出导出数据，整张表不同时进内存。"""
+        return iter_pages(lambda window: self.list_clients(criteria, window), size=size)
 
     async def get(self, record_id: int) -> ClientView:
         """按主键取一个客户端，没有就抛 `ClientRecordNotFound`。"""

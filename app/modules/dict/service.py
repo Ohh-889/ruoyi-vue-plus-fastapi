@@ -15,7 +15,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.pagination import PageResult, PageWindow
+from app.core.pagination import PageResult, PageWindow, iter_pages
 from app.modules.dict.cache import DictCache
 from app.modules.dict.constants import EXPORT_PAGE_SIZE, YesNo
 from app.modules.dict.exceptions import (
@@ -177,23 +177,11 @@ class DictTypeService:
         result = await self._types.page(criteria, page)
         return result.map(_type_view)
 
-    async def iter_export_pages(
+    def iter_export_pages(
         self, criteria: DictTypeCriteria, *, size: int = EXPORT_PAGE_SIZE
     ) -> AsyncIterator[list[DictTypeView]]:
-        """按页交出导出数据，整张表不同时进内存。
-
-        用 offset 翻页，所以导出期间有人新增或删除字典类型时，页边界上可能重复或漏掉一行。换成
-        按 id 游标能避免，但那样就不支持按任意列排序了，而导出要跟着列表页的排序走。
-        """
-        current = 1
-        while True:
-            result = await self.list_types(criteria, PageWindow(current, size))
-            if not result.records:
-                return
-            yield result.records
-            if current * size >= result.total:
-                return
-            current += 1
+        """按页交出导出数据，整张表不同时进内存。"""
+        return iter_pages(lambda window: self.list_types(criteria, window), size=size)
 
     async def all_types(self) -> list[DictTypeView]:
         """字典类型下拉框，对应 RuoYi 的 `/optionselect`。类型是配置数据，不分页。"""
@@ -300,19 +288,11 @@ class DictDataService:
         result = await self._data.page(criteria, page)
         return result.map(_data_view)
 
-    async def iter_export_pages(
+    def iter_export_pages(
         self, criteria: DictDataCriteria, *, size: int = EXPORT_PAGE_SIZE
     ) -> AsyncIterator[list[DictDataView]]:
-        """按页交出导出数据，整张表不同时进内存。翻页口径同 `DictTypeService.iter_export_pages`。"""
-        current = 1
-        while True:
-            result = await self.list_data(criteria, PageWindow(current, size))
-            if not result.records:
-                return
-            yield result.records
-            if current * size >= result.total:
-                return
-            current += 1
+        """按页交出导出数据，整张表不同时进内存。"""
+        return iter_pages(lambda window: self.list_data(criteria, window), size=size)
 
     async def data_of_type(self, dict_type: str) -> list[DictDataView]:
         """按类型取字典数据，前端下拉框和表格回显都走这里。命中缓存就不查库。

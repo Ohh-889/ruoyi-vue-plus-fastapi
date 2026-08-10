@@ -1,3 +1,5 @@
+from collections.abc import Awaitable, Callable
+
 import pytest
 from pydantic import BaseModel, ValidationError
 
@@ -12,11 +14,22 @@ from app.core.pagination import (
     SortDirection,
     SortItem,
     SortQuery,
+    iter_pages,
 )
 
 
 class Item(BaseModel):
     name: str
+
+
+def paged(total: int) -> Callable[[PageWindow], Awaitable[PageResult[int]]]:
+    """把 0..total-1 当成一张表，按窗口切一页出来。"""
+    rows = list(range(total))
+
+    async def fetch(window: PageWindow) -> PageResult[int]:
+        return PageResult(records=rows[window.offset : window.offset + window.size], total=total)
+
+    return fetch
 
 
 def test_page_copies_the_window_from_the_query() -> None:
@@ -183,3 +196,32 @@ def test_whitelisted_sort_fields_pass() -> None:
 def test_invalid_sort_protocol_is_rejected(order_by: str | None, direction: str | None) -> None:
     with pytest.raises(ValidationError):
         SortablePageQuery(orderByColumn=order_by, isAsc=direction)
+
+
+# --- 逐页遍历 ---
+
+
+async def test_iter_pages_walks_every_row_exactly_once() -> None:
+    pages = [page async for page in iter_pages(paged(7), size=3)]
+
+    assert pages == [[0, 1, 2], [3, 4, 5], [6]]
+
+
+async def test_iter_pages_stops_at_the_total_without_one_more_query() -> None:
+    """最后一页正好填满时不再多打一次查询。导出走的是同一条 SQL，多打一次就是白扫一遍表。"""
+    calls = 0
+    fetch = paged(6)
+
+    async def counted(window: PageWindow) -> PageResult[int]:
+        nonlocal calls
+        calls += 1
+        return await fetch(window)
+
+    pages = [page async for page in iter_pages(counted, size=3)]
+
+    assert pages == [[0, 1, 2], [3, 4, 5]]
+    assert calls == 2
+
+
+async def test_iter_pages_on_an_empty_table_yields_nothing() -> None:
+    assert [page async for page in iter_pages(paged(0), size=3)] == []

@@ -8,7 +8,7 @@ records / current / size / total。前端所有表格组件都按这四个字段
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Container
+from collections.abc import AsyncIterator, Awaitable, Callable, Container
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -50,6 +50,27 @@ class PageResult[T]:
             records=[transform(record) for record in self.records],
             total=self.total,
         )
+
+
+async def iter_pages[T](
+    fetch: Callable[[PageWindow], Awaitable[PageResult[T]]], *, size: int
+) -> AsyncIterator[list[T]]:
+    """反复调 `fetch` 把整个结果集一页一页交出来，导出这类不能整表进内存的场景用它。
+
+    翻的是 offset，所以边翻边有人增删时，页边界上可能重复或漏掉一行。换成按 id 游标能避免，
+    但那样就不支持按任意列排序了，而导出要跟着列表页的排序走。
+
+    拿到 `total` 就停，最后一页正好填满时不会再多打一次必然为空的查询。
+    """
+    current = 1
+    while True:
+        result = await fetch(PageWindow(current, size))
+        if not result.records:
+            return
+        yield result.records
+        if current * size >= result.total:
+            return
+        current += 1
 
 
 class SortDirection(StrEnum):

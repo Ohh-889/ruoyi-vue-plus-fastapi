@@ -13,7 +13,7 @@ from datetime import datetime
 import structlog
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.pagination import PageResult, PageWindow
+from app.core.pagination import PageResult, PageWindow, iter_pages
 from app.modules.operlog.constants import EXPORT_PAGE_SIZE
 from app.modules.operlog.exceptions import OperLogNotFound
 from app.modules.operlog.listing import OperLogCriteria
@@ -86,24 +86,14 @@ class OperLogService:
         result = await self._repository.page(criteria, page)
         return PageResult(records=[_view(entry) for entry in result.records], total=result.total)
 
-    async def iter_export_pages(
+    def iter_export_pages(
         self, criteria: OperLogCriteria, *, size: int = EXPORT_PAGE_SIZE
     ) -> AsyncIterator[list[OperLogView]]:
         """按页交出导出数据，整张表不同时进内存。
 
-        用 offset 翻页，所以导出期间新写进来的日志会把后面的行往后推，页边界上可能重复一行。
-        这张表一直在追加，换成按 id 游标能避免，但那样就不支持按任意列排序了，而导出要跟着
-        列表页的排序走。
+        这张表一直在追加，页边界上只会重复、不会遗漏。
         """
-        current = 1
-        while True:
-            result = await self.list_oper_logs(criteria, PageWindow(current, size))
-            if not result.records:
-                return
-            yield result.records
-            if current * size >= result.total:
-                return
-            current += 1
+        return iter_pages(lambda window: self.list_oper_logs(criteria, window), size=size)
 
     async def delete(self, oper_ids: Sequence[int]) -> None:
         """删一批日志。一次调用一个事务，有一条不存在就整批都不删。

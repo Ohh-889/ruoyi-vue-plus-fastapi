@@ -14,7 +14,7 @@ from collections.abc import AsyncIterator, Sequence
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.pagination import PageResult, PageWindow
+from app.core.pagination import PageResult, PageWindow, iter_pages
 from app.modules.tenant.constants import EXPORT_PAGE_SIZE
 from app.modules.tenant.dto import TenantPackageDraft, TenantPackageOption, TenantPackageView
 from app.modules.tenant.exceptions import (
@@ -47,22 +47,11 @@ class TenantPackageService:
         result = await self._repository.page(criteria, page)
         return result.map(TenantPackageView.from_row)
 
-    async def iter_export_pages(
+    def iter_export_pages(
         self, criteria: TenantPackageCriteria, *, size: int = EXPORT_PAGE_SIZE
     ) -> AsyncIterator[list[TenantPackageView]]:
-        """按页交出导出数据，整张表不同时进内存。
-
-        翻页方式和租户导出一样是 offset，页边界上的重复或遗漏见 `TenantService`。
-        """
-        current = 1
-        while True:
-            result = await self.list_packages(criteria, PageWindow(current, size))
-            if not result.records:
-                return
-            yield result.records
-            if current * size >= result.total:
-                return
-            current += 1
+        """按页交出导出数据，整张表不同时进内存。"""
+        return iter_pages(lambda window: self.list_packages(criteria, window), size=size)
 
     async def options(self) -> list[TenantPackageOption]:
         """新增租户时那个套餐下拉框，只给状态正常的。"""

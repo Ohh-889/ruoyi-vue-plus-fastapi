@@ -16,6 +16,8 @@
 `require_perm`，menu 的 `api/deps.py` 还要拿 `CurrentUserDep` 组它自己的调用者。跨模块
 import 对方的 `api/` 是不允许的，CI 会拦。本文件又没有任何只有 api 层用得着的东西——没有
 labels、没有 schemas——所以整个搬下来，`api/deps.py` 不再存在。
+
+上半部分是 provider 函数，`XxxDep` 别名集中在文件末尾。
 """
 
 from __future__ import annotations
@@ -72,9 +74,6 @@ def get_caller(request: Request) -> Caller:
     return Caller(ip=client_ip(request), user_agent=request.headers.get("user-agent"))
 
 
-CallerDep = Annotated[Caller, Depends(get_caller)]
-
-
 def get_request_host(request: Request) -> str | None:
     """这次请求打在哪个域名上。登录页据此挑出该显示哪几家租户。
 
@@ -89,9 +88,6 @@ def get_request_host(request: Request) -> str | None:
         if host:
             return host
     return request.url.hostname
-
-
-RequestHostDep = Annotated[str | None, Depends(get_request_host)]
 
 
 def get_token_repository(redis: RedisDep) -> TokenRepository:
@@ -119,15 +115,8 @@ def get_login_lockout(redis: RedisDep) -> LoginLockout:
     )
 
 
-# 解锁接口直接要它，所以它有自己的别名，不只是各个登录策略的构造参数
-LoginLockoutDep = Annotated[LoginLockout, Depends(get_login_lockout)]
-
-
 def get_journal(login_logs: LoginInfoServiceDep) -> LoginJournal:
     return LoginJournal(login_logs)
-
-
-JournalDep = Annotated[LoginJournal, Depends(get_journal)]
 
 
 def get_email_login(
@@ -135,11 +124,7 @@ def get_email_login(
     codes: EmailCodeServiceDep,
     lockout: LoginLockoutDep,
 ) -> EmailLogin:
-    """邮箱登录这一路。发码接口直接要它，所以它有自己的入口，不只是注册表里的一项。"""
     return EmailLogin(users, codes, lockout)
-
-
-EmailLoginDep = Annotated[EmailLogin, Depends(get_email_login)]
 
 
 def get_sms_login(
@@ -147,11 +132,7 @@ def get_sms_login(
     codes: SmsCodeServiceDep,
     lockout: LoginLockoutDep,
 ) -> SmsLogin:
-    """手机验证码登录这一路。发码接口直接要它，所以它有自己的入口，不只是注册表里的一项。"""
     return SmsLogin(users, codes, lockout)
-
-
-SmsLoginDep = Annotated[SmsLogin, Depends(get_sms_login)]
 
 
 def get_login_strategies(
@@ -181,8 +162,8 @@ def get_auth_service(
     tenants: TenantServiceDep,
     clients: ClientServiceDep,
     journal: JournalDep,
-    tokens: Annotated[TokenRepository, Depends(get_token_repository)],
-    strategies: Annotated[Mapping[GrantType, LoginStrategy[Any]], Depends(get_login_strategies)],
+    tokens: TokenRepositoryDep,
+    strategies: LoginStrategiesDep,
     permissions: PermissionServiceDep,
 ) -> AuthService:
     settings = get_settings()
@@ -201,17 +182,8 @@ def get_auth_service(
     )
 
 
-AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
-
-
-def get_online_service(
-    tokens: Annotated[TokenRepository, Depends(get_token_repository)],
-) -> OnlineService:
+def get_online_service(tokens: TokenRepositoryDep) -> OnlineService:
     return OnlineService(tokens)
-
-
-# 在线列表和强退。用户模块以后加"停用账号"要立刻生效的话，声明的也是它
-OnlineServiceDep = Annotated[OnlineService, Depends(get_online_service)]
 
 
 def get_registration_service(
@@ -229,9 +201,6 @@ def get_registration_service(
     )
 
 
-RegistrationServiceDep = Annotated[RegistrationService, Depends(get_registration_service)]
-
-
 def get_bearer_token(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
 ) -> str:
@@ -239,9 +208,6 @@ def get_bearer_token(
     if credentials is None:
         raise NotAuthenticated("请求没有携带 Authorization 头")
     return credentials.credentials
-
-
-BearerTokenDep = Annotated[str, Depends(get_bearer_token)]
 
 
 def get_optional_bearer_token(
@@ -253,9 +219,6 @@ def get_optional_bearer_token(
     的可选会话。
     """
     return credentials.credentials if credentials is not None else None
-
-
-OptionalBearerTokenDep = Annotated[str | None, Depends(get_optional_bearer_token)]
 
 
 async def _enter_data_scope(session: AuthSession, dynamic: DynamicTenantService) -> None:
@@ -295,9 +258,6 @@ async def get_current_session(
     return session
 
 
-CurrentUserDep = Annotated[AuthSession, Depends(get_current_session)]
-
-
 async def get_optional_session(
     token: OptionalBearerTokenDep, service: AuthServiceDep, dynamic: DynamicTenantServiceDep
 ) -> AuthSession | None:
@@ -319,9 +279,6 @@ async def get_optional_session(
     return session
 
 
-OptionalUserDep = Annotated[AuthSession | None, Depends(get_optional_session)]
-
-
 async def caller_is_super_admin(session: OptionalUserDep, users: UserServiceDep) -> bool:
     """这次请求是不是超管发出的。匿名、令牌不认、普通账号都是 False。
 
@@ -331,9 +288,6 @@ async def caller_is_super_admin(session: OptionalUserDep, users: UserServiceDep)
     if session is None:
         return False
     return await users.is_super_admin(session.user_id)
-
-
-SuperAdminFlagDep = Annotated[bool, Depends(caller_is_super_admin)]
 
 
 async def get_super_admin(session: CurrentUserDep, users: UserServiceDep) -> AuthSession:
@@ -347,9 +301,6 @@ async def get_super_admin(session: CurrentUserDep, users: UserServiceDep) -> Aut
     """
     await users.ensure_super_admin(session.user_id)
     return session
-
-
-SuperAdminDep = Annotated[AuthSession, Depends(get_super_admin)]
 
 
 # 权限码贴在依赖函数上，给对账脚本用：遍历 app.routes 就能把全站声明过的码取出来，和
@@ -397,3 +348,76 @@ def require_role(*keys: str, mode: Mode = Mode.AND) -> params.Depends:
 
     setattr(check_role, ROLE_KEYS_ATTR, required)
     return Depends(check_role)
+
+
+# --- 依赖别名 ---
+#
+# 全部集中在这里，上面只留 provider：读这个文件的人多半是来查"我该声明哪个 Dep"。
+#
+# 上面的函数签名也用这些别名，能这么写全靠文件顶上的 `from __future__ import annotations`：
+# 注解存成字符串，def 执行时不查这些名字，FastAPI 到路由注册才拿本模块的 globals 解一遍，
+# 那时它们早已就位。删掉那行 import，本模块 import 期就 NameError。
+
+
+# --- 身份 ---
+
+# 需要登录的接口一律声明它。除了拿到人，它还把租户和操作人放进数据层上下文，漏挂等于这个
+# 端点的查询一个租户条件都不带（见 `_enter_data_scope`）
+CurrentUserDep = Annotated[AuthSession, Depends(get_current_session)]
+
+# 匿名也能调、登录后多看到一点内容的接口。令牌过期一律当匿名，不抛 401
+OptionalUserDep = Annotated[AuthSession | None, Depends(get_optional_session)]
+
+# 只有超管能进的管理接口，不是就 403。角色模块落地后这些位置改挂 `require_perm`
+SuperAdminDep = Annotated[AuthSession, Depends(get_super_admin)]
+
+# 只问是不是超管、不挡人。用在"超管能多看到一些"的接口上，目前只有登录页的租户下拉框
+SuperAdminFlagDep = Annotated[bool, Depends(caller_is_super_admin)]
+
+
+# --- 用例入口 ---
+
+# 登录、登出、续签、强退。WebSocket 和 SSE 握手时也拿它自己解令牌，那两条路走不了依赖注入
+AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
+
+# 注册。REGISTER_ENABLED 关着的时候由它抛错，路由不做这个判断
+RegistrationServiceDep = Annotated[RegistrationService, Depends(get_registration_service)]
+
+# 在线列表和强退。用户模块以后加"停用账号"要立刻生效的话，声明的也是它
+OnlineServiceDep = Annotated[OnlineService, Depends(get_online_service)]
+
+# 解锁接口直接要它，所以它有自己的别名，不只是各个登录策略的构造参数
+LoginLockoutDep = Annotated[LoginLockout, Depends(get_login_lockout)]
+
+# 邮箱发码接口。和登录时用的是同一个实例，"哪些地址能收到码"这条规则各建一份迟早配出两套
+EmailLoginDep = Annotated[EmailLogin, Depends(get_email_login)]
+
+# 手机验证码发码接口，同上
+SmsLoginDep = Annotated[SmsLogin, Depends(get_sms_login)]
+
+
+# --- 请求信息 ---
+
+# 要往登录日志里记 IP 和 User-Agent 的接口声明它
+CallerDep = Annotated[Caller, Depends(get_caller)]
+
+# 请求打在哪个域名上，登录页的租户下拉框据此过滤
+RequestHostDep = Annotated[str | None, Depends(get_request_host)]
+
+# 只要令牌串本身、不需要解出身份的接口，比如续签
+BearerTokenDep = Annotated[str, Depends(get_bearer_token)]
+
+# 同上但允许不带，登出用（没带令牌也得当成功返回）
+OptionalBearerTokenDep = Annotated[str | None, Depends(get_optional_bearer_token)]
+
+
+# --- 装配零件 ---
+#
+# 只给本文件的 provider 当参数用。路由不要直接声明它们：拿到的是仓储和裸表，
+# 业务规则在 service 里，绕过去就散了。
+
+TokenRepositoryDep = Annotated[TokenRepository, Depends(get_token_repository)]
+JournalDep = Annotated[LoginJournal, Depends(get_journal)]
+LoginStrategiesDep = Annotated[
+    Mapping[GrantType, LoginStrategy[Any]], Depends(get_login_strategies)
+]

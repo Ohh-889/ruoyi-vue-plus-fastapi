@@ -15,18 +15,26 @@ import logging
 import pytest
 import structlog
 
-from app.core.logger import _render_chain, _shared_processors
+from app.config import Settings
+from app.core.logger import _log_config, _render_chain, _shared_processors
 from app.core.requestid import NO_REQUEST_ID
 
 
-def make_formatter(*, use_json: bool) -> structlog.stdlib.ProcessorFormatter:
+def make_formatter(*, use_json: bool, verbose: bool = False) -> structlog.stdlib.ProcessorFormatter:
     return structlog.stdlib.ProcessorFormatter(
         processors=[
             structlog.stdlib.ProcessorFormatter.remove_processors_meta,
             *_render_chain(use_json),
         ],
-        foreign_pre_chain=_shared_processors(),
+        foreign_pre_chain=_shared_processors(verbose=verbose),
     )
+
+
+def levels_at(log_level: str, *, database_echo: bool = False) -> dict[str, str]:
+    """按某组配置算出来的各 logger 档位。"""
+    settings = Settings(log_level=log_level, database_echo=database_echo)
+    loggers = _log_config(settings)["loggers"]
+    return {name: conf.get("level") for name, conf in loggers.items()}
 
 
 def make_record(*, exc_info: object = None) -> logging.LogRecord:
@@ -39,6 +47,8 @@ def make_record(*, exc_info: object = None) -> logging.LogRecord:
         "启动失败：%s",
         ("端口被占用",),
         exc_info,  # type: ignore[arg-type]
+        # 真实记录都带函数名，桩不给的话调用点那条用例会拿到 None
+        func="startup",
     )
 
 
@@ -96,3 +106,65 @@ def test_json_survives_a_value_that_is_not_json_native() -> None:
 @pytest.mark.parametrize("use_json", [True, False])
 def test_both_shapes_render_without_blowing_up(use_json: bool) -> None:
     assert make_formatter(use_json=use_json).format(make_record())
+
+
+# ---- 字段值是 bytes ----
+
+
+def test_a_bytes_value_is_decoded_instead_of_escaped() -> None:
+    """不解码的话 JSON 里是 "b'\\xe4\\xb8\\xad\\xe6\\x96\\x87'"，中文全成了转义序列。"""
+    record = make_record()
+    record.blob = "中文".encode()  # type: ignore[attr-defined]
+
+    rendered = json.loads(make_formatter(use_json=True).format(record))
+
+    assert rendered["blob"] == "中文"
+
+
+# ---- 调用点信息只在排查时带 ----
+
+
+def test_the_callsite_is_recorded_while_debugging() -> None:
+    rendered = json.loads(make_formatter(use_json=True, verbose=True).format(make_record()))
+
+    assert rendered["filename"]
+    assert rendered["func_name"]
+    assert rendered["lineno"]
+
+
+def test_the_callsite_costs_nothing_at_the_default_level() -> None:
+    """它每条日志都要走一遍调用栈，只在 LOG_LEVEL=DEBUG 才值这个钱。"""
+    rendered = json.loads(make_formatter(use_json=True).format(make_record()))
+
+    assert "filename" not in rendered
+    assert "lineno" not in rendered
+
+
+# ---- 第三方库的档位 ----
+
+
+def test_third_party_libraries_stay_quiet_by_default() -> None:
+    """没有自己级别的 logger 都落到根这一档。"""
+    assert levels_at("INFO")[""] == "WARNING"
+
+
+def test_third_party_libraries_speak_up_while_debugging() -> None:
+    """redis 重连、httpx 请求这类线索，排查时要看得见。"""
+    assert levels_at("DEBUG")[""] == "INFO"
+
+
+def test_our_own_level_is_independent_of_the_third_party_one() -> None:
+    assert levels_at("WARNING")["app"] == "WARNING"
+    assert levels_at("DEBUG")["app"] == "DEBUG"
+
+
+def test_sql_echo_is_never_turned_on_by_the_log_level() -> None:
+    """回归：放开第三方档位后，sqlalchemy.engine 会跟着根走到 INFO，而它正是按 INFO 打
+    语句的。钉死之后 SQL 只认 DATABASE_ECHO 一个开关。"""
+    assert levels_at("DEBUG")["sqlalchemy.engine"] == "WARNING"
+
+
+def test_sql_echo_is_turned_on_by_its_own_switch() -> None:
+    """DATABASE_ECHO 走日志级别而不是引擎的 echo 参数，SQL 因此和别的日志同一个格式，
+    还带得上 request_id。"""
+    assert levels_at("INFO", database_echo=True)["sqlalchemy.engine"] == "INFO"

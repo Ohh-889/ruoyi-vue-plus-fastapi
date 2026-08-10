@@ -55,13 +55,37 @@ log.info("WebSocket 已断开", local_connection_count=await registry.connection
 LOG_LEVEL=DEBUG uv run uvicorn app.main:app --reload
 ```
 
-**`uvicorn --log-level debug` 管不到业务日志** —— 它只配 `uvicorn.*` 那几个 logger。反过来
-`LOG_LEVEL` 也只管我们自己的代码，第三方库固定在 WARNING，免得 SQLAlchemy、httpx 之类刷屏。
+**`uvicorn --log-level debug` 管不到业务日志** —— 它只配 `uvicorn.*` 那几个 logger。
 
-DEBUG 会打出 WebSocket 心跳、跳过自己的 redis 回环消息这类每条连接每几十秒一次的细节，
+`LOG_LEVEL=DEBUG` 等于宣告"我正在排查"，另外两件事跟着变：
+
+- **第三方库从 WARNING 放到 INFO** —— redis 重连、httpx 请求这类线索平时会淹掉业务日志，
+  排查时正需要。不放到 DEBUG：asyncio 和连接池那一档是纯噪音。
+- **每条日志带上调用点**（`filename` / `func_name` / `lineno`），看到一行就能跳到现场。
+  它要走一遍调用栈，所以只在这一档加。
+
+```json
+{"event": "样例业务日志", "user_id": 7, "level": "info", "logger": "app.smoke",
+ "lineno": 6, "func_name": "handle", "filename": "service.py", ...}
+```
+
+DEBUG 还会打出 WebSocket 心跳、跳过自己的 redis 回环消息这类每条连接每几十秒一次的细节，
 **只在本地用**：生产开着会把真正的故障淹掉。
 
-SQL 是独立开关：`DATABASE_ECHO=true`（会把明文参数写进日志，同样只在本地用）。
+**SQL 始终是独立开关**：`DATABASE_ECHO=true`（会把明文参数写进日志，同样只在本地用）。
+`LOG_LEVEL=DEBUG` 不会顺带打开它 —— `sqlalchemy.engine` 平时被钉在 WARNING，否则它会跟着
+第三方那一档走到 INFO，而 SQLAlchemy 正是按 INFO 打语句的。
+
+打开之后 SQL 走的是同一条渲染链，**带 `request_id`**，可以按一次请求把它执行过的语句全捞出来：
+
+```json
+{"event": "SELECT sys_user.user_id ...", "logger": "sqlalchemy.engine.Engine",
+ "request_id": "bc6fd87e4a494a55bc4f52be7fdcdce5", "level": "info", ...}
+```
+
+> 引擎那边故意不传 `echo=`：它会让 SQLAlchemy 自己再挂一个写 stdout 的 handler，于是每条
+> SQL 出两遍（一遍我们的格式一遍它的），而且它先格式化那条记录，`asctime` / `message` 会被
+> 我们的 `ExtraAdder` 捡成字段。开关改成只调日志级别，这两个问题一起没了。
 
 ### 请求 id
 

@@ -19,7 +19,10 @@ def get_engine() -> AsyncEngine:
         settings = get_settings()
         _engine = create_async_engine(
             settings.database_url,
-            echo=settings.database_echo,
+            # 不传 echo：它会让 SQLAlchemy 自己再往 sqlalchemy.engine 上挂一个写 stdout 的
+            # handler，于是每条 SQL 出两遍（一遍我们的格式，一遍它的），而且它先格式化那条
+            # 记录，把 asctime / message 塞进 record，我们这边的 ExtraAdder 又会把这两个
+            # 捡成字段。DATABASE_ECHO 改成只调 sqlalchemy.engine 的日志级别，见 core/logger.py。
             pool_size=settings.database_pool_size,
             max_overflow=settings.database_max_overflow,
             pool_timeout=settings.database_pool_timeout,

@@ -13,14 +13,17 @@ class Settings(BaseSettings):
     app_debug: bool = False
     api_prefix: str = "/api"
 
-    # 本项目 `app.*` 日志的级别。根 logger 固定 WARNING，第三方库不受这里影响。
+    # 本项目 `app.*` 日志的级别。
     #
     # `uvicorn --log-level` 管不到这一档：它只配 `uvicorn.*` 那几个 logger，业务日志的级别
     # 由这里说了算。
     #
-    # DEBUG 会额外打出 WebSocket 心跳、redis 回环跳过这类每条连接每几十秒一次的细节，只在本地
-    # 排查用；生产开着会把真正的故障淹掉。SQL 是独立开关，见 `database_echo`。
-    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
+    # 配成 DEBUG 等于宣告"我正在排查"，另外两件事跟着变：第三方库（redis、httpx…）从
+    # WARNING 放到 INFO，每条日志再带上文件、函数、行号。后者要走一遍调用栈，所以只在这一档加。
+    #
+    # DEBUG 还会打出 WebSocket 心跳、redis 回环跳过这类每条连接每几十秒一次的细节，只在本地
+    # 排查用；生产开着会把真正的故障淹掉。SQL 始终是独立开关，见 `database_echo`。
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "DEBUG"
 
     # 日志输出成一行 JSON 还是给人看的彩色文本。默认关，本地跑起来就是可读的。
     #
@@ -38,6 +41,10 @@ class Settings(BaseSettings):
     # 存 emoji 和部分生僻字会直接报错。
     database_url: str = "mysql+asyncmy://root:123456@localhost:3306/skyroc?charset=utf8mb4"
     # 打印所有 SQL 及其参数。只在本地排查用，生产开等于把明文参数全写进日志。
+    #
+    # 它调的是 `sqlalchemy.engine` 的日志级别，不是引擎的 echo 参数，所以 SQL 和别的日志
+    # 同一个格式、同一条链路，还带得上 request_id——能按一次请求把它执行过的语句全捞出来。
+    # `LOG_LEVEL=DEBUG` 不会顺带打开它。
     database_echo: bool = False
     database_pool_size: int = 10
     database_max_overflow: int = 20

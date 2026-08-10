@@ -252,7 +252,13 @@ logger.info("令牌已签发 user_id=%s", user.id)  # ✗
   taskqueue worker 两个进程入口各调一次 `setup_logging()`。**新增第三个进程入口时别忘了调**，
   否则那个进程的日志是标准库默认格式。
 - 第三方库（uvicorn、SQLAlchemy）的日志会被接进同一条链，不需要也不应该单独配。
-  `sqlalchemy.engine` 的级别故意不钉死，`DATABASE_ECHO` 靠它生效。
+- `LOG_LEVEL=DEBUG` 是"我正在排查"的总开关：第三方库从 WARNING 放到 INFO，每条日志再带上
+  文件/函数/行号（要走一遍调用栈，所以只在这一档加）。以后再加"排查时才要"的东西，挂到
+  `_is_verbose()` 上，不要为它单开一个配置项。
+- **SQL 回显只认 `DATABASE_ECHO`，而且走日志级别、不走引擎的 `echo=` 参数。**
+  两点都不要改回去：`echo=` 会让 SQLAlchemy 自己再挂一个 stdout handler，每条 SQL 出两遍
+  还污染字段；而关着时必须把 `sqlalchemy.engine` 钉在 WARNING，否则它跟着第三方那一档走到
+  INFO，`LOG_LEVEL=DEBUG` 就意外变成全量 SQL 回显。
 
 ### 全局单例的写法
 

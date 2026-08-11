@@ -169,7 +169,7 @@ class MsgResponse(BaseModel):
     @classmethod
     def from_model(cls, msg: NotifyMsg) -> MsgResponse:
         return cls(
-            msgId=msg.id,
+            msg_id=msg.id,
             category=msg.category,
             intent=msg.intent,
             priority=msg.priority,
@@ -179,14 +179,14 @@ class MsgResponse(BaseModel):
             status=msg.status,
             revision=msg.revision,
             audience=msg.audience,
-            audienceSize=msg.audience_size,
-            publishTime=msg.publish_time,
-            expireTime=msg.expire_time,
-            revokeTime=msg.revoke_time,
-            revokeReason=msg.revoke_reason,
-            fanoutState=msg.fanout_state,
-            createBy=msg.create_by,
-            createTime=msg.created_at,
+            audience_size=msg.audience_size,
+            publish_time=msg.publish_time,
+            expire_time=msg.expire_time,
+            revoke_time=msg.revoke_time,
+            revoke_reason=msg.revoke_reason,
+            fanout_state=msg.fanout_state,
+            create_by=msg.create_by,
+            create_time=msg.created_at,
         )
 
 
@@ -205,7 +205,7 @@ class AudiencePreviewResponse(BaseModel):
             count=view.count,
             sample=[str(uid) for uid in view.sample],
             kind=view.kind,
-            exceedsLimit=view.exceeds_limit,
+            exceeds_limit=view.exceeds_limit,
             limit=view.limit,
         )
 
@@ -228,9 +228,9 @@ class RevokeImpactResponse(BaseModel):
     @classmethod
     def from_view(cls, view: RevokeImpact) -> RevokeImpactResponse:
         return cls(
-            inboxRecipients=view.inbox_recipients,
-            cancelledDeliveries=view.cancelled_deliveries,
-            alreadySent=view.already_sent,
+            inbox_recipients=view.inbox_recipients,
+            cancelled_deliveries=view.cancelled_deliveries,
+            already_sent=view.already_sent,
         )
 
 
@@ -252,7 +252,7 @@ class MsgStatsResponse(BaseModel):
     @classmethod
     def from_view(cls, view) -> MsgStatsResponse:
         return cls(
-            isBroadcast=view.is_broadcast,
+            is_broadcast=view.is_broadcast,
             delivered=view.delivered,
             read=view.read,
             actioned=view.actioned,
@@ -277,12 +277,12 @@ class MsgRevisionResponse(BaseModel):
     def from_model(cls, row) -> MsgRevisionResponse:
         return cls(
             revision=row.revision,
-            titleBefore=row.title_before,
-            summaryBefore=row.summary_before,
-            changeNote=row.change_note,
+            title_before=row.title_before,
+            summary_before=row.summary_before,
+            change_note=row.change_note,
             renotified=row.renotified,
-            createBy=row.create_by,
-            createTime=row.created_at,
+            create_by=row.create_by,
+            create_time=row.created_at,
         )
 
 

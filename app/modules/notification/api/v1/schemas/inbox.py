@@ -88,22 +88,22 @@ class InboxItemResponse(BaseModel):
     @classmethod
     def from_view(cls, view: InboxItemView) -> InboxItemResponse:
         return cls(
-            msgId=view.msg_id,
-            entrySeq=view.entry_seq,
-            changeSeq=view.change_seq,
+            msg_id=view.msg_id,
+            entry_seq=view.entry_seq,
+            change_seq=view.change_seq,
             category=view.category,
             intent=view.intent,
             priority=view.priority,
             title=view.title,
             summary=view.summary,
-            refType=view.ref_type,
-            refId=view.ref_id,
+            ref_type=view.ref_type,
+            ref_id=view.ref_id,
             action=view.action,
-            collapseKey=view.collapse_key,
-            publishTime=view.publish_time,
-            expireTime=view.expire_time,
-            readTime=view.read_time,
-            actionState=view.action_state,
+            collapse_key=view.collapse_key,
+            publish_time=view.publish_time,
+            expire_time=view.expire_time,
+            read_time=view.read_time,
+            action_state=view.action_state,
             retracted=view.retracted,
             revision=view.revision,
         )
@@ -127,9 +127,9 @@ class CountsResponse(BaseModel):
     def from_view(cls, view: CountsView) -> CountsResponse:
         return cls(
             unread=view.unread,
-            unreadThreads=view.unread_threads,
+            unread_threads=view.unread_threads,
             pending=view.pending,
-            byCategory=view.by_category,
+            by_category=view.by_category,
         )
 
 
@@ -143,7 +143,7 @@ class SyncChangeResponse(BaseModel):
     @classmethod
     def from_change(cls, change: SyncChange) -> SyncChangeResponse:
         return cls(
-            changeSeq=change.change_seq,
+            change_seq=change.change_seq,
             op=change.op,
             item=InboxItemResponse.from_view(change.item),
         )
@@ -169,8 +169,8 @@ class SyncResponse(BaseModel):
         return cls(
             changes=[SyncChangeResponse.from_change(c) for c in view.changes],
             broadcasts=[InboxItemResponse.from_view(b) for b in view.broadcasts],
-            inboxCursor=view.inbox_cursor,
-            bcastCursor=view.bcast_cursor,
+            inbox_cursor=view.inbox_cursor,
+            bcast_cursor=view.bcast_cursor,
             counts=CountsResponse.from_view(view.counts),
             truncated=view.truncated,
         )

@@ -115,7 +115,7 @@ async def mark_read(
     return R.ok(
         WriteResultResponse(
             affected=result.affected,
-            changeSeq=result.change_seq,
+            change_seq=result.change_seq,
             counts=CountsResponse.from_view(result.counts),
         )
     )
@@ -130,7 +130,7 @@ async def mark_unread(
     return R.ok(
         WriteResultResponse(
             affected=result.affected,
-            changeSeq=result.change_seq,
+            change_seq=result.change_seq,
             counts=CountsResponse.from_view(result.counts),
         )
     )
@@ -142,7 +142,7 @@ async def mark_all_read(user: CurrentUserDep, service: InboxServiceDep) -> R[Wri
     return R.ok(
         WriteResultResponse(
             affected=result.affected,
-            changeSeq=result.change_seq,
+            change_seq=result.change_seq,
             counts=CountsResponse.from_view(result.counts),
         )
     )
@@ -157,7 +157,7 @@ async def dismiss(
     return R.ok(
         WriteResultResponse(
             affected=result.affected,
-            changeSeq=result.change_seq,
+            change_seq=result.change_seq,
             counts=CountsResponse.from_view(result.counts),
         )
     )
@@ -230,7 +230,7 @@ async def catalog(_admin: SuperAdminDep) -> R[list[CatalogEntryResponse]]:
             continue
         entries.append(
             CatalogEntryResponse(
-                eventType=rule.event_type,
+                event_type=rule.event_type,
                 category=rule.category.value,
                 intent=rule.intent.value,
                 priority=rule.priority,
@@ -239,7 +239,7 @@ async def catalog(_admin: SuperAdminDep) -> R[list[CatalogEntryResponse]]:
                     str(getattr(k, "value", k)): [c.value for c in v]
                     for k, v in rule.channels.items()
                 },
-                lockedChannels={
+                locked_channels={
                     str(getattr(k, "value", k)): [c.value for c in v]
                     for k, v in rule.locked_channels.items()
                 },

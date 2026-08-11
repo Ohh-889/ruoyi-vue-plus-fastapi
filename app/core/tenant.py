@@ -23,6 +23,8 @@ DEFAULT_TENANT_ID = "000000"
 
 _current_tenant_id: ContextVar[str | None] = ContextVar("current_tenant_id", default=None)
 
+_cross_tenant: ContextVar[bool] = ContextVar("cross_tenant", default=False)
+
 
 class MissingTenantContext(RuntimeError):
     """需要租户上下文但没有。装配漏了，所以不登记进错误映射表，照常上抛成 500。"""
@@ -65,3 +67,30 @@ def tenant_scope(tenant_id: str) -> Iterator[None]:
         yield
     finally:
         _current_tenant_id.reset(token)
+
+
+def is_cross_tenant() -> bool:
+    """当前调用链在不在跨租户查询里。给 `infra/db/scoping.py` 读，业务侧不用调。"""
+    return _cross_tenant.get()
+
+
+@contextmanager
+def cross_tenant() -> Iterator[None]:
+    """块内的 ORM 查询不补租户条件，一次看到所有租户的数据。平台级统计用。
+
+    和 tenant_scope 是一对：那个是切到某一家，这个是不限哪一家。
+
+    只放开读。块内新建的行照样落在当前租户下，改到别家租户的行会撞 CrossTenantWrite。
+
+    不影响 redis：key 带不带租户段由 `global:` 前缀静态决定。跟着这个开关变的话，同一个 key
+    在块内块外映射到两个真实 key，写进去的东西出了块就读不到。
+
+    只有一条语句要跨租户时用 `stmt.execution_options(skip_tenant_filter=True)`，豁免范围就在
+    那条语句上，读的人一眼看得见。这里适合一个用例里连着好几条，逐条挂漏一条不会报错，只是
+    那一项数字悄悄变成只统计了当前租户。
+    """
+    token = _cross_tenant.set(True)
+    try:
+        yield
+    finally:
+        _cross_tenant.reset(token)

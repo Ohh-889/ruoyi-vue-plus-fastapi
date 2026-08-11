@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-from app.core.tenant import tenant_scope
+from app.core.tenant import cross_tenant, tenant_scope
 from app.infra.db.identity import Operator, operator_scope
 from app.infra.db.mixins import AuditMixin
 from app.infra.db.scoping import (
@@ -138,6 +138,59 @@ async def test_an_exempt_statement_crosses_tenants(
             rows = (await session.execute(stmt)).scalars().all()
 
     assert len(rows) == 2
+
+
+async def test_a_cross_tenant_block_exempts_every_statement_in_it(
+    sessions: async_sessionmaker[AsyncSession], scoping: None
+) -> None:
+    """一个用例里连着好几条跨租户查询时用它，省得逐条挂 execution_options 漏掉一条。"""
+    async with sessions() as session:
+        with tenant_scope(TENANT), cross_tenant():
+            rows = (await session.execute(select(Thing))).scalars().all()
+            total = await session.scalar(select(func.count()).select_from(Thing))
+
+    assert len(rows) == 2
+    assert total == 2
+
+
+async def test_filtering_resumes_after_the_cross_tenant_block(
+    sessions: async_sessionmaker[AsyncSession], scoping: None
+) -> None:
+    """块结束了还放行的话，同一个请求里后面每一条查询都在越权，而且不报错。"""
+    async with sessions() as session:
+        with tenant_scope(TENANT):
+            with cross_tenant():
+                await session.execute(select(Thing))
+
+            rows = (await session.execute(select(Thing))).scalars().all()
+
+    assert [thing.name for thing in rows] == ["mine"]
+
+
+async def test_a_cross_tenant_block_still_refuses_to_write_for_another_tenant(
+    sessions: async_sessionmaker[AsyncSession], scoping: None
+) -> None:
+    """只放开读。放开写等于给平台统计接口开了一条改别家数据的路。"""
+    async with sessions() as session:
+        with tenant_scope(TENANT), cross_tenant():
+            session.add(Thing(id=3, name="smuggled", tenant_id=OTHER))
+
+            with pytest.raises(CrossTenantWrite):
+                await session.commit()
+
+
+async def test_a_new_row_in_a_cross_tenant_block_belongs_to_the_current_tenant(
+    sessions: async_sessionmaker[AsyncSession], scoping: None
+) -> None:
+    """块里查得到别家的数据，写出去的仍然是自己家的。"""
+    async with sessions() as session:
+        with tenant_scope(TENANT), cross_tenant():
+            session.add(Thing(id=3, name="fresh"))
+            await session.commit()
+            created = await session.get(Thing, 3)
+
+    assert created is not None
+    assert created.tenant_id == TENANT
 
 
 async def test_raw_sql_is_not_filtered(

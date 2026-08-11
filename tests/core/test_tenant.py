@@ -2,7 +2,9 @@ import pytest
 
 from app.core.tenant import (
     MissingTenantContext,
+    cross_tenant,
     get_current_tenant_id,
+    is_cross_tenant,
     require_current_tenant_id,
     set_current_tenant_id,
     tenant_scope,
@@ -54,3 +56,37 @@ def test_setting_the_tenant_without_a_scope_sticks() -> None:
     assert get_current_tenant_id() == "000007"
 
     set_current_tenant_id(None)
+
+
+def test_queries_are_scoped_to_one_tenant_by_default() -> None:
+    assert is_cross_tenant() is False
+
+
+def test_the_cross_tenant_flag_is_visible_inside_the_scope() -> None:
+    with cross_tenant():
+        assert is_cross_tenant() is True
+
+    assert is_cross_tenant() is False
+
+
+def test_leaving_a_nested_cross_tenant_scope_keeps_the_outer_one_open() -> None:
+    """内层退出直接置 False 的话，外层剩下的查询会悄悄变回只看当前租户。"""
+    with cross_tenant():
+        with cross_tenant():
+            pass
+
+        assert is_cross_tenant() is True
+
+
+def test_the_cross_tenant_flag_is_restored_even_when_the_body_raises() -> None:
+    with pytest.raises(ValueError), cross_tenant():
+        raise ValueError("boom")
+
+    assert is_cross_tenant() is False
+
+
+def test_switching_tenants_inside_a_cross_tenant_block_does_not_close_it() -> None:
+    """两个上下文互不干扰：一个管补哪家的条件，一个管补不补。"""
+    with cross_tenant(), tenant_scope("000007"):
+        assert is_cross_tenant() is True
+        assert get_current_tenant_id() == "000007"

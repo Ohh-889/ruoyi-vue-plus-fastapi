@@ -14,9 +14,13 @@ ORM 的 update / delete；`session.get()` 拿别的租户的主键会返回 None
 代价是漏挂认证依赖的端点看得见所有租户的数据——挡住这一点的是接口上的 CurrentUserDep，
 不是这里。
 
-跨租户查询（平台级管理、对账）显式豁免，不要去掉监听器：
+跨租户查询（平台级管理、对账）显式豁免，不要去掉监听器。单条语句挂在语句上，一个用例里
+连着好几条就开个块，判据见 `core.tenant.cross_tenant` 的 docstring：
 
     stmt.execution_options(skip_tenant_filter=True)
+
+    with cross_tenant():
+        ...
 """
 
 from __future__ import annotations
@@ -26,7 +30,7 @@ from typing import Any
 from sqlalchemy import event, inspect
 from sqlalchemy.orm import ORMExecuteState, Session, UOWTransaction, with_loader_criteria
 
-from app.core.tenant import get_current_tenant_id
+from app.core.tenant import get_current_tenant_id, is_cross_tenant
 from app.infra.db.identity import get_current_operator
 from app.infra.db.mixins import AuditMixin
 from app.infra.db.tenant import CrossTenantWrite, TenantScoped
@@ -65,7 +69,7 @@ def _listen(identifier: str, handler: Any) -> None:
 
 
 def _filter_by_tenant(state: ORMExecuteState) -> None:
-    if state.execution_options.get("skip_tenant_filter", False):
+    if state.execution_options.get("skip_tenant_filter", False) or is_cross_tenant():
         return
     # 延迟列加载不补：那是给一个已经查出来的对象补某个属性，补了条件它会查不到自己。
     # 关系加载也不补：条件已经由 propagate_to_loaders 从原查询传过来了。

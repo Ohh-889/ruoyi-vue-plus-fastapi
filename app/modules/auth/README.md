@@ -628,8 +628,6 @@ return await self._users.get_active(user_id)
 
 ## 已知缺口
 
-- **`getUserInfo` 的 `roles` / `buttons` 恒为空。** `sys_role`、`sys_menu` 还没建，接了角色
-  模块之后从那边取。字段现在就在，因为前端无条件读它们。
 - **续签不重查客户端。** 会话里存了 `client_id` / `client_key` / `device_type`，续签时原样
   带过去，不回头看这个端是不是被停用了（租户和账号都重查了）。停用一个端最长会多撑一个
   刷新令牌的有效期。

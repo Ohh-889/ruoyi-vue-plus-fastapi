@@ -2,44 +2,9 @@ import json
 
 from starlette.responses import Response
 
-from app.core.operlog.payload import (
-    MASK,
-    MAX_DEPTH,
-    SKIPPED,
-    _parse_body,
-    build_response_result,
-    scrub,
-    truncate,
-)
+from app.core.operlog.payload import SKIPPED, _parse_body, build_response_result, truncate
 from app.core.operlog.types import LogMeta
-
-
-def test_scrub_masks_sensitive_keys_by_substring() -> None:
-    result = scrub({"username": "ohh", "password": "p", "accessToken": "t", "age": 30})
-
-    assert result == {"username": "ohh", "password": MASK, "accessToken": MASK, "age": 30}
-
-
-def test_scrub_walks_into_nested_structures() -> None:
-    result = scrub({"users": [{"name": "a", "pwd": "x"}, {"name": "b", "pwd": "y"}]})
-
-    assert result == {"users": [{"name": "a", "pwd": MASK}, {"name": "b", "pwd": MASK}]}
-
-
-def test_scrub_honours_extra_exclusions() -> None:
-    result = scrub({"nickname": "n", "email": "e"}, frozenset({"nickname"}))
-
-    assert result == {"nickname": MASK, "email": "e"}
-
-
-def test_scrub_stops_at_max_depth() -> None:
-    deep: dict = {"v": 1}
-    for _ in range(MAX_DEPTH + 2):
-        deep = {"child": deep}
-
-    dumped = json.dumps(scrub(deep), ensure_ascii=False)
-
-    assert "嵌套过深" in dumped
+from app.core.redact import MASK
 
 
 def test_truncate_keeps_short_text_untouched() -> None:

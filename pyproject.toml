@@ -126,6 +126,7 @@ source_modules = [
   "app.core.exceptions",
   "app.core.logger",
   "app.core.pagination",
+  "app.core.redact",
   "app.core.requestid",
   "app.core.response",
   "app.core.security",

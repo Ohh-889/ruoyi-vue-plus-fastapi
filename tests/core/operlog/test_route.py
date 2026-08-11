@@ -4,7 +4,8 @@ import pytest
 from httpx import AsyncClient
 
 from app.core.operlog import BusinessType, OperatorType, OperLogRecorder, OperStatus
-from app.core.operlog.payload import MASK, MAX_BODY_BYTES, SKIPPED
+from app.core.operlog.payload import MAX_BODY_BYTES, SKIPPED
+from app.core.redact import MASK
 
 from .conftest import CollectingSink
 

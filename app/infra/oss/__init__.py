@@ -18,11 +18,18 @@
     storage = await get_storage_factory().storage_for(config)
     await storage.upload(upload_file, key="2026/08/10/abc.png", content_type="image/png")
 
-已知缺口：不支持分片上传的断点续传，不签直传用的预签名 PUT（前端直传那条路还没接），
+已知缺口：不支持分片上传的断点续传（单次 POST 上限 5GB，再大要自己接 multipart），
 不做桶的创建和权限设置（按 RuoYi 的口径，桶由运维预先建好）。
 """
 
-from app.infra.oss.client import ObjectStorage, ObjectStream, Readable, S3ObjectStorage
+from app.infra.oss.client import (
+    ObjectStat,
+    ObjectStorage,
+    ObjectStream,
+    PresignedPost,
+    Readable,
+    S3ObjectStorage,
+)
 from app.infra.oss.config import AccessPolicy, StorageConfig
 from app.infra.oss.exceptions import (
     OSS_ERROR_MAPPINGS,
@@ -41,12 +48,14 @@ from app.infra.oss.factory import (
 __all__ = [
     "OSS_ERROR_MAPPINGS",
     "AccessPolicy",
+    "ObjectStat",
     "ObjectStorage",
     "ObjectStream",
     "OssConfigError",
     "OssError",
     "OssObjectNotFound",
     "OssTransferError",
+    "PresignedPost",
     "Readable",
     "S3ObjectStorage",
     "StorageConfig",

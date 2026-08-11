@@ -21,6 +21,8 @@ from app.modules.oss.service import (
     OssConfigDraft,
     OssConfigView,
     OssView,
+    PrepareUploadCommand,
+    PresignedUploadView,
     UploadCommand,
 )
 from tests.conftest import grant
@@ -69,6 +71,8 @@ class FakeOssService:
         self.criteria: list[OssCriteria] = []
         self.pages: list[PageWindow] = []
         self.uploaded: list[UploadCommand] = []
+        self.prepared: list[PrepareUploadCommand] = []
+        self.confirmed: list[str] = []
         self.deleted: list[Sequence[int]] = []
 
     async def list_files(self, criteria: OssCriteria, page: PageWindow) -> PageResult[OssView]:
@@ -81,6 +85,20 @@ class FakeOssService:
 
     async def upload(self, command: UploadCommand) -> OssView:
         self.uploaded.append(command)
+        return an_oss_view()
+
+    async def prepare_upload(self, command: PrepareUploadCommand) -> PresignedUploadView:
+        self.prepared.append(command)
+        return PresignedUploadView(
+            token="tok-1",
+            url="http://127.0.0.1:9000/skroc",
+            fields={"key": "2026/08/10/abc123.png", "policy": "p", "x-amz-signature": "s"},
+            max_bytes=2048,
+            expires_in=1800,
+        )
+
+    async def confirm_upload(self, token: str) -> OssView:
+        self.confirmed.append(token)
         return an_oss_view()
 
     async def open_download(self, oss_id: int) -> tuple[OssView, ObjectStream]:
@@ -166,7 +184,7 @@ def test_every_oss_route_still_collects_operation_logs() -> None:
 
     routes = list(walk(oss_router))
 
-    assert len(routes) == 11
+    assert len(routes) == 13
     assert all(isinstance(route, OperLogRoute) for route in routes)
 
 
@@ -304,3 +322,37 @@ def test_changing_the_status_only_takes_the_id_and_the_flag(
 
     assert response.status_code == 200
     assert configs.statuses == [(2, ConfigStatus.DEFAULT)]
+
+
+def test_a_presign_hands_back_the_form_fields_verbatim(
+    client: TestClient, v1_prefix: str, files: FakeOssService
+) -> None:
+    """前端要把 fields 原样塞进表单，多一个少一个签名都对不上。"""
+    response = client.post(
+        f"{v1_prefix}/resource/oss/presign",
+        json={"originalName": "年报.pdf", "contentType": "application/pdf", "size": 4096},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["data"] == {
+        "token": "tok-1",
+        "url": "http://127.0.0.1:9000/skroc",
+        "fields": {"key": "2026/08/10/abc123.png", "policy": "p", "x-amz-signature": "s"},
+        "maxBytes": 2048,
+        "expiresIn": 1800,
+    }
+    assert files.prepared[0].original_name == "年报.pdf"
+
+
+def test_confirming_takes_only_the_token(
+    client: TestClient, v1_prefix: str, files: FakeOssService
+) -> None:
+    """收对象 key 就等于让调用方指定登记哪个对象，包括别人已经传好的那些。"""
+    response = client.post(
+        f"{v1_prefix}/resource/oss/confirm",
+        json={"token": "tok-1", "key": "别人的/对象.png"},
+    )
+
+    assert response.status_code == 201
+    assert files.confirmed == ["tok-1"]
+    assert response.json()["data"]["fileName"] == "头像.png"

@@ -10,6 +10,9 @@
 大文件走的是 `upload_fileobj`：它按块读，超过阈值自动转多段上传。传进来的对象只要有
 `read(n)` 就行，starlette 的 `UploadFile` 正好满足 —— 整个上传路径没有哪一步会把文件全读
 进内存。**不要**改成 `await file.read()` 再 `put_object`，那样一个大文件就能打爆进程。
+
+再大的文件走 `presigned_post`：前端拿凭证把字节直接送进桶，本进程只签名和事后核对
+（`stat`）。这条路的字节量和本进程无关，代价是要配 CORS，见 `modules/oss/README.md`。
 """
 
 from __future__ import annotations
@@ -94,6 +97,27 @@ class ObjectStream:
     chunks: AsyncIterator[bytes]
 
 
+@dataclass(slots=True)
+class PresignedPost:
+    """一张限时的上传凭证，给前端直传用。
+
+    `fields` 要**原样**塞进 multipart 表单，而且 `file` 必须是最后一个字段 —— S3 按顺序解析，
+    在 `file` 之后出现的字段一律被忽略，签名于是对不上。里面已经包含了 `key`，前端不能改，
+    改了签名就废。
+    """
+
+    url: str
+    fields: dict[str, str]
+
+
+@dataclass(slots=True)
+class ObjectStat:
+    """桶里那个对象的实际情况。用来核对客户端报上来的大小。"""
+
+    content_length: int
+    content_type: str | None
+
+
 class ObjectStorage(Protocol):
     """用例侧看到的对象存储能力。"""
 
@@ -109,6 +133,12 @@ class ObjectStorage(Protocol):
     async def delete(self, key: str) -> None: ...
 
     async def presigned_get_url(self, key: str, *, expires: timedelta) -> str: ...
+
+    async def presigned_post(
+        self, key: str, *, max_bytes: int, content_type: str | None, expires: timedelta
+    ) -> PresignedPost: ...
+
+    async def stat(self, key: str) -> ObjectStat: ...
 
     async def aclose(self) -> None: ...
 
@@ -247,6 +277,53 @@ class S3ObjectStorage:
             )
         except Exception as error:
             raise _translate(error, action="生成访问地址", key=key) from error
+
+    async def presigned_post(
+        self, key: str, *, max_bytes: int, content_type: str | None, expires: timedelta
+    ) -> PresignedPost:
+        """签一张直传凭证：前端拿它把文件直接 POST 进桶，字节不经过本进程。
+
+        用 POST Policy 而不是预签名 PUT，就为了 `content-length-range` 这一条 —— 它由桶强制，
+        超限的请求在桶那边就被拒了。预签名 PUT 没有等价物，大小只能等文件传完再检查，那时
+        带宽已经花掉了，而恶意客户端可以拿一张凭证往桶里灌任意数据。
+
+        `expires` 管的是**发起**上传的期限，不是传完的期限：请求一旦被桶接收，传多久都行。
+        所以这个值不用跟着文件大小放大。
+        """
+        conditions: list[object] = [["content-length-range", 1, max_bytes]]
+        fields: dict[str, str] = {}
+        if content_type:
+            # 签进条件里就必须原样发回来，所以同时放进 fields 让前端照抄，不要它自己拼
+            fields["Content-Type"] = content_type
+            conditions.append({"Content-Type": content_type})
+
+        try:
+            signed = await self._presigner.generate_presigned_post(
+                self._config.bucket_name,
+                key,
+                Fields=fields,
+                Conditions=conditions,
+                ExpiresIn=int(expires.total_seconds()),
+            )
+        except Exception as error:
+            raise _translate(error, action="生成上传凭证", key=key) from error
+
+        return PresignedPost(url=signed["url"], fields=dict(signed["fields"]))
+
+    async def stat(self, key: str) -> ObjectStat:
+        """问桶要这个对象的实际大小和类型。对象不在时抛 `OssObjectNotFound`。
+
+        一次轻量往返，不下载内容。直传确认那一步靠它核对客户端报的大小 —— 桶说了才算。
+        """
+        try:
+            response = await self._client.head_object(Bucket=self._config.bucket_name, Key=key)
+        except Exception as error:
+            raise _translate(error, action="读取文件信息", key=key) from error
+
+        return ObjectStat(
+            content_length=int(response.get("ContentLength", 0)),
+            content_type=response.get("ContentType"),
+        )
 
     async def aclose(self) -> None:
         await self._stack.aclose()

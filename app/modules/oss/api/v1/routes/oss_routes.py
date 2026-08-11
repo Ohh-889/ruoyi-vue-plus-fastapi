@@ -23,7 +23,14 @@ from app.core.pagination import Page
 from app.core.response import R
 from app.modules.auth.dependencies import require_perm
 from app.modules.oss.api.deps import OssServiceDep
-from app.modules.oss.api.v1.schemas import OssListQuery, OssResponse, OssUploadResponse
+from app.modules.oss.api.v1.schemas import (
+    OssConfirmRequest,
+    OssListQuery,
+    OssPresignRequest,
+    OssPresignResponse,
+    OssResponse,
+    OssUploadResponse,
+)
 from app.modules.oss.constants import OssPerm
 from app.modules.oss.service import UploadCommand
 
@@ -96,6 +103,38 @@ async def upload_file(
             source=file,
         )
     )
+    return R.ok(OssUploadResponse.from_view(view), msg="上传成功")
+
+
+# 不标 @oper_log：每次直传都会调它，而它不产生任何业务数据。真正该被审计的是下面那条
+# confirm —— "谁登记了什么文件"。
+@router.post(
+    "/presign",
+    response_model=R[OssPresignResponse],
+    dependencies=[require_perm(OssPerm.UPLOAD)],
+    summary="申请直传凭证",
+)
+async def presign_upload(body: OssPresignRequest, service: OssServiceDep) -> R[OssPresignResponse]:
+    """签一张限时凭证，前端拿它把大文件直接送进桶，字节不经过本服务。
+
+    用法和那三个必须原样照抄的字段见 `OssPresignResponse`。桶那边要先配好 CORS，否则前端一个
+    字节都传不上去而这边毫无日志。
+    """
+    view = await service.prepare_upload(body.to_command())
+    return R.ok(OssPresignResponse.from_view(view))
+
+
+@router.post(
+    "/confirm",
+    response_model=R[OssUploadResponse],
+    status_code=HTTPStatus.CREATED,
+    dependencies=[require_perm(OssPerm.UPLOAD)],
+    summary="确认直传并登记文件",
+)
+@oper_log("OSS对象存储", business_type=BusinessType.INSERT)
+async def confirm_upload(body: OssConfirmRequest, service: OssServiceDep) -> R[OssUploadResponse]:
+    """前端传完之后调它登记记录。桶里没有这个对象就不登记，回 400。"""
+    view = await service.confirm_upload(body.token)
     return R.ok(OssUploadResponse.from_view(view), msg="上传成功")
 
 

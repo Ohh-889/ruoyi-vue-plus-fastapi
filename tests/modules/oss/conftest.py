@@ -21,16 +21,18 @@ from app.core.tenant import DEFAULT_TENANT_ID
 from app.infra.db import Base
 from app.infra.oss import (
     AccessPolicy,
+    ObjectStat,
     ObjectStorage,
     ObjectStream,
     OssObjectNotFound,
+    PresignedPost,
     Readable,
     StorageConfig,
     StorageFactory,
 )
 from app.modules.dept.repository import DeptRepository
 from app.modules.dept.service import DeptService
-from app.modules.oss.cache import OssConfigCache
+from app.modules.oss.cache import OssConfigCache, PendingUploadCache
 from app.modules.oss.constants import ConfigStatus, HttpsFlag
 from app.modules.oss.models import Oss, OssConfig
 from app.modules.oss.repository import OssConfigRepository, OssRepository
@@ -43,6 +45,8 @@ from app.modules.user.service import UserService
 from tests.infra.redis.conftest import PREFIX, FakePrefixedRedis
 
 MAX_UPLOAD_BYTES = 1024
+# 直传的上限单独一份，故意比中转那条大，用来验证两条路各按各的限额卡
+MAX_DIRECT_BYTES = 8192
 
 
 class FakeStorage:
@@ -53,6 +57,7 @@ class FakeStorage:
         self.objects: dict[str, bytes] = {}
         self.content_types: dict[str, str | None] = {}
         self.deleted: list[str] = []
+        self.presigned: list[tuple[str, int, int]] = []
         self.closed = False
 
     async def upload(self, source: Readable, *, key: str, content_type: str | None = None) -> None:
@@ -81,8 +86,32 @@ class FakeStorage:
     async def presigned_get_url(self, key: str, *, expires: timedelta) -> str:
         return f"https://signed.example.com/{key}?expires={int(expires.total_seconds())}"
 
+    async def presigned_post(
+        self, key: str, *, max_bytes: int, content_type: str | None, expires: timedelta
+    ) -> PresignedPost:
+        # 形状照着真实 POST Policy 摆：key 在 fields 里，前端要原样发回去
+        fields = {"key": key, "policy": "fake-policy", "x-amz-signature": "fake-signature"}
+        if content_type:
+            fields["Content-Type"] = content_type
+        self.presigned.append((key, max_bytes, int(expires.total_seconds())))
+        return PresignedPost(
+            url=f"https://bucket.example.com/{self.config.bucket_name}", fields=fields
+        )
+
+    async def stat(self, key: str) -> ObjectStat:
+        if key not in self.objects:
+            raise OssObjectNotFound(key)
+        return ObjectStat(
+            content_length=len(self.objects[key]), content_type=self.content_types[key]
+        )
+
     async def aclose(self) -> None:
         self.closed = True
+
+    def receive(self, key: str, data: bytes, content_type: str | None = None) -> None:
+        """站前端直传的位置：绕过 upload() 把字节直接放进桶。"""
+        self.objects[key] = data
+        self.content_types[key] = content_type
 
 
 class RecordingConnector:
@@ -172,12 +201,20 @@ def resolver(
 
 
 @pytest.fixture
-def service(session: AsyncSession, resolver: OssStorageResolver) -> OssService:
+def service(
+    session: AsyncSession, resolver: OssStorageResolver, redis: FakePrefixedRedis
+) -> OssService:
     """接的是真实的 UserService：上传人 id 换账号名那一步要真的查库。"""
     depts = DeptService(DeptRepository(session), UserDirectory(UserRepository(session)))
     users = UserService(session, UserRepository(session), depts)
     return OssService(
-        session, OssRepository(session), resolver, users, max_upload_bytes=MAX_UPLOAD_BYTES
+        session,
+        OssRepository(session),
+        resolver,
+        users,
+        PendingUploadCache(redis),
+        max_upload_bytes=MAX_UPLOAD_BYTES,
+        direct_max_bytes=MAX_DIRECT_BYTES,
     )
 
 

@@ -250,6 +250,10 @@ class Settings(BaseSettings):
     auth_access_token_expire_minutes: int = 30
     # 刷新令牌的有效期（天），也就是多久不打开系统就要重新输密码。
     # 每次续签都会换发一张新的并作废旧的，所以活跃用户不会被这个时间踢下线。
+    #
+    # **这是兜底值。** 实际用的是签发这条会话的那个端配的 `sys_client.timeout`，那一列
+    # NOT NULL 带默认值，每一行都有值，所以正常路径上走不到这里——要改会话寿命，改的是客户端
+    # 那一行，不是这个变量。真正用到兜底的只有加那几个字段之前签发的老会话。
     auth_refresh_token_expire_days: int = 7
     # 一个账号最多同时在几台设备上登录，超了就把最早登录的那几台挤下线。0 表示不限。
     # 默认不限：一个后端骨架不该在使用者没提要求的时候替他决定"你的用户只能登两台"。
@@ -262,11 +266,19 @@ class Settings(BaseSettings):
     # 在线设备列表要不要显示"最近活跃时间"。
     # **开了之后每个通过鉴权的请求都会多写一次 redis**，这是整套会话机制里唯一按请求量计费
     # 的地方（踢人和列表都只在写和查的时候花钱）。不看这一列就关掉。
+    #
+    # 关掉它并不能免掉那次写：一条会话只要有闲置超时，活跃时间就照写不误——那是判定的唯一
+    # 依据。这个开关管的是"在线列表要不要显示这一列"。
     auth_track_last_seen: bool = True
     # 闲置多少分钟算下线。0 表示不判，会话一直有效到刷新令牌过期为止。
     # 开了之后，超过这个时长没发过请求的会话在下一次用到（校验令牌、续签、列在线设备）时
     # 当场作废，用户要重新登录。对应 sa-token 的 activeTimeout。
     # 配它必须同时开 AUTH_TRACK_LAST_SEEN：活跃时间是判定的唯一依据，不记就没得判。
+    #
+    # **这是兜底值**，理由同 AUTH_REFRESH_TOKEN_EXPIRE_DAYS：实际用的是
+    # `sys_client.active_timeout`，种子值 1800（30 分钟），所以**闲置超时默认是开着的**。
+    # 不想要就把客户端那一行改成 -1。上面那条"必须同时开 AUTH_TRACK_LAST_SEEN"对按端配的那
+    # 一份不成立——值在库里，起服务时还没人读它，所以那条路自己保证会写活跃时间。
     auth_idle_timeout_minutes: int = Field(default=0, ge=0)
 
     # 邮件发送。默认关闭，关着时调用发信会抛错而不是静默丢弃，免得上线后以为发出去了。
@@ -339,6 +351,17 @@ class Settings(BaseSettings):
     # 反向代理那一层也有自己的上限（nginx 的 client_max_body_size 默认只有 1MB），两处对不上
     # 时先撞上的是代理，报的是 413 而且不带业务信封。
     oss_max_upload_size: ByteSizeSetting = Field(default="50MiB", validate_default=True, gt=0)
+
+    # 前端直传的单个文件大小上限。
+    #
+    # 直传的字节不经过本进程，所以这个值**不受** MAX_REQUEST_BODY_SIZE 约束，也不该被它罩住
+    # —— 那条校验管的是"进到这个进程的请求体"，直传的请求体只有一个 token。
+    #
+    # 由桶按 POST Policy 的 content-length-range 强制，超限的请求在桶那边就被拒。上限 5GiB 是
+    # S3 单次 POST 的协议上限，再大要接分片上传，本版没做。
+    oss_direct_upload_max_size: ByteSizeSetting = Field(
+        default="2GiB", validate_default=True, gt=0, le=5 * 1024**3
+    )
 
     model_config = SettingsConfigDict(
         env_file=".env",

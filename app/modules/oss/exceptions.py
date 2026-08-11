@@ -65,6 +65,26 @@ class EmptyUploadFile(OssBusinessError):
     """上传的文件是空的，或者根本没带文件名。"""
 
 
+class UploadTicketExpired(OssBusinessError):
+    """直传凭证不存在、已过期，或者已经确认过了。
+
+    三种情况故意不分开：分开就等于告诉调用方"这个 token 存在过"，而 token 是别人也能猜的
+    随机串。对前端来说处理方式也一样 —— 重新走一遍签发。
+    """
+
+
+class UploadedObjectMissing(OssBusinessError):
+    """凭证是对的，但桶里没有这个对象。
+
+    正常来源是前端拿了凭证却没真的传，或者传到一半断了。不登记记录 —— 登记出来的是一条点开
+    404 的死链。
+    """
+
+    def __init__(self, object_key: str) -> None:
+        super().__init__(f"对象未上传到桶里：{object_key}")
+        self.object_key = object_key
+
+
 class UploadFileTooLarge(OssBusinessError):
     """上传的文件超过了允许的大小。"""
 
@@ -83,6 +103,10 @@ OSS_MODULE_ERROR_MAPPINGS: dict[type[Exception], ErrorMapping] = {
     # 配错了的责任在服务端，客户端换个请求也一样，所以是 500 加通用文案。真实原因进日志。
     DefaultOssConfigMissing: ErrorMapping(HTTPStatus.INTERNAL_SERVER_ERROR, "服务内部错误"),
     EmptyUploadFile: ErrorMapping(HTTPStatus.BAD_REQUEST, "上传文件不能为空"),
+    # 410 而不是 404：这个 token 大概率**曾经**有效，只是过期或用过了。前端据此直接重走一遍
+    # 签发，而 404 会被理解成"接口路径错了"。
+    UploadTicketExpired: ErrorMapping(HTTPStatus.GONE, "上传凭证已失效，请重新上传"),
+    UploadedObjectMissing: ErrorMapping(HTTPStatus.BAD_REQUEST, "文件尚未上传完成"),
     # 413 而不是 400：网关和前端都认这个码，前端据此提示"换个小点的文件"而不是"参数错误"。
     UploadFileTooLarge: ErrorMapping(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "上传文件超过大小限制"),
 }

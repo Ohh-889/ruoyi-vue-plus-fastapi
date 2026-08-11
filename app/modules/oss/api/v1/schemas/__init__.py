@@ -15,8 +15,11 @@ from app.modules.oss.api.v1.schemas.oss_config_response import OssConfigResponse
 from app.modules.oss.api.v1.schemas.oss_config_save_request import OssConfigSaveRequest
 from app.modules.oss.api.v1.schemas.oss_config_status_request import OssConfigStatusRequest
 from app.modules.oss.api.v1.schemas.oss_config_update_request import OssConfigUpdateRequest
+from app.modules.oss.api.v1.schemas.oss_confirm_request import OssConfirmRequest
 from app.modules.oss.api.v1.schemas.oss_filter_query import OssFilterQuery
 from app.modules.oss.api.v1.schemas.oss_list_query import OssListQuery
+from app.modules.oss.api.v1.schemas.oss_presign_request import OssPresignRequest
+from app.modules.oss.api.v1.schemas.oss_presign_response import OssPresignResponse
 from app.modules.oss.api.v1.schemas.oss_response import OssResponse
 from app.modules.oss.api.v1.schemas.oss_upload_response import OssUploadResponse
 
@@ -27,8 +30,11 @@ __all__ = [
     "OssConfigSaveRequest",
     "OssConfigStatusRequest",
     "OssConfigUpdateRequest",
+    "OssConfirmRequest",
     "OssFilterQuery",
     "OssListQuery",
+    "OssPresignRequest",
+    "OssPresignResponse",
     "OssResponse",
     "OssUploadResponse",
 ]

@@ -51,6 +51,22 @@ def test_the_body_limit_also_covers_excel_imports() -> None:
         Settings(max_request_body_size="1MiB", oss_max_upload_size="1MiB")
 
 
+def test_the_body_limit_does_not_cover_direct_uploads() -> None:
+    """直传的字节根本不进这个进程，请求体只有一个 token。
+
+    把它一起塞进那条校验的话，想传 2GB 的部署就得把 MAX_REQUEST_BODY_SIZE 也开到 2GB ——
+    等于为了一条不经过后端的上传，把所有接口的请求体上限都撤了。
+    """
+    settings = Settings(
+        max_request_body_size="8MiB",
+        oss_max_upload_size="8MiB",
+        excel_import_max_size="8MiB",
+        oss_direct_upload_max_size="2GiB",
+    )
+
+    assert settings.oss_direct_upload_max_size > settings.max_request_body_size
+
+
 def test_a_body_limit_equal_to_an_upload_limit_is_fine() -> None:
     """要求的是"不小于"，正好相等不该被拦。"""
     settings = Settings(

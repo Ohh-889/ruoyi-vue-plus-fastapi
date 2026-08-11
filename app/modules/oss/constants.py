@@ -61,6 +61,18 @@ SYSTEM_CONFIG_IDS = frozenset({1, 2, 3, 4})
 # 内脱离权限体系 —— 拿到链接的人不需要登录。
 PRESIGNED_URL_TTL = timedelta(seconds=120)
 
+# 直传凭证的有效期。
+#
+# 管的是**发起**上传的期限，不是传完的期限：桶收下请求之后传多久都行，所以这个值不用跟着
+# 文件大小放大。给到 30 分钟是留给"选完文件去接了杯水再点上传"这种真实操作节奏。
+DIRECT_UPLOAD_TTL = timedelta(minutes=30)
+
+# 直传的待确认记录在 redis 里存多久。
+#
+# 比凭证长一截：凭证刚好过期时用户可能正在传最后几个字节，confirm 还没发出来。这条记录没了
+# 的后果是文件已经在桶里但登记不进库，只能重传。
+PENDING_UPLOAD_TTL = DIRECT_UPLOAD_TTL + timedelta(minutes=30)
+
 # 存储配置在 redis 里的命名空间，真实 key 还会带上客户端的全局前缀。
 #
 # 不用 global 开头：各租户可以配各自的桶，共用一个 key 会让 A 租户的文件传进 B 租户的桶。
@@ -69,6 +81,12 @@ CACHE_NAMESPACE = "oss:config"
 # "哪条是默认配置"单独缓存一个 key，对应 RuoYi 的 `OssConstant.DEFAULT_CONFIG_KEY`。
 # 每次上传都要读它，而按 status 查库要扫全表。
 DEFAULT_CONFIG_CACHE_KEY = f"{CACHE_NAMESPACE}:default"
+
+# 直传待确认记录的命名空间。
+#
+# 同样不用 global 开头：签发凭证时已经登录，租户是确定的。跟着租户走能顺带挡住"拿 A 租户的
+# 凭证去 B 租户确认"—— 确认那一步在另一个租户的上下文里根本读不到这条记录。
+PENDING_UPLOAD_NAMESPACE = "oss:pending"
 
 # 缓存的兜底过期时间。写入路径每次都会主动失效，这个 TTL 只在失效漏掉时兜底（比如进程在
 # 提交之后、失效之前被杀）。

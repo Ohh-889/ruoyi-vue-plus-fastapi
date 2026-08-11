@@ -1,4 +1,4 @@
-"""把存储配置缓存进 redis。
+"""把存储配置和直传的待确认记录放进 redis。
 
 口径和 RuoYi 的 `CacheNames.SYS_OSS_CONFIG` 一致：key 是配置名，值是那份配置。每次上传、
 下载、列表都要拿配置去建客户端，每次查库不划算。另外单独缓存一个"哪条是默认配置"，对应
@@ -17,12 +17,20 @@ RuoYi 是启动时把整张表灌进缓存（`SysOssConfigServiceImpl.init`）�
 
 from __future__ import annotations
 
+import json
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
 from app.infra.oss import AccessPolicy, StorageConfig
 from app.infra.redis import PrefixedRedis
-from app.modules.oss.constants import CACHE_NAMESPACE, CACHE_TTL, DEFAULT_CONFIG_CACHE_KEY
+from app.modules.oss.constants import (
+    CACHE_NAMESPACE,
+    CACHE_TTL,
+    DEFAULT_CONFIG_CACHE_KEY,
+    PENDING_UPLOAD_NAMESPACE,
+    PENDING_UPLOAD_TTL,
+)
 
 
 def _to_payload(config: StorageConfig) -> dict[str, Any]:
@@ -107,3 +115,64 @@ class OssConfigCache:
 
     def _key(self, config_key: str) -> str:
         return f"{CACHE_NAMESPACE}:key:{config_key}"
+
+
+@dataclass(frozen=True, slots=True)
+class PendingUpload:
+    """一次已经签发、还没确认的直传。
+
+    **对象 key 只存在这里，不经过前端。** 确认那一步只收 token，key 由这条记录还原 —— 收前端
+    回传的 key 就等于让它随便指定一个对象去登记，包括别人的。
+    """
+
+    object_key: str
+    config_key: str
+    original_name: str
+    content_type: str | None
+
+
+class PendingUploadCache:
+    """直传的待确认记录。token 换 key，一次性。
+
+    放 redis 不落库：这是一条最多活一小时的中间状态，落库要建表、要清理、还要跟着事务走，
+    换来的只是"进程重启不丢"，而重启时正在传的那次上传本来也已经失败了。
+    """
+
+    def __init__(self, redis: PrefixedRedis, *, ttl: timedelta = PENDING_UPLOAD_TTL) -> None:
+        self._redis = redis
+        self._ttl = ttl
+
+    async def put(self, token: str, pending: PendingUpload) -> None:
+        payload = {
+            "object_key": pending.object_key,
+            "config_key": pending.config_key,
+            "original_name": pending.original_name,
+            "content_type": pending.content_type,
+        }
+        await self._redis.set_json(self._key(token), payload, ex=self._ttl)
+
+    async def take(self, token: str) -> PendingUpload | None:
+        """取出并立刻删掉，没有或已被取走返回 None。
+
+        用 GETDEL 一条命令完成：读完再删的话，同一个 token 并发确认两次会登记出两条指向同一个
+        对象的记录，删掉其中一条就让另一条变成死链。
+        """
+        raw = await self._redis.getdel(self._key(token))
+        if raw is None:
+            return None
+
+        payload = json.loads(raw)
+        if not isinstance(payload, dict):
+            return None
+        try:
+            return PendingUpload(
+                object_key=payload["object_key"],
+                config_key=payload["config_key"],
+                original_name=payload["original_name"],
+                content_type=payload["content_type"],
+            )
+        except KeyError:
+            return None
+
+    def _key(self, token: str) -> str:
+        return f"{PENDING_UPLOAD_NAMESPACE}:{token}"

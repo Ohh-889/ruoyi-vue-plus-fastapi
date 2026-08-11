@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import base64
+import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import timedelta
 from urllib.parse import urlsplit
@@ -85,6 +87,39 @@ async def test_the_expiry_goes_into_the_signed_url(storage_of: StorageBuilder) -
     url = await storage.presigned_get_url("a/b.png", expires=timedelta(seconds=120))
 
     assert "X-Amz-Expires=120" in url
+
+
+async def test_the_upload_ticket_carries_the_fields_the_bucket_will_check(
+    storage_of: StorageBuilder,
+) -> None:
+    """签名把 key 和大小上限都绑住了：前端改任何一个，桶都会拒。
+
+    `policy` 是 base64 过的 JSON，解出来才看得到 content-length-range —— 桶按它拒收超大的
+    请求，这是选 POST Policy 而不是预签名 PUT 的唯一理由。
+    """
+    storage = await storage_of(a_config())
+
+    ticket = await storage.presigned_post(
+        "a/b.png", max_bytes=2048, content_type="image/png", expires=timedelta(seconds=600)
+    )
+
+    assert ticket.fields["key"] == "a/b.png"
+    assert ticket.fields["Content-Type"] == "image/png"
+    policy = json.loads(base64.b64decode(ticket.fields["policy"]))
+    assert ["content-length-range", 1, 2048] in policy["conditions"]
+
+
+async def test_a_ticket_without_a_content_type_does_not_pin_one(
+    storage_of: StorageBuilder,
+) -> None:
+    """签进去就必须原样发回来。浏览器认不出类型时别签，否则前端怎么发都是 SignatureDoesNotMatch。"""
+    storage = await storage_of(a_config())
+
+    ticket = await storage.presigned_post(
+        "a/b.bin", max_bytes=2048, content_type=None, expires=timedelta(seconds=600)
+    )
+
+    assert "Content-Type" not in ticket.fields
 
 
 async def test_all_clients_come_from_one_session(

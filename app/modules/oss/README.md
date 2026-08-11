@@ -17,6 +17,7 @@ oss，所以没有模块根 `dependencies.py` —— 哪天用户头像、公告
 
 - **一次上传怎么走**：`OssService.upload`。先挑默认配置 → 生成对象 key → 传桶 → 写库。
   顺序不能反，理由写在方法上。
+- **大文件怎么走**：`prepare_upload` + `confirm_upload`，见下面"前端直传"。
 - **文件回到哪个桶**：`storage.py` 的 `OssStorageResolver`。上传用默认配置，下载和删除用
   文件记录里的 `service` 那条 —— 默认配置后来改了不影响历史文件。
 - **私有桶的外链**：`OssService._with_access_url`。私有桶每次现签一条 120 秒的临时地址，
@@ -37,12 +38,42 @@ oss，所以没有模块根 `dependencies.py` —— 哪天用户头像、公告
 RuoYi 是启动时把整张表灌进缓存，这里改成读时回填：启动顺序里少一个"数据库必须先连上"的
 依赖，新加的租户也不用重启就生效。
 
+## 前端直传（大文件）
+
+小文件走 `POST /resource/oss/upload` 一次搞定；超过 `OSS_MAX_UPLOAD_SIZE`（默认 `50MiB`）的
+走直传，字节直接进桶不流过本进程，上限由 `OSS_DIRECT_UPLOAD_MAX_SIZE`（默认 `2GiB`）卡。
+
+```
+① POST /resource/oss/presign   { originalName, contentType, size }
+   → { token, url, fields, maxBytes, expiresIn }
+② 前端 POST 到 url             fields 原样塞进 FormData，file 放最后一个，不要带 Authorization
+③ POST /resource/oss/confirm   { token }  → 登记记录，返回和 upload 一样的 OssUploadResponse
+```
+
+四件事必须知道：
+
+- **对象 key 由后端生成，确认只认 token。** `fields.key` 前端看得见（POST Policy 要求把它当
+  表单字段发出去），但改了签名就废。确认接口不收 key —— 收了就等于让调用方指定登记哪个对象，
+  包括别人已经传好的。这是整套方案唯一的安全边界。
+- **大小由桶强制，不是后端。** 用 POST Policy 而不是预签名 PUT，就为了 `content-length-range`
+  这一条。超限的请求桶直接回 `EntityTooLarge`，后端连知道都不用知道。签发时那个 `size` 只是
+  提前挡一道，让用户不用传完才知道不行。
+- **必须在桶上配 CORS。** 浏览器直接 POST 到桶是跨域请求，桶要允许来源、允许 POST、允许
+  `Content-Type` 头。MinIO 默认放开（`MINIO_API_CORS_ALLOW_ORIGIN=*`），云厂商要去控制台配。
+  不配的表现是前端一个字节都传不上去，而后端毫无日志 —— 因为请求根本没到后端。
+- **确认时以桶为准。** `confirm` 会 `head_object` 一次，桶里没有就不登记（回 400），大小和
+  类型取桶报的实际值。所以直传登记的 `fileSize` 比中转那条路更可信 —— 中转记的是客户端报的。
+
 ## 已知的临时实现和缺口
 
-- **上传下载都走服务器中转。** 文件流过本进程，带宽和 worker 占用都算在服务端头上。上限由
-  `OSS_MAX_UPLOAD_MB` 卡（默认 50MB），再大就该接前端直传：后端签一条预签名 PUT，前端直接
-  传到桶，回来登记一条记录。设施层的 `presigned_get_url` 已经在了，直传要补的是
-  `presigned_put_url` 和一个登记接口。
+- **直传的孤儿对象没人收。** 签了凭证、传上去了、但没调 `confirm`（关页面、断网），桶里就留下
+  一个没有记录引用的对象，一直占空间。待确认记录只在 redis 里躺一小时就过期了，之后连"有过
+  这么个 key"都查不到。运维侧的办法是给桶配生命周期规则；代码侧要做得先给未确认对象一个可
+  识别的前缀或标签，本版没做。
+- **单次直传上限 5GiB**，是 S3 单次 POST 的协议上限。再大要接分片上传（前端分块、后端签每一段
+  再合并），两边都没做。
+- **上传下载的中转那条路仍然占 worker。** 50MB 的文件在 10Mbps 上行下要占住一个 worker 八十秒。
+  前端应该按文件大小自动选路，别让所有上传都走中转。
 - **列表页逐行签临时地址。** 私有桶下，一页 10 条就签 10 次。签名是本地计算不发请求，但
   `_with_access_url` 里每行都会走一次 `resolver.of()`；同一页多半是同一套配置，命中的是
   redis 缓存，没有做进程内的短期记忆。

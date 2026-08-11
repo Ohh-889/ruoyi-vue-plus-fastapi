@@ -15,7 +15,7 @@ from fastapi import Depends
 
 from app.api.deps import RedisDep, SessionDep, StorageFactoryDep
 from app.config import get_settings
-from app.modules.oss.cache import OssConfigCache
+from app.modules.oss.cache import OssConfigCache, PendingUploadCache
 from app.modules.oss.repository import OssConfigRepository, OssRepository
 from app.modules.oss.service import OssConfigService, OssService
 from app.modules.oss.storage import OssStorageResolver
@@ -26,12 +26,15 @@ def get_oss_service(
     session: SessionDep, redis: RedisDep, factory: StorageFactoryDep, users: UserServiceDep
 ) -> OssService:
     # service、仓储和 resolver 共用这一个会话对象，事务边界因此落在用例上
+    settings = get_settings()
     return OssService(
         session,
         OssRepository(session),
         OssStorageResolver(OssConfigRepository(session), OssConfigCache(redis), factory),
         users,
-        max_upload_bytes=int(get_settings().oss_max_upload_size),
+        PendingUploadCache(redis),
+        max_upload_bytes=int(settings.oss_max_upload_size),
+        direct_max_bytes=int(settings.oss_direct_upload_max_size),
     )
 
 

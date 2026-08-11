@@ -7,9 +7,15 @@ storage.py。
 上传人的账号名在 user 上下文里，走它的用例入口（`UserService`）：审计列上留的是用户 id，
 列表要显示成人名。
 
-**上传和下载都走服务器中转**：文件先流过本进程，再进桶 / 再回客户端。好处是权限完全由这里
-说了算，代价是带宽和 worker 占用都算在服务端头上。前端直传那条路（后端签 URL、前端直接
-PUT 到桶）还没接，见 README。
+上传有两条路，下载只有一条：
+
+- **中转上传**（`upload`）：文件流过本进程再进桶。一次请求搞定，小文件走它。
+- **直传**（`prepare_upload` + `confirm_upload`）：后端只签凭证和事后核对，字节直接进桶。
+  大文件走它，代价是要在桶上配 CORS，而且多一次往返。
+- **下载**（`open_download`）永远走中转：这条接口的意义就是"下载这一步也要过权限"。
+
+直传的安全边界只有一条：**对象 key 由后端生成、存 redis，确认时按 token 还原。** 一旦改成
+收前端回传的 key，调用方就能登记任意对象。
 
 外链有两种：公开桶存的是固定 URL，私有桶每次读的时候现签一条有时效的。所以**不要缓存
 `OssView.url`**，签出来的那条两分钟就过期。
@@ -18,6 +24,7 @@ PUT 到桶）还没接，见 README。
 from __future__ import annotations
 
 import json
+import uuid
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -26,9 +33,10 @@ import structlog
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.pagination import PageResult, PageWindow
-from app.infra.oss import AccessPolicy, ObjectStream, OssError, Readable
-from app.modules.oss.cache import OssConfigCache
+from app.infra.oss import AccessPolicy, ObjectStream, OssError, OssObjectNotFound, Readable
+from app.modules.oss.cache import OssConfigCache, PendingUpload, PendingUploadCache
 from app.modules.oss.constants import (
+    DIRECT_UPLOAD_TTL,
     PRESIGNED_URL_TTL,
     SYSTEM_CONFIG_IDS,
     ConfigStatus,
@@ -41,7 +49,9 @@ from app.modules.oss.exceptions import (
     OssConfigKeyDuplicated,
     OssConfigNotFound,
     OssNotFound,
+    UploadedObjectMissing,
     UploadFileTooLarge,
+    UploadTicketExpired,
 )
 from app.modules.oss.keys import build_object_key, file_suffix
 from app.modules.oss.listing import OssConfigCriteria, OssCriteria
@@ -65,6 +75,34 @@ class UploadCommand:
     content_type: str | None
     size: int | None
     source: Readable
+
+
+@dataclass(frozen=True, slots=True)
+class PrepareUploadCommand:
+    """签发一张直传凭证要知道的东西。
+
+    `size` 只用来提前挡掉明显超限的请求，好让用户在传之前就知道不行。真正的边界是凭证里的
+    `content-length-range`，由桶强制，客户端在这里报小了也没用。
+    """
+
+    original_name: str
+    content_type: str | None
+    size: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class PresignedUploadView:
+    """一张直传凭证。前端把 `fields` 原样塞进表单，`file` 放最后一个。
+
+    `fields` 里带着对象 key（POST Policy 要求它作为表单字段发出去），所以前端**看得见**它 ——
+    但改不了，key 被签进了签名里。真正的边界在确认那一步：它只认 token，不收 key。
+    """
+
+    token: str
+    url: str
+    fields: dict[str, str]
+    max_bytes: int
+    expires_in: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,6 +173,17 @@ def _ext1(*, size: int | None, content_type: str | None) -> str:
     return json.dumps({"fileSize": size, "contentType": content_type}, ensure_ascii=False)
 
 
+def _check_upload_request(original_name: str, size: int | None, limit: int) -> None:
+    """两条上传路径（中转 / 直传）共用的入口校验。
+
+    分开写就会漂：中转那边挡住的空文件名，直传这边放过去，最后在 `confirm` 阶段炸在拼后缀上。
+    """
+    if not original_name or size == 0:
+        raise EmptyUploadFile
+    if size is not None and size > limit:
+        raise UploadFileTooLarge(size, limit)
+
+
 def _view(oss: Oss, create_by_name: str) -> OssView:
     return OssView(
         id=oss.id,
@@ -193,14 +242,18 @@ class OssService:
         repository: OssRepository,
         resolver: OssStorageResolver,
         users: UserService,
+        pending: PendingUploadCache,
         *,
         max_upload_bytes: int,
+        direct_max_bytes: int,
     ) -> None:
         self._session = session
         self._repository = repository
         self._resolver = resolver
         self._users = users
+        self._pending = pending
         self._max_upload_bytes = max_upload_bytes
+        self._direct_max_bytes = direct_max_bytes
 
     async def list_files(self, criteria: OssCriteria, page: PageWindow) -> PageResult[OssView]:
         """分页查文件。私有桶的行会带上临时访问地址。"""
@@ -225,10 +278,7 @@ class OssService:
         先传桶再写库：反过来的话，上传失败会留下一条指向不存在文件的记录，而那条记录是能被
         列出来、点开来、然后 404 的。现在的失败形态是桶里多一个没人引用的对象，只占空间。
         """
-        if not command.original_name or command.size == 0:
-            raise EmptyUploadFile
-        if command.size is not None and command.size > self._max_upload_bytes:
-            raise UploadFileTooLarge(command.size, self._max_upload_bytes)
+        _check_upload_request(command.original_name, command.size, self._max_upload_bytes)
 
         storage = await self._resolver.default()
         suffix = file_suffix(command.original_name)
@@ -251,6 +301,85 @@ class OssService:
         await self._session.refresh(oss)
 
         logger.info("文件已上传", oss_id=oss.id, object_key=key, service=oss.service)
+        return await self._single_view(oss)
+
+    async def prepare_upload(self, command: PrepareUploadCommand) -> PresignedUploadView:
+        """签发一张直传凭证，让前端把文件直接送进桶。不写库，不碰桶。
+
+        对象 key 在这里就定下来并存进 redis，确认那一步只认 token。**绝对不能改成收前端回传
+        的 key** —— 那等于让调用方指定一个对象去登记，包括别的租户已经传好的那些。
+        """
+        _check_upload_request(command.original_name, command.size, self._direct_max_bytes)
+
+        storage = await self._resolver.default()
+        suffix = file_suffix(command.original_name)
+        object_key = build_object_key(prefix=storage.config.prefix, suffix=suffix)
+        signed = await storage.presigned_post(
+            object_key,
+            max_bytes=self._direct_max_bytes,
+            content_type=command.content_type,
+            expires=DIRECT_UPLOAD_TTL,
+        )
+
+        token = uuid.uuid4().hex
+        await self._pending.put(
+            token,
+            PendingUpload(
+                object_key=object_key,
+                config_key=storage.config.config_key,
+                original_name=command.original_name,
+                content_type=command.content_type,
+            ),
+        )
+
+        logger.info("已签发直传凭证", object_key=object_key, service=storage.config.config_key)
+        return PresignedUploadView(
+            token=token,
+            url=signed.url,
+            fields=signed.fields,
+            max_bytes=self._direct_max_bytes,
+            expires_in=int(DIRECT_UPLOAD_TTL.total_seconds()),
+        )
+
+    async def confirm_upload(self, token: str) -> OssView:
+        """前端传完之后登记一条记录。一次调用一个事务。
+
+        先问桶再写库，和中转那条路一个道理：桶里没有就不登记，否则列出来的是一条点开 404 的
+        死链。大小和类型取桶报的实际值，不取客户端在签发时说的 —— 那两个数只用来提前挡明显
+        超限的请求，桶才是唯一权威。
+        """
+        pending = await self._pending.take(token)
+        if pending is None:
+            raise UploadTicketExpired
+
+        storage = await self._resolver.of(pending.config_key)
+        try:
+            stat = await storage.stat(pending.object_key)
+        except OssObjectNotFound as error:
+            raise UploadedObjectMissing(pending.object_key) from error
+
+        oss = Oss(
+            file_name=pending.object_key,
+            original_name=pending.original_name,
+            file_suffix=file_suffix(pending.original_name),
+            url=storage.config.public_url(pending.object_key),
+            ext1=_ext1(
+                size=stat.content_length,
+                content_type=stat.content_type or pending.content_type,
+            ),
+            service=storage.config.config_key,
+        )
+        await self._repository.add(oss)
+        await self._session.commit()
+        await self._session.refresh(oss)
+
+        logger.info(
+            "直传文件已登记",
+            oss_id=oss.id,
+            object_key=pending.object_key,
+            size=stat.content_length,
+            service=oss.service,
+        )
         return await self._single_view(oss)
 
     async def open_download(self, oss_id: int) -> tuple[OssView, ObjectStream]:

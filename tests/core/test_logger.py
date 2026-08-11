@@ -168,3 +168,17 @@ def test_sql_echo_is_turned_on_by_its_own_switch() -> None:
     """DATABASE_ECHO 走日志级别而不是引擎的 echo 参数，SQL 因此和别的日志同一个格式，
     还带得上 request_id。"""
     assert levels_at("INFO", database_echo=True)["sqlalchemy.engine"] == "INFO"
+
+
+def test_uvicorns_own_access_log_is_silenced() -> None:
+    """访问日志由 AccessLogMiddleware 记，它多出耗时、请求 id 和脱敏后的 query。
+
+    两边都开的话每个请求出三行，而且 uvicorn 那行的字段还解析不出来。这里放开会让
+    ACCESS_LOG_ENABLED=false 之后访问日志"自己长回来"，那才是真正难查的。
+    """
+    assert levels_at("DEBUG")["uvicorn.access"] == "WARNING"
+
+
+def test_uvicorns_error_log_still_speaks() -> None:
+    """静音的只有访问行。uvicorn.error 打的是启动失败、协议错误这些必须看见的东西。"""
+    assert levels_at("INFO")["uvicorn.error"] == "INFO"

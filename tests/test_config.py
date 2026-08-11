@@ -22,6 +22,13 @@ def test_turning_off_last_seen_alone_is_fine() -> None:
     assert settings.auth_idle_timeout_minutes == 0
 
 
+def test_a_size_is_read_with_its_unit() -> None:
+    """大小类配置带单位写，使用点直接当字节数用。"""
+    settings = Settings(max_request_body_size="64MiB")
+
+    assert settings.max_request_body_size == 64 * 1024 * 1024
+
+
 def test_mb_and_mib_are_not_the_same_thing() -> None:
     """pydantic 按 SI 解析，MB 是 10^6；Spring 的 DataSize 把 MB 当 2^20。
 
@@ -30,3 +37,24 @@ def test_mb_and_mib_are_not_the_same_thing() -> None:
     """
     assert Settings(mail_attachment_max_size="10MB").mail_attachment_max_size == 10_000_000
     assert Settings(mail_attachment_max_size="10MiB").mail_attachment_max_size == 10_485_760
+
+
+def test_a_body_limit_below_an_upload_limit_is_refused() -> None:
+    """罩不住的话症状很难查：OSS 配的 50MiB 看着好好的，传 20MiB 却回 413，而错误来自一个
+    跟 OSS 毫无关系的中间件。"""
+    with pytest.raises(ValueError, match="OSS_MAX_UPLOAD_SIZE"):
+        Settings(max_request_body_size="10MiB", oss_max_upload_size="50MiB")
+
+
+def test_the_body_limit_also_covers_excel_imports() -> None:
+    with pytest.raises(ValueError, match="EXCEL_IMPORT_MAX_SIZE"):
+        Settings(max_request_body_size="1MiB", oss_max_upload_size="1MiB")
+
+
+def test_a_body_limit_equal_to_an_upload_limit_is_fine() -> None:
+    """要求的是"不小于"，正好相等不该被拦。"""
+    settings = Settings(
+        max_request_body_size="8MiB", oss_max_upload_size="8MiB", excel_import_max_size="8MiB"
+    )
+
+    assert settings.max_request_body_size == settings.oss_max_upload_size

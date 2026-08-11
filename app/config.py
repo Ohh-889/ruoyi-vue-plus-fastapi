@@ -46,6 +46,26 @@ class Settings(BaseSettings):
         # 允许 LOG_LEVEL=debug 这种写法，不然大小写写错要在启动时才炸
         return value.upper() if isinstance(value, str) else value
 
+    # 每个 HTTP 请求出两行日志："请求开始"（接口、来源 IP、脱敏后的 query）和"请求完成"
+    # （再加状态码和耗时），靠 request_id 配对。端点卡住不返回时只有开始那行。
+    # 默认开：查询接口不进操作日志，关掉之后那一半流量在系统里没有任何痕迹。
+    # 前面挂的网关已经在记同样的东西时可以关，日志量能减一半以上。
+    access_log_enabled: bool = True
+    # 超过这个毫秒数的请求升到 WARNING。1000 是"用户已经感觉到卡了"的量级，够把慢接口
+    # 捞出来又不至于满屏告警。导出、批量导入这类接口天然慢，调大之前先确认不是把它们和
+    # 真正的慢查询一起盖掉了。
+    access_log_slow_ms: int = Field(default=1000, ge=1)
+
+    # 请求体的全局上限，超了直接 413，不等接口层判。兜的是没人管的入口和恶意请求 ——
+    # 各上传接口自己的上限是业务约束，给的是"文件太大请拆分"这类具体文案，那些不受影响。
+    #
+    # 默认 64MiB：比最大的单项上限（OSS 的 50MiB）留出 multipart 边界和其余字段的余量。
+    # 它必须大于所有单项上限，否则那些配置会静默失效，见下面那条启动检查。
+    #
+    # 这一层省的是磁盘和内存，不是带宽：拒绝时数据已经过了网卡。要让大请求根本不进机器，
+    # 反代上还得配 client_max_body_size。
+    max_request_body_size: ByteSizeSetting = Field(default="64MiB", validate_default=True, gt=0)
+
     # 驱动固定 asyncmy（异步）。charset 必须是 utf8mb4：MySQL 的 utf8 只有 3 字节，
     # 存 emoji 和部分生僻字会直接报错。
     database_url: str = "mysql+asyncmy://root:123456@localhost:3306/skyroc?charset=utf8mb4"
@@ -322,6 +342,25 @@ class Settings(BaseSettings):
         """
         if self.auth_idle_timeout_minutes > 0 and not self.auth_track_last_seen:
             raise ValueError("AUTH_IDLE_TIMEOUT_MINUTES 要求同时开启 AUTH_TRACK_LAST_SEEN")
+        return self
+
+    @model_validator(mode="after")
+    def _body_limit_covers_every_upload(self) -> Settings:
+        """全局上限必须罩得住每个上传接口自己的上限。
+
+        罩不住的症状很难查：OSS 配的 50MB 看上去好好的，传 20MB 却回 413，而错误来自一个
+        跟 OSS 毫无关系的中间件。启动时就报出来，别等线上传文件的人来问。
+        """
+        limit = self.max_request_body_size
+        for name, value in (
+            ("OSS_MAX_UPLOAD_SIZE", self.oss_max_upload_size),
+            ("EXCEL_IMPORT_MAX_SIZE", self.excel_import_max_size),
+        ):
+            if value > limit:
+                raise ValueError(
+                    f"MAX_REQUEST_BODY_SIZE({limit.human_readable()}) "
+                    f"必须不小于 {name}({value.human_readable()})"
+                )
         return self
 
 

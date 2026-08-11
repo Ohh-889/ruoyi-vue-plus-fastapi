@@ -127,7 +127,10 @@ def _log_config(settings: Settings) -> dict[str, Any]:
             # JSON 采集时会成为解析不了的杂质
             "uvicorn": {"handlers": ["default"], "level": "INFO", "propagate": False},
             "uvicorn.error": {"handlers": ["default"], "level": "INFO", "propagate": False},
-            "uvicorn.access": {"handlers": ["default"], "level": "INFO", "propagate": False},
+            # uvicorn 的访问行钉在 WARNING，也就是不打。同一件事由 AccessLogMiddleware 记，
+            # 它多出耗时、请求 id 和脱敏后的 query；两边都开的话每个请求出三行。
+            # 访问日志的开关只有 ACCESS_LOG_ENABLED。
+            "uvicorn.access": {"handlers": ["default"], "level": "WARNING", "propagate": False},
             # SQL 回显只认 DATABASE_ECHO。这一行同时干两件事：开着时把语句放出来，关着时
             # 钉在 WARNING —— 不钉的话它会跟着第三方那一档走到 INFO，而 SQLAlchemy 正是按
             # INFO 打语句的，LOG_LEVEL=DEBUG 就意外变成了全量 SQL 回显。

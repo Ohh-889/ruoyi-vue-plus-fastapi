@@ -92,12 +92,13 @@ DEBUG 还会打出 WebSocket 心跳、跳过自己的 redis 回环消息这类�
 每条日志都带一个 `request_id`，同一次请求打的所有日志用它串起来：
 
 ```json
+{"method": "GET", "path": "/api/v1/nope", "client_ip": "127.0.0.1", "query": {"pageNum": "2"}, "event": "请求开始", "request_id": "1f7fe2146b704fe5a40be03e78cc14ee", "level": "info", "logger": "app.api.middleware", "timestamp": "2026-08-09T22:54:46.668012"}
 {"method": "GET", "path": "/api/v1/nope", "status_code": 404, "reason": "Not Found", "event": "请求被拒绝", "request_id": "1f7fe2146b704fe5a40be03e78cc14ee", "level": "info", "logger": "app.api.exception_handlers", "timestamp": "2026-08-09T22:54:46.671178"}
-{"event": "127.0.0.1:55535 - \"GET /api/v1/nope HTTP/1.1\" 404", "request_id": "1f7fe2146b704fe5a40be03e78cc14ee", "level": "info", "logger": "uvicorn.access", "timestamp": "2026-08-09T22:54:46.671346"}
+{"method": "GET", "path": "/api/v1/nope", "status_code": 404, "duration_ms": 3, "client_ip": "127.0.0.1", "query": {"pageNum": "2"}, "event": "请求完成", "request_id": "1f7fe2146b704fe5a40be03e78cc14ee", "level": "info", "logger": "app.api.middleware", "timestamp": "2026-08-09T22:54:46.671346"}
 {"event": "通知任务 relay 已停止", "request_id": "-", "level": "info", "logger": "app.core.taskqueue.relay", "timestamp": "2026-08-09T22:54:47.883587"}
 ```
 
-uvicorn 的访问日志也带着同一个 id，前两行因此能对上。`-` 表示这行不属于任何请求
+前三行是同一次请求：访问日志的一头一尾，中间夹着异常处理器那行。`-` 表示这行不属于任何请求
 （启动期、后台任务）。
 
 同一个 id 会跟着 `X-Request-ID` 响应头回到调用方，**报障时让用户把它贴过来，直接就能在日志里
@@ -108,6 +109,54 @@ uvicorn 的访问日志也带着同一个 id，前两行因此能对上。`-` �
 每一行日志，放行换行符等于让调用方伪造日志行。
 
 脱离请求的代码（定时任务、CLI、消息消费者）不需要做任何事，拿到的就是 `-`。
+
+### 访问日志
+
+每个 HTTP 请求出两行，就是上面示例里的第一行和第三行：
+
+| | 字段 |
+| --- | --- |
+| `请求开始` | `method` `path` `client_ip` `query`，`timestamp` 是请求到达的时刻 |
+| `请求完成` | 上面那些再加 `status_code` `duration_ms` |
+
+两行靠 `request_id` 配对。**开始那行不是冗余**：进程被 kill、请求打满超时、端点卡在某个
+`await` 上不返回时，完成那行永远不会出现，只有开始那行能证明这次请求到过服务端。
+
+`ACCESS_LOG_ENABLED=false` 可以关掉（网关已经在记同样的东西时）。
+
+它覆盖的是操作日志覆盖不到的那一半 —— `@oper_log` 只标增删改，查询接口一条记录都不留，
+"这个列表接口今天被谁按什么条件查过、慢不慢"没有别的地方能回答。
+
+耗时超过 `ACCESS_LOG_SLOW_MS`（默认 1000）或状态码 5xx 的那行升到 `warning`，按级别过滤
+就能把问题请求捞出来。SSE 不参与这个判定：它的耗时是连接活了多久，算进去每次断开都会报一次。
+
+**只记元数据，不读 body。** 请求体的采集在操作日志那一侧（`@oper_log` 知道哪些字段要按业务
+规则排除）；响应体根本不能在中间件里读，缓冲整个 body 遇上 SSE 就是一直等到连接关闭。
+
+uvicorn 自带的访问日志是同一件事的弱化版（没有耗时、没有请求 id），已经在 `core/logger.py`
+里压到 WARNING 关掉，两边同时开会让每个请求出三行。访问日志的开关只有 `ACCESS_LOG_ENABLED`。
+
+### 请求体大小
+
+`MAX_REQUEST_BODY_SIZE`（默认 `64MiB`）是全局上限，超了直接 413 加统一信封。`BodySizeLimitMiddleware`
+包住 ASGI 的 `receive` **边收边数**，不是只看 `Content-Length` —— 那个头是客户端声明的，
+`Transfer-Encoding: chunked` 压根没有它。声明了的走快速路径，第一个字节都不用读。
+
+要自己包是因为 Python 这边没有现成的：starlette 的 `max_part_size`（1MB）只管普通表单字段，
+文件那一路直接写进 `SpooledTemporaryFile`，一个字节的上限都没有，而且 FastAPI 调
+`request.form()` 时不透传参数，配都配不进去。（Java 那边对应 `spring.servlet.multipart.max-request-size`，
+由容器的解析器代劳。）
+
+两个边界要知道：
+
+- **省的是磁盘和内存，不是带宽。** 拒绝发生在 ASGI 层，数据已经过了网卡。让大请求根本不进
+  机器的只有反代 —— nginx 的 `client_max_body_size` 默认才 1MB，部署时和这个值一起调。
+- **端点不读请求体时拦不住**（`receive` 一次都不会被调）。没人读的 body 不进内存也不落磁盘，
+  uvicorn 收完就丢，所以无害。
+
+各上传接口自己的上限（`OSS_MAX_UPLOAD_SIZE`、`EXCEL_IMPORT_MAX_SIZE`）不受影响，那些是业务约束，
+给的是"文件太大请拆分"这类具体文案。**全局上限必须大于每一个单项上限**，小了的话那些配置会
+静默失效 —— 这条在启动时直接报错拦住，不留到线上。
 
 ## 目录结构
 

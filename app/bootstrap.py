@@ -10,7 +10,11 @@ from fastapi import FastAPI
 
 from app.api.error_mappings import all_error_mappings
 from app.api.exception_handlers import register_exception_handlers
-from app.api.middleware import RequestIdMiddleware
+from app.api.middleware import (
+    AccessLogMiddleware,
+    BodySizeLimitMiddleware,
+    RequestIdMiddleware,
+)
 from app.api.router import router
 from app.api.sse import router as sse_router
 from app.api.websocket import router as websocket_router
@@ -72,7 +76,11 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
-    # 请求 id 要在最外层定下来，后面每一层打的日志才都带得上它。
+    # add_middleware 是后加的包在外面，所以这几行的顺序和执行顺序相反。请求 id 那层放最外，
+    # 之后再加的中间件不用关心自己排在哪，打出来的日志都带得上 id。
+    app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.max_request_body_size)
+    if settings.access_log_enabled:
+        app.add_middleware(AccessLogMiddleware, slow_ms=settings.access_log_slow_ms)
     app.add_middleware(RequestIdMiddleware)
 
     register_exception_handlers(app)

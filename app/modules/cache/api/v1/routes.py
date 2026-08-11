@@ -11,17 +11,21 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from app.core.response import R
-from app.modules.auth.dependencies import SuperAdminDep
+from app.modules.auth.dependencies import require_perm
 from app.modules.cache.api.deps import CacheMonitorServiceDep
 from app.modules.cache.api.v1.schemas import CacheInfoResponse
+from app.modules.cache.constants import CachePerm
 
 router = APIRouter(prefix="/monitor/cache", tags=["monitor-cache"])
 
 
-@router.get("", response_model=R[CacheInfoResponse], summary="获取缓存监控信息")
-async def get_cache_info(
-    _admin: SuperAdminDep, service: CacheMonitorServiceDep
-) -> R[CacheInfoResponse]:
-    """redis 的运行信息、key 总数和命令调用次数；权限点模块接入前由超级管理员门禁代管。"""
+@router.get(
+    "",
+    response_model=R[CacheInfoResponse],
+    dependencies=[require_perm(CachePerm.LIST)],
+    summary="获取缓存监控信息",
+)
+async def get_cache_info(service: CacheMonitorServiceDep) -> R[CacheInfoResponse]:
+    """redis 的运行信息、key 总数和命令调用次数。"""
     overview = await service.overview()
     return R.ok(CacheInfoResponse.from_overview(overview))

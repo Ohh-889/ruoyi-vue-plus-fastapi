@@ -9,9 +9,12 @@
 
 `service.py` 的 `CacheMonitorService.overview()`，返回 `CacheOverview`。目前只有接口层调它。
 
-| 接口 | 说明 |
-| --- | --- |
-| `GET /monitor/cache` | redis 运行信息 + key 总数 + 命令统计 |
+| 接口 | 说明 | 权限标识 |
+| --- | --- | --- |
+| `GET /monitor/cache` | redis 运行信息 + key 总数 + 命令统计 | `monitor:cache:list` |
+
+这条接口回的是整个 redis 实例的运行数据，跨租户可见（见下面"dbSize 是整个库的 key 数"），
+别把这个码发给普通角色。
 
 响应字段沿用 RuoYi 的 `CacheListInfoVo`：`info` / `dbSize` / `commandStats`，迁过来的前端不用改。
 
@@ -42,14 +45,3 @@ dict。前端写的是 `info.aof_enabled === '0'`（全等比较），收到数�
 不接管，交给 `core/exceptions.py` 里已有的那几条 redis 映射：连不上和超时是 503 带
 `Retry-After`（重试有用），其余 `RedisError` 是 500（多半是代码写错了，重试没用）。所以本模块
 没有 `exceptions.py`。
-
-## 已知缺口
-
-- **只有超管能看。** 权限点模块还没接，先用 `SuperAdminDep` 代管，对应 RuoYi 的
-  `monitor:cache:list`。接上之后把这一个依赖换成权限校验，端点一行不用动。
-- **plus-ui 上那几条缓存管理接口没有实现。** `getNames` / `getKeys` / `getValue` /
-  `clearCacheName` / `clearCacheKey` / `clearCacheAll` 在 RuoYi-Vue-Plus 的后端已经删掉了
-  （能从浏览器读任意 key 的值、清空整个 redis），本项目不打算加回来。
-- **测试里没有真实 redis 的那一段。** fakeredis 不实现 `INFO`，所以 `test_service.py` 用的是
-  一个只回放固定 INFO 文本的替身，`test_router.py` 换掉整个 service。真实 redis 上的行为要靠
-  手工验一次。

@@ -6,9 +6,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
-from app.modules.auth.dependencies import get_super_admin
 from app.modules.cache.api.deps import get_cache_monitor_service
+from app.modules.cache.constants import CachePerm
 from app.modules.cache.service import CacheOverview, CommandStat
+from tests.conftest import grant
 
 
 class FakeCacheMonitorService:
@@ -24,16 +25,20 @@ class FakeCacheMonitorService:
         )
 
 
+@pytest.fixture(autouse=True)
+def _clean_overrides() -> Iterator[None]:
+    yield
+
+    app.dependency_overrides.clear()
+
+
 @pytest.fixture
 def cache() -> Iterator[FakeCacheMonitorService]:
     service = FakeCacheMonitorService()
     app.dependency_overrides[get_cache_monitor_service] = lambda: service
-    app.dependency_overrides[get_super_admin] = lambda: object()
+    grant()
 
     yield service
-
-    app.dependency_overrides.pop(get_cache_monitor_service, None)
-    app.dependency_overrides.pop(get_super_admin, None)
 
 
 def test_the_overview_returns_ruoyi_field_names(
@@ -63,3 +68,18 @@ def test_an_anonymous_caller_is_turned_away(client: TestClient, v1_prefix: str) 
     response = client.get(f"{v1_prefix}/monitor/cache")
 
     assert response.status_code == 401
+
+
+def test_a_session_without_the_cache_code_is_turned_away(
+    client: TestClient, v1_prefix: str
+) -> None:
+    """登录了不等于看得见：这条回的是整个 redis 实例的运行数据，跨租户可见。
+
+    给的是别的模块的码，挂错码和漏挂都只有这个方向验得出来。
+    """
+    grant("system:post:list")
+
+    response = client.get(f"{v1_prefix}/monitor/cache")
+
+    assert response.status_code == 403
+    assert CachePerm.LIST not in response.json()["msg"]

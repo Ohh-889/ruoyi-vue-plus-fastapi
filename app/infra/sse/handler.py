@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 from collections.abc import AsyncIterator
 from contextlib import suppress
 from dataclasses import dataclass
@@ -115,7 +116,12 @@ async def sse_events(
         loop = asyncio.get_running_loop()
         next_auth_check = loop.time() + options.auth_check_interval
         while True:
-            expires_in = (principal.expires_at - datetime.now(UTC)).total_seconds()
+            # 不设期限的令牌取 inf，理由同 websocket/handler.py 那一处
+            expires_in = (
+                (principal.expires_at - datetime.now(UTC)).total_seconds()
+                if principal.expires_at is not None
+                else math.inf
+            )
             if expires_in <= 0:
                 yield await _terminate(registry, connection, TOKEN_STALE, "登录已过期")
                 return

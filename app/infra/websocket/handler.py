@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from http import HTTPStatus
@@ -120,7 +121,14 @@ async def handle_websocket(
         while True:
             # 令牌到点就精确掐断，不等下一次复核。复核间隔默认 60 秒，靠它兜的话一张已经
             # 过期的令牌最多还能多用一分钟。
-            expires_in = (principal.expires_at - datetime.now(UTC)).total_seconds()
+            #
+            # 不设期限的令牌（那个端把两个时长都配成 -1）没有"到点"这回事，取 inf：下面那个
+            # min 里它永远输，收消息的等待仍然被复核间隔卡着。
+            expires_in = (
+                (principal.expires_at - datetime.now(UTC)).total_seconds()
+                if principal.expires_at is not None
+                else math.inf
+            )
             if expires_in <= 0:
                 log.info("WebSocket 令牌已到期，主动关闭")
                 await connection.close(code=TOKEN_STALE, reason="登录已过期")

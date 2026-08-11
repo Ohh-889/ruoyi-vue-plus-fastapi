@@ -238,10 +238,10 @@ class FakeSmsCodeService:
 
 
 class FakeClientService:
-    """默认那个端配的时长和全局配置一致（`sys_client` 的种子里 timeout 就是 7 天）。
+    """默认这个端配的两个时长和全局配置一致，也就是 `sys_client` 种子里的 1800 秒 / 7 天。
 
-    两个 `None` 在 `AuthorizedClient` 上的意思是"这个端配的就是不限"，不是"没配"，所以要
-    的是按端配时长的测试自己传值进来，别指望默认值。
+    `None` 在 `AuthorizedClient` 上的意思是"这个端配的就是不限"，不是"没配"，所以要测按端
+    配时长的用例自己传值进来，别指望默认值。
     """
 
     def __init__(
@@ -249,12 +249,12 @@ class FakeClientService:
         error: Exception | None = None,
         *,
         device_type: str = "pc",
-        idle_timeout: timedelta | None = None,
+        access_ttl: timedelta | None = timedelta(minutes=30),
         session_ttl: timedelta | None = timedelta(days=7),
     ) -> None:
         self.error = error
         self.device_type = device_type
-        self.idle_timeout = idle_timeout
+        self.access_ttl = access_ttl
         self.session_ttl = session_ttl
         self.calls: list[tuple[str, str]] = []
 
@@ -266,7 +266,7 @@ class FakeClientService:
             client_id=client_id,
             client_key=self.device_type,
             device_type=self.device_type,
-            idle_timeout=self.idle_timeout,
+            access_ttl=self.access_ttl,
             session_ttl=self.session_ttl,
         )
 
@@ -417,7 +417,9 @@ def make_service(
     return AuthService(
         users,  # type: ignore[arg-type]
         tenants,  # type: ignore[arg-type]
-        clients if clients is not None else FakeClientService(),  # type: ignore[arg-type]
+        # 没指定端时，让它配的短令牌时长和传进来的全局值一致：签发真正用的是端上那个，
+        # 两边不一致的话，调 access_ttl 的用例会发现自己调了个不生效的参数。
+        clients if clients is not None else FakeClientService(access_ttl=access_ttl),  # type: ignore[arg-type]
         a_journal(login_logs),
         tokens,
         strategies,

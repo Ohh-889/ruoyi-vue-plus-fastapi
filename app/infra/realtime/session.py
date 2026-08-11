@@ -33,7 +33,10 @@ class RealtimePrincipal:
     # 群发按它收口，见 ConnectionRegistry.broadcast。
     tenant_id: str
     # 这张令牌什么时候到点。消息循环拿它精确掐断，不等下一次复核。
-    expires_at: datetime
+    #
+    # `None` 表示这张令牌不设期限（签发它的那个端把两个时长都配成了 -1）。这时没有"到点"
+    # 这回事，连接靠定期复核兜着：复核仍然会发现登出、被踢、账号停用。
+    expires_at: datetime | None
     # 审计列 create_dept 记的是它。上行消息要写库时得靠它把审计上下文补齐，可选是因为加这个
     # 字段之前签发的会话里没有。
     dept_id: int | None = None

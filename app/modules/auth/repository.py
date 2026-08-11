@@ -35,13 +35,7 @@ from datetime import UTC, datetime, timedelta
 from app.infra.redis import PrefixedRedis
 from app.infra.redis.decoding import as_str, as_str_list
 from app.modules.auth.constants import KEY_NAMESPACE
-from app.modules.auth.session import (
-    AuthSession,
-    DeviceSession,
-    OnlineDevice,
-    RefreshRecord,
-    from_seconds,
-)
+from app.modules.auth.session import AuthSession, DeviceSession, OnlineDevice, RefreshRecord
 
 # 签发一对令牌：六个 key 一起写，要么全写要么一个都不写。
 #
@@ -120,15 +114,6 @@ class TokenRepository:
         字段之前签发的。
         """
         return self._refresh_ttl
-
-    @property
-    def idle_timeout(self) -> timedelta | None:
-        """没有按端配时，闲置多久算下线。`None` 表示不判。
-
-        和 `refresh_ttl` 同理，是 `sys_client.active_timeout` 的兜底值。用例读会话上存的那一
-        份传进 `keep_alive`，只有老会话回落到这里。
-        """
-        return self._idle_timeout
 
     # --- 签发 ---------------------------------------------------------------
 
@@ -251,7 +236,7 @@ class TokenRepository:
         """读一台设备当前的状态，已经下线返回 None。续签时用它把描述信息带到新令牌上。"""
         return await self._redis.get_model(self._device_key(sid), DeviceSession)
 
-    async def keep_alive(self, sid: str, *, idle_timeout: timedelta | None) -> bool:
+    async def keep_alive(self, sid: str) -> bool:
         """记一次活跃，顺便回答这台设备还算不算在线。闲置超时的返回 False，并当场作废。
 
         开了 `AUTH_TRACK_LAST_SEEN` 时每个请求都会走这里。用 XX 只写已存在的 key，初值在
@@ -261,9 +246,8 @@ class TokenRepository:
         带 GET 一条命令拿到旧值再写新值：闲置判定要的正是"这次之前多久没动过"，分成 GET +
         SET 两条的话每个请求都要多跑一次往返。
 
-        `idle_timeout` 是签发这条会话的那个端配的阈值（`sys_client.active_timeout`），
-        `None` 表示不判。必传的理由同 `save` 的 `ttl`：调用方手里的会话记录才知道它是多少，
-        这一层只有全局兜底值，让它兜底等于把按端配的阈值悄悄忽略掉。
+        闲置阈值是全局的（`AUTH_IDLE_TIMEOUT_MINUTES`），不按端配：`sys_client` 上那两列配
+        的是两张令牌各自的有效期，不是闲置超时，见 `Client.access_ttl` 的 docstring。
         """
         previous = as_str(
             await self._redis.set(
@@ -273,10 +257,10 @@ class TokenRepository:
         # 读不到旧值就是这台设备已经不在了（被踢掉或到期），判它闲置没有意义 —— 调用方手里
         # 那张令牌在校验时就过不去。列表那条路遇到同样的情况会退回登录时间，因为它看得到
         # 设备记录还在不在，这里看不到。
-        if idle_timeout is None or previous is None:
+        if self._idle_timeout is None or previous is None:
             return True
 
-        if datetime.now(UTC) - datetime.fromisoformat(previous) <= idle_timeout:
+        if datetime.now(UTC) - datetime.fromisoformat(previous) <= self._idle_timeout:
             return True
 
         await self._forget_sid(sid)
@@ -299,20 +283,16 @@ class TokenRepository:
         return await self._read_index(self._tenant_key(tenant_id))
 
     def _is_idle(self, online: OnlineDevice) -> bool:
-        """这台设备是不是已经闲置超时。阈值按签发它的那个端算。
-
-        每台设备各判各的：一份租户在线列表里混着 PC、App、小程序，它们的
-        `sys_client.active_timeout` 可以配得完全不一样。
+        """这台设备是不是已经闲置超时。没配 `AUTH_IDLE_TIMEOUT_MINUTES` 时永远不是。
 
         活跃时间的初值在签发令牌时就写下了，正常总读得到；万一没有（key 被人工删过），拿
         登录时间兜底 —— 判成"从登录起就没动过"，比当成永远活跃安全。
         """
-        idle_timeout = from_seconds(online.device.idle_timeout_seconds, self._idle_timeout)
-        if idle_timeout is None:
+        if self._idle_timeout is None:
             return False
 
         last_seen = online.last_seen or online.device.login_at
-        return datetime.now(UTC) - last_seen > idle_timeout
+        return datetime.now(UTC) - last_seen > self._idle_timeout
 
     async def _read_index(self, index_key: str) -> list[OnlineDevice]:
         """按索引读出还活着的设备，顺手清掉脏 sid 和闲置超时的会话。

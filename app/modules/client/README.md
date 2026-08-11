@@ -73,19 +73,26 @@ HTTP 接口在 `api/v1/routes.py`，路径和 RuoYi 的 `/system/client` 一一�
 管理接口的 `ClientRecordNotFound` 就直说 404 了：那些接口只有超管进得来，含糊回一句只会让人
 以为自己删成功了。
 
-## 会话时长按端配
+## 令牌有效期按端配
 
-`active_timeout` / `timeout` 两列决定这个端签出来的会话闲置多久算下线、最长能活多久，对应
-sa-token 的 `activeTimeout` / `timeout`。解读在 `Client` 的两个属性上：
+`active_timeout` / `timeout` 两列决定这个端签出来的两张令牌各自多久过期。解读在 `Client` 的
+两个属性上：
 
-| 列 | 属性 | 管什么 | 种子值 |
-| --- | --- | --- | --- |
-| `active_timeout` | `Client.idle_timeout` | 闲置多久算下线 | 1800（30 分钟） |
-| `timeout` | `Client.session_ttl` | 整条会话最长活多久 | 604800（7 天） |
+| 列 | 属性 | 管哪张令牌 | 种子值 | 对应的全局配置 |
+| --- | --- | --- | --- | --- |
+| `active_timeout` | `Client.access_ttl` | 短令牌（访问令牌） | 1800 | `AUTH_ACCESS_TOKEN_EXPIRE_MINUTES`（30 分钟） |
+| `timeout` | `Client.session_ttl` | 长令牌（刷新令牌） | 604800 | `AUTH_REFRESH_TOKEN_EXPIRE_DAYS`（7 天） |
+
+**两组默认值精确相等**，这两列就是那两个全局时长按端拆开的版本。
+
+`active_timeout` 这个名字来自 sa-token 的 `activeTimeout`（单令牌模型下的闲置超时）。这里是
+access + refresh 双令牌，没有精确对应物：短令牌到期要靠续签换新，"多久得回来续一次"就是它在
+这套模型下的意思。**真正的闲置超时是另一回事**，那个只有全局配置（`AUTH_IDLE_TIMEOUT_MINUTES`，
+默认不判），不在这张表上。
 
 **`-1` 和 `0` 都翻成 `None`，意思是不限。** `-1` 是这两列自己的约定（沿用 sa-token），`0` 一起
-归进来是因为照字面判成"闲置满 0 秒就超时"的话，这个端签出来的会话下一个请求就全掉线——那不会
-是任何人配 0 的本意。
+归进来是因为照字面算成"签发即过期"的话，这个端登进来的人第一个请求就是 401——那不会是任何人
+配 0 的本意。
 
 这两个值跟着 `AuthorizedClient` 交给 auth，由它在签发令牌时用（见那个模块 README 的"会话时长
 按端配"）。**给出去的是 `timedelta | None` 而不是原始秒数**：上面那条解读属于本模块，传秒数

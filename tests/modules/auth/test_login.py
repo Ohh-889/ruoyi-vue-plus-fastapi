@@ -1098,24 +1098,14 @@ IDLE_TIMEOUT = timedelta(minutes=15)
 def make_idle_service(
     users: FakeUserService, tenants: FakeTenantService, redis: FakePrefixedRedis
 ) -> AuthService:
-    """配了闲置超时的一套。仓储自己重建一份，`tokens` 那个 fixture 没开这个开关。
-
-    阈值两处都要给：仓储那一份是兜底，只对加这个字段之前签发的老会话生效；新签的会话认的
-    是签发它的那个端配的那一份（`sys_client.active_timeout`），所以假客户端也得配上。
-    """
+    """配了闲置超时的一套。仓储自己重建一份，`tokens` 那个 fixture 没开这个开关。"""
     tokens = TokenRepository(
         redis,
         refresh_ttl=timedelta(days=7),
         access_ttl=timedelta(minutes=30),
         idle_timeout=IDLE_TIMEOUT,
     )
-    return make_service(
-        users,
-        tenants,
-        FakeCaptchaService(enabled=False),
-        tokens,
-        clients=FakeClientService(idle_timeout=IDLE_TIMEOUT),
-    )
+    return make_service(users, tenants, FakeCaptchaService(enabled=False), tokens)
 
 
 async def go_idle(raw: FakeAsyncRedis, sid: str, *, minutes: int) -> None:
@@ -1410,61 +1400,65 @@ async def test_a_session_shorter_than_the_access_token_shortens_it_too(
     assert token.expires_in == 300
 
 
-async def test_the_client_decides_when_a_session_counts_as_idle(
-    users: FakeUserService,
-    tenants: FakeTenantService,
-    redis: FakePrefixedRedis,
-    raw: FakeAsyncRedis,
+async def test_the_client_decides_how_long_the_access_token_lives(
+    users: FakeUserService, tenants: FakeTenantService, tokens: TokenRepository
 ) -> None:
-    """闲置阈值来自 `sys_client.active_timeout`，全局那个开关关着也照判。
-
-    全局那一份靠 `Settings` 的 validator 在启动时挡住"配了阈值却没开活跃时间记录"，按端配
-    的挡不住——值在库里，起服务的时候还没人读它。所以这条路必须自己把活跃时间写下来。
-    """
-    tokens = TokenRepository(redis, refresh_ttl=timedelta(days=7), access_ttl=timedelta(minutes=30))
+    """短令牌的有效期跟着 `sys_client.active_timeout` 走，不是全局那个 30 分钟。"""
     service = make_service(
         users,
         tenants,
         FakeCaptchaService(enabled=False),
         tokens,
-        clients=FakeClientService(idle_timeout=timedelta(minutes=15)),
-        track_last_seen=False,
-    )
-    token = await service.login(a_login())
-    sid = (await service.resolve(token.access_token)).sid
-
-    await go_idle(raw, sid, minutes=20)
-
-    with pytest.raises(SessionIdle):
-        await service.resolve(token.access_token)
-
-
-async def test_a_client_that_never_goes_idle_survives_the_global_threshold(
-    users: FakeUserService,
-    tenants: FakeTenantService,
-    redis: FakePrefixedRedis,
-    raw: FakeAsyncRedis,
-) -> None:
-    """端配了"永不闲置超时"就压过全局阈值，否则那一列的 -1 等于没写。"""
-    tokens = TokenRepository(
-        redis,
-        refresh_ttl=timedelta(days=7),
         access_ttl=timedelta(minutes=30),
-        idle_timeout=IDLE_TIMEOUT,
+        clients=FakeClientService(access_ttl=timedelta(minutes=5)),
     )
+
+    token = await service.login(a_login())
+
+    assert token.expires_in == 300
+    assert (await service.resolve(token.access_token)) is not None
+
+
+async def test_an_access_token_that_never_expires_reports_minus_one(
+    users: FakeUserService, tenants: FakeTenantService, tokens: TokenRepository
+) -> None:
+    """两个时长都配 -1 时，短令牌也没有期限，会话记录里的 expires_at 是 None。"""
     service = make_service(
         users,
         tenants,
         FakeCaptchaService(enabled=False),
         tokens,
-        clients=FakeClientService(idle_timeout=None),
+        clients=FakeClientService(access_ttl=None, session_ttl=None),
     )
+
     token = await service.login(a_login())
-    sid = (await service.resolve(token.access_token)).sid
 
-    await go_idle(raw, sid, minutes=120)
+    assert token.expires_in == -1
+    session = await service.resolve(token.access_token)
+    assert session.expires_at is None
+    assert session.is_expired(datetime.now(UTC)) is False
 
-    assert await service.resolve(token.access_token) is not None
+
+async def test_an_unlimited_access_token_is_still_capped_by_the_session(
+    users: FakeUserService, tenants: FakeTenantService, tokens: TokenRepository
+) -> None:
+    """`active_timeout = -1` 但会话有寿命时，短令牌跟着会话封顶。
+
+    不封顶的话，装着会话的那个 key 会先于 `expires_at` 消失——"过期"和"不认识"在前端是相反
+    的两条路。
+    """
+    service = make_service(
+        users,
+        tenants,
+        FakeCaptchaService(enabled=False),
+        tokens,
+        clients=FakeClientService(access_ttl=None, session_ttl=timedelta(hours=1)),
+    )
+
+    token = await service.login(a_login())
+
+    assert token.expires_in == 3600
+    assert token.refresh_expires_in == 3600
 
 
 async def test_changing_the_client_does_not_retime_sessions_already_online(

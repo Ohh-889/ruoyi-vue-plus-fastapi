@@ -19,12 +19,12 @@ class RefreshRecord(BaseModel):
     client_id: str | None = None
     client_key: str | None = None
     device_type: str | None = None
-    # 签发它的那个端配的两个会话时长，单位秒；`0` 表示不限，`None` 表示老记录、按全局配置算。
+    # 签发它的那个端配的两个时长，单位秒；`0` 表示不限，`None` 表示老记录、按全局配置算。
     # 编解码见 `session/durations.py`。
     #
     # 续签换发的令牌照着这一份签，不回头查 `sys_client`：续签请求里没有 clientId，而且改那
     # 两列只该对之后的新登录生效——已经在线的会话不会中途换一套时长。
-    idle_timeout_seconds: int | None = None
+    access_ttl_seconds: int | None = None
     session_ttl_seconds: int | None = None
     # 配套访问令牌的摘要。续签时要把旧的那张当场作废，否则换发之后旧令牌还能继续用。
     access_digest: str

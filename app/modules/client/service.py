@@ -56,9 +56,9 @@ class AuthorizedClient:
     client_id: str
     client_key: str | None
     device_type: str | None
-    # 闲置多久算下线，None 表示不判
-    idle_timeout: timedelta | None
-    # 整条会话最长活多久，None 表示不设上限
+    # 短令牌（访问令牌）多久过期，None 表示不设期限
+    access_ttl: timedelta | None
+    # 长令牌（刷新令牌）多久过期，也就是整条会话的寿命，None 表示不限
     session_ttl: timedelta | None
 
 
@@ -156,7 +156,7 @@ class ClientService:
             client_id=client_id,
             client_key=client.client_key,
             device_type=client.device_type,
-            idle_timeout=client.idle_timeout,
+            access_ttl=client.access_ttl,
             session_ttl=client.session_ttl,
         )
 

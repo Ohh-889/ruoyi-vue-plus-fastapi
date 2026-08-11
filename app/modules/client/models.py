@@ -57,26 +57,30 @@ class Client(SoftDeleteMixin, AuditedBase):
     )
 
     @property
-    def idle_timeout(self) -> timedelta | None:
-        """这个端签出来的会话，闲置多久算下线。`None` 表示不判。
+    def access_ttl(self) -> timedelta | None:
+        """这个端的**短令牌**（访问令牌）多久过期。`None` 表示不设期限。
 
-        对应 sa-token 的 `activeTimeout`，也就是全局的 `AUTH_IDLE_TIMEOUT_MINUTES` 按端配的
-        那一份。
+        建表时的默认值 1800 秒，和全局的 `AUTH_ACCESS_TOKEN_EXPIRE_MINUTES`（30 分钟）
+        正好是同一个数——这两列配的就是那两个全局时长按端拆开的版本。
 
-        `-1` 是这一列约定的"永不过期"（`MIN_TIMEOUT_SECONDS`），对一个闲置阈值来说就是不判。
-        `0` 一起归到这里：照字面判成"闲置满 0 秒就超时"的话，这个端签出来的会话下一个请求
-        就全掉线，那不会是任何人配 0 的本意。
+        `-1` 是这一列约定的"永不过期"（`MIN_TIMEOUT_SECONDS`）。`0` 一起归到这里：照字面
+        算成"签发即过期"的话，这个端登进来的人第一个请求就是 401，那不会是任何人配 0 的本意。
+
+        列名来自 sa-token 的 `activeTimeout`，那边是单令牌模型下的"闲置超时"。这里是
+        access + refresh 双令牌，没有精确对应物；短令牌到期要靠续签换新，"多久得回来续一次"
+        正是这一列在这套模型下的意思。真正的闲置超时是另一件事，仍然全局配
+        （`AUTH_IDLE_TIMEOUT_MINUTES`），见 auth 模块 README。
         """
         return timedelta(seconds=self.active_timeout) if self.active_timeout > 0 else None
 
     @property
     def session_ttl(self) -> timedelta | None:
-        """这个端签出来的会话最长能活多久，`None` 表示不设上限。
+        """这个端的**长令牌**（刷新令牌）多久过期，也就是整条会话的寿命。`None` 表示不限。
 
-        对应 sa-token 的 `timeout`。这里一条会话的寿命就是刷新令牌的寿命——访问令牌到期能
-        续签，续不动了才要重新登录——所以它配的是刷新令牌那一档，不是访问令牌。
+        对应 sa-token 的 `timeout`，默认值 7 天和全局的 `AUTH_REFRESH_TOKEN_EXPIRE_DAYS`
+        一致。短令牌到期能续签，长令牌续不动了才要重新登录。
 
-        `-1` / `0` 的解读同 `idle_timeout`。**不设上限的代价是那几个 key 不再自己回收**，
+        `-1` / `0` 的解读同 `access_ttl`。**不设期限的代价是那几个 key 不再自己回收**，
         只能靠登出和踢人清，见 `TokenRepository._issue`。
         """
         return timedelta(seconds=self.timeout) if self.timeout > 0 else None

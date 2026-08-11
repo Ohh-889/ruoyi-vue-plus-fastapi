@@ -64,12 +64,29 @@ from app.modules.user.service import AuthenticatedUser, UserService
 _NEVER_EXPIRES = -1
 
 
+def _expires_in(ttl: timedelta | None) -> int:
+    """一个时长在登录响应里报成多少秒。不限报 -1。"""
+    return int(ttl.total_seconds()) if ttl is not None else _NEVER_EXPIRES
+
+
 def _logged_in_before(one: OnlineDevice, other: OnlineDevice) -> bool:
     """one 那次登录是不是比 other 早。
 
     同一刻的两次登录靠 sid 分出先后，否则它们会互相放过对方，设备数会比上限多出一台。
     """
     return (one.device.login_at, one.sid) < (other.device.login_at, other.sid)
+
+
+def _shorter_of(one: timedelta | None, other: timedelta | None) -> timedelta | None:
+    """两个时长里短的那个。`None` 是"不限"，也就是比任何时长都长。
+
+    两个都不限才是不限。写成 `min()` 不行：`None` 参与不了比较，而把它当成 0 正好反了。
+    """
+    if one is None:
+        return other
+    if other is None:
+        return one
+    return min(one, other)
 
 
 def _policy_of(record: AuthSession | RefreshRecord, fallback: SessionPolicy) -> SessionPolicy:
@@ -79,7 +96,7 @@ def _policy_of(record: AuthSession | RefreshRecord, fallback: SessionPolicy) -> 
     `None` 在这里的意思是"配的就是不限"，补错了写出来的是一批永不过期的 key。
     """
     return SessionPolicy(
-        idle_timeout=from_seconds(record.idle_timeout_seconds, fallback.idle_timeout),
+        access_ttl=from_seconds(record.access_ttl_seconds, fallback.access_ttl),
         session_ttl=from_seconds(record.session_ttl_seconds, fallback.session_ttl),
     )
 
@@ -99,7 +116,7 @@ def _client_of(
         client_id=record.client_id,
         client_key=record.client_key,
         device_type=record.device_type,
-        idle_timeout=policy.idle_timeout,
+        access_ttl=policy.access_ttl,
         session_ttl=policy.session_ttl,
     )
 
@@ -192,7 +209,7 @@ class AuthService:
             client,
             sid=sid,
             # 这次登录的端说了算：`sys_client` 的 active_timeout / timeout。
-            policy=SessionPolicy(idle_timeout=client.idle_timeout, session_ttl=client.session_ttl),
+            policy=SessionPolicy(access_ttl=client.access_ttl, session_ttl=client.session_ttl),
             caller=caller,
         )
         await self._make_room(user.tenant_id, user.id, keep_sid=sid, client=client)
@@ -231,12 +248,7 @@ class AuthService:
             # 手里的访问令牌早过期了，前端第一个动作就是拿刷新令牌来续签。放过这一次，闲置
             # 超时就形同虚设。判定必须在签发之前——续签本身会把活跃时间刷成此刻。
             #
-            # 阈值从设备记录里读，那是这台设备登录时它那个端配的。`previous` 不为 None 就
-            # 意味着 record.sid 有值——它只在有 sid 时才去加载。
-            if previous is not None and not await self._tokens.keep_alive(
-                record.sid,
-                idle_timeout=from_seconds(previous.idle_timeout_seconds, self._tokens.idle_timeout),
-            ):
+            if record.sid and not await self._tokens.keep_alive(record.sid):
                 raise SessionIdle("会话闲置过久，已作废")
 
             # 加设备索引之前签发的刷新令牌没有 sid，给它开一台新设备。当成"已被下线"的话，
@@ -317,15 +329,8 @@ class AuthService:
         # 整套会话机制里唯一按请求量花钱的一步，所以给了开关。放在校验通过之后：拿着废令牌
         # 来的请求不该把任何东西写进 redis。闲置超时也在这一步判——判定要的"上次什么时候来
         # 过"正是这次要覆盖掉的值，分开读会多跑一次往返。
-        #
-        # 这条会话有闲置超时的话，即使关掉 `AUTH_TRACK_LAST_SEEN` 也照写不误：活跃时间是
-        # 判定的唯一依据，不写等于 `sys_client.active_timeout` 配了个永远不生效的值，而且
-        # 不看在线列表根本发现不了。全局那一份靠 `Settings` 的 validator 在启动时挡住同样
-        # 的配错，按端配的挡不住——值在库里，起服务的时候还没人读它。
-        idle_timeout = _policy_of(session, self._configured_policy).idle_timeout
-        if session.sid and (self._track_last_seen or idle_timeout is not None):
-            if not await self._tokens.keep_alive(session.sid, idle_timeout=idle_timeout):
-                raise SessionIdle("会话闲置过久，已作废")
+        if self._track_last_seen and session.sid and not await self._tokens.keep_alive(session.sid):
+            raise SessionIdle("会话闲置过久，已作废")
         return session
 
     async def resolve_for_connection(
@@ -411,12 +416,14 @@ class AuthService:
         access_digest, refresh_digest = digest(access), digest(refresh)
         now = datetime.now(UTC)
 
-        idle_timeout, session_ttl = policy.idle_timeout, policy.session_ttl
-        # 访问令牌不能比整条会话还长命。一个端把 timeout 配得比访问令牌有效期还短时，装着
+        session_ttl = policy.session_ttl
+        # 访问令牌不能比整条会话还长命。一个端把 timeout 配得比 active_timeout 还短时，装着
         # 会话的那个 key 会先于 `expires_at` 消失，而这两种情况前端走的是相反的两条路：
         # 过期去续签（9999），查不到就跳登录页（8888）。响应里的 expiresIn 同理——报一个
         # 会话活不到的数字，等于让客户端算着时间去续一张早就没了的令牌。
-        access_ttl = self._access_ttl if session_ttl is None else min(self._access_ttl, session_ttl)
+        #
+        # 两个都不限时才真的没有期限，`expires_at` 这时是 None。
+        access_ttl = _shorter_of(policy.access_ttl, session_ttl)
 
         # 授权在这里算，登录和续签都会经过：改完角色最迟到下一次续签生效，不用把人踢下线。
         authority = await self._permissions.authority_of(user.id)
@@ -432,10 +439,10 @@ class AuthService:
             client_id=client.client_id if client else None,
             client_key=client.client_key if client else None,
             device_type=client.device_type if client else None,
-            idle_timeout_seconds=to_seconds(idle_timeout),
+            access_ttl_seconds=to_seconds(access_ttl),
             session_ttl_seconds=to_seconds(session_ttl),
             issued_at=now,
-            expires_at=now + access_ttl,
+            expires_at=now + access_ttl if access_ttl is not None else None,
             refresh_digest=refresh_digest,
             permissions=authority.permissions,
             roles=authority.roles,
@@ -447,7 +454,7 @@ class AuthService:
             client_id=client.client_id if client else None,
             client_key=client.client_key if client else None,
             device_type=client.device_type if client else None,
-            idle_timeout_seconds=to_seconds(idle_timeout),
+            access_ttl_seconds=to_seconds(access_ttl),
             session_ttl_seconds=to_seconds(session_ttl),
             access_digest=access_digest,
         )
@@ -461,8 +468,6 @@ class AuthService:
             client_id=client.client_id if client else None,
             client_key=client.client_key if client else None,
             device_type=client.device_type if client else None,
-            idle_timeout_seconds=to_seconds(idle_timeout),
-            session_ttl_seconds=to_seconds(session_ttl),
             ip=previous.ip if previous else caller.ip,
             # 归属地在登录时解析一次。每次展示都现查的话，一张十行的列表就是十次地址库查询，
             # 而这个值在一台设备的一生里不会变。查不出来也不会抛，见 IpRegion.locate。
@@ -486,19 +491,15 @@ class AuthService:
         return IssuedTokens(
             access_token=access,
             refresh_token=refresh,
-            expires_in=int(access_ttl.total_seconds()),
-            refresh_expires_in=(
-                int(session_ttl.total_seconds()) if session_ttl is not None else _NEVER_EXPIRES
-            ),
+            expires_in=_expires_in(access_ttl),
+            refresh_expires_in=_expires_in(session_ttl),
         )
 
     @property
     def _configured_policy(self) -> SessionPolicy:
         """没有按端配时的两个时长，来自全局配置。
 
-        读的是仓储上那两个值，本类不再自己读一遍配置：两处各配一份的话，改了其中一处，
-        响应里报的有效期就和 key 真正的过期时间对不上，而且不会有人发现。
+        刷新令牌那一档读的是仓储上那个值，本类不自己再配一份：两处各读一次配置的话，改了
+        其中一处，响应里报的有效期就和 key 真正的过期时间对不上，而且不会有人发现。
         """
-        return SessionPolicy(
-            idle_timeout=self._tokens.idle_timeout, session_ttl=self._tokens.refresh_ttl
-        )
+        return SessionPolicy(access_ttl=self._access_ttl, session_ttl=self._tokens.refresh_ttl)

@@ -169,7 +169,7 @@ async def test_the_authorized_client_carries_the_session_timeouts(
 
     client = await service.ensure_grant_allowed(PC_CLIENT_ID, "password")
 
-    assert client.idle_timeout == timedelta(minutes=15)
+    assert client.access_ttl == timedelta(minutes=15)
     assert client.session_ttl == timedelta(hours=1)
 
 
@@ -182,5 +182,5 @@ async def test_a_client_that_never_expires_says_so_with_none(
 
     client = await service.ensure_grant_allowed(PC_CLIENT_ID, "password")
 
-    assert client.idle_timeout is None
+    assert client.access_ttl is None
     assert client.session_ttl is None

@@ -74,19 +74,19 @@ def test_a_wrong_grant_type_wins_over_being_disabled() -> None:
 @pytest.mark.parametrize(
     ("stored", "expected"),
     [
+        # 和全局的 AUTH_ACCESS_TOKEN_EXPIRE_MINUTES 默认值是同一个数
         (1800, timedelta(minutes=30)),
         (60, timedelta(minutes=1)),
-        # -1 是这两列约定的"永不过期"，对一个闲置阈值来说就是不判
+        # -1 是这两列约定的"永不过期"
         (-1, None),
-        # 0 一起归到不判：照字面判成"闲置满 0 秒就超时"的话，这个端签出来的会话下一个请求
-        # 就全掉线
+        # 0 一起归到不限：照字面算成"签发即过期"的话，这个端登进来的人第一个请求就是 401
         (0, None),
     ],
 )
-def test_the_active_timeout_column_becomes_an_idle_threshold(
+def test_the_active_timeout_column_becomes_the_access_token_lifetime(
     stored: int, expected: timedelta | None
 ) -> None:
-    assert make_client(active_timeout=stored).idle_timeout == expected
+    assert make_client(active_timeout=stored).access_ttl == expected
 
 
 @pytest.mark.parametrize(

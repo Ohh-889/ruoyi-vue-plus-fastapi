@@ -34,18 +34,21 @@ class AuthSession(BaseModel):
     client_id: str | None = None
     client_key: str | None = None
     device_type: str | None = None
-    # 签发它的那个端配的两个会话时长，单位秒；`0` 表示不限，`None` 表示老会话、按全局配置算。
+    # 签发它的那个端配的两个时长，单位秒；`0` 表示不限，`None` 表示老会话、按全局配置算。
     # 编解码见 `session/durations.py`。
     #
-    # 闲置超时在这里再存一份，是因为校验令牌那条路只读得到本记录：为了判闲置去多读一次设备
-    # 记录，就是给每个请求加一次 redis。会话时长本身这条路上用不着，存它是为了让"从记录还原
-    # 出签发它的那个端"这件事是完整的（`service.py` 的 `_client_of`）——还原不出来就得靠调用
-    # 方补一个默认值，而那个位置上 None 的意思是"不限"，补错了就是一批永不过期的 key。
-    idle_timeout_seconds: int | None = None
+    # 这条路（校验访问令牌）本身用不着它们，存下来是为了让"从记录还原出签发它的那个端"这件
+    # 事是完整的（`service.py` 的 `_client_of`）：还原不出来就得靠调用方补一个默认值，而那个
+    # 位置上 None 的意思是"不限"，补错了就是一批永不过期的 key。
+    access_ttl_seconds: int | None = None
     session_ttl_seconds: int | None = None
     issued_at: datetime
     # 逻辑过期时间。key 自己的 TTL 比它长得多，理由见 repository.save。
-    expires_at: datetime
+    #
+    # `None` 表示这张访问令牌不设期限：那个端把 `sys_client.active_timeout` 和 `timeout`
+    # 都配成了 -1。只有两个都不限才会是 None——只要会话本身有寿命，访问令牌就跟着它封顶
+    # （见 `AuthService._issue`），不会出现一张比会话还长命的访问令牌。
+    expires_at: datetime | None
     # 配套刷新令牌的摘要。登出时要连它一起删，否则人已经登出了，手里的刷新令牌还能换回来。
     refresh_digest: str
     # 签发这一刻算出来的授权。放这里，请求路径上判权限就不用查库。
@@ -59,4 +62,8 @@ class AuthSession(BaseModel):
     roles: list[str] = Field(default_factory=list)
 
     def is_expired(self, now: datetime) -> bool:
-        return self.expires_at <= now
+        """不设期限（`expires_at` 为 None）的令牌永远不算过期。
+
+        它仍然会因为登出、踢人、改密而失效——那些是删 key，和过期是两回事。
+        """
+        return self.expires_at is not None and self.expires_at <= now

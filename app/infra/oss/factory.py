@@ -50,10 +50,20 @@ class StorageFactory:
     async def storage_for(self, config: StorageConfig) -> ObjectStorage:
         """拿到这份配置对应的客户端，没有就建一个。
 
-        整段在锁里：不加锁的话，同一份配置的两个并发上传会各建一个客户端，其中一个再也没人
-        引用，连接池就这么漏掉了。建客户端不发网络请求，锁的持有时间是微秒级。
+        建客户端要加锁：不加的话，同一份配置的两个并发上传会各建一个客户端，其中一个再也没人
+        引用，连接池就这么漏掉了。
+
+        但命中的请求不进锁。锁是全局一把、且跨着 `_connector` 那个 await 持有的，实测建一个
+        客户端要 2.5ms、进程内第一个要 50ms（botocore 加载 S3 的接口描述）。整段包在锁里的话，
+        A 租户初始化的这几十毫秒里，B 租户那个早就建好的客户端也拿不到。
         """
+        # dict 读之间没有 await，别的协程插不进来，所以这条快路径不需要锁
+        cached = self._clients.get(config)
+        if cached is not None:
+            return cached
+
         async with self._lock:
+            # 等锁的这段时间里可能已经有人建好了
             cached = self._clients.get(config)
             if cached is not None:
                 return cached

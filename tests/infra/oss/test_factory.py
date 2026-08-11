@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from app.infra.oss import (
@@ -35,6 +37,20 @@ class RecordingConnector:
         return storage
 
 
+class GatedConnector(RecordingConnector):
+    """建客户端时停在半路，等测试放行。用来模拟那 50ms 的初始化窗口。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.gate = asyncio.Event()
+        self.entered = asyncio.Event()
+
+    async def __call__(self, config: StorageConfig) -> FakeStorage:
+        self.entered.set()
+        await self.gate.wait()
+        return await super().__call__(config)
+
+
 def a_config(**overrides: object) -> StorageConfig:
     fields: dict[str, object] = {
         "config_key": "minio",
@@ -64,6 +80,42 @@ async def test_the_same_config_reuses_one_client() -> None:
     second = await factory.storage_for(a_config())
 
     assert first is second
+    assert len(connector.built) == 1
+
+
+async def test_a_hit_does_not_wait_for_another_config_to_be_built() -> None:
+    """锁是全局一把、跨着建客户端那个 await 持有的。命中也进锁的话，A 租户初始化的那几十
+    毫秒里，B 租户那个早就建好的客户端也拿不到。
+    """
+    connector = GatedConnector()
+    factory = StorageFactory(connector=connector)
+    connector.gate.set()
+    ready = await factory.storage_for(a_config(bucket_name="ready"))
+    connector.gate.clear()
+    connector.entered.clear()
+    building = asyncio.create_task(factory.storage_for(a_config(bucket_name="slow")))
+    await connector.entered.wait()
+
+    # 命中要是还得排队，这里会一直等到 building 放行，超时失败
+    cached = await asyncio.wait_for(factory.storage_for(a_config(bucket_name="ready")), 1)
+
+    connector.gate.set()
+    await building
+    assert cached is ready
+
+
+async def test_concurrent_first_use_builds_only_one_client() -> None:
+    """两个并发上传各建一个的话，其中一个再也没人引用，连接池就这么漏掉了。"""
+    connector = GatedConnector()
+    factory = StorageFactory(connector=connector)
+    first = asyncio.create_task(factory.storage_for(a_config()))
+    second = asyncio.create_task(factory.storage_for(a_config()))
+    await connector.entered.wait()
+
+    connector.gate.set()
+    built_first, built_second = await asyncio.gather(first, second)
+
+    assert built_first is built_second
     assert len(connector.built) == 1
 
 

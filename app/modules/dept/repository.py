@@ -90,7 +90,7 @@ class DeptRepository:
             Dept.id.in_(dept_ids),
             Dept.del_flag == DelFlag.EXISTS,
         )
-        return dict((await self._session.execute(stmt)).all())
+        return dict((await self._session.execute(stmt)).tuples().all())
 
     async def find_all(
         self, criteria: DeptCriteria, *, dept_ids: Collection[int] | None = None

@@ -151,7 +151,8 @@ class TenantRepository:
             )
             .distinct()
         )
-        return {package_id for package_id in await self._session.scalars(stmt)}
+        # IN 条件天然排除了 NULL，这里的 if 只是把类型收成 set[int]
+        return {package_id for package_id in await self._session.scalars(stmt) if package_id}
 
     async def all_tenant_ids(self) -> set[str]:
         """已经用过的租户编号，**连软删除的也算**。

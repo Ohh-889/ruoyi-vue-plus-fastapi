@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from enum import StrEnum
 
 # 超级管理员角色。这一行不允许改也不允许删，删掉之后没人再进得了后台。
@@ -45,7 +46,7 @@ class DataScope(StrEnum):
 #
 # 不像状态那样查字典表，是因为 RuoYi 也没给数据范围建字典类型：取值由这个枚举定死，加一项要
 # 连过滤逻辑一起改，不是部署方配得出来的东西。
-DATA_SCOPE_LABELS = {
+DATA_SCOPE_LABELS: Mapping[str, str] = {
     DataScope.ALL: "全部数据权限",
     DataScope.CUSTOM: "自定义数据权限",
     DataScope.DEPARTMENT: "本部门数据权限",

@@ -90,7 +90,8 @@ class MenuRepository:
             .distinct()
             .order_by(Menu.perms)
         )
-        return list((await self._session.scalars(stmt)).all())
+        # WHERE 里已经滤掉 NULL 和空串，这里的 if 只是把类型收成 list[str]
+        return [perms for perms in (await self._session.scalars(stmt)).all() if perms]
 
     async def find_checked_ids(self, menu_ids: Collection[int], *, leaf_only: bool) -> list[int]:
         """把授权到的菜单 id 收成前端树上该勾中的那些。

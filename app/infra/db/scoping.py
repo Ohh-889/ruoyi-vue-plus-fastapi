@@ -112,7 +112,8 @@ def _fill_tenant_id(session: Session, flush_context: UOWTransaction, instances: 
     for obj in session.dirty:
         if not isinstance(obj, TenantScoped):
             continue
-        if inspect(obj).attrs.tenant_id.history.has_changes():
+        # raiseerr 要显式传：省略的话 inspect 的重载会挑中返回 Optional 的那条
+        if inspect(obj, raiseerr=True).attrs.tenant_id.history.has_changes():
             # 没有租户上下文时也拦。改归属是数据搬家，要做就走迁移脚本里的 Core update，
             # 别让它混在业务用例里发生。
             raise CrossTenantWrite("数据的所属租户不能改")

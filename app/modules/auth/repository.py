@@ -33,6 +33,7 @@ from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 
 from app.infra.redis import PrefixedRedis
+from app.infra.redis.decoding import as_str, as_str_list
 from app.modules.auth.constants import KEY_NAMESPACE
 from app.modules.auth.session import AuthSession, DeviceSession, OnlineDevice, RefreshRecord
 
@@ -192,8 +193,10 @@ class TokenRepository:
         带 GET 一条命令拿到旧值再写新值：闲置判定要的正是"这次之前多久没动过"，分成 GET +
         SET 两条的话每个请求都要多跑一次往返。
         """
-        previous = await self._redis.set(
-            self._seen_key(sid), datetime.now(UTC).isoformat(), xx=True, keepttl=True, get=True
+        previous = as_str(
+            await self._redis.set(
+                self._seen_key(sid), datetime.now(UTC).isoformat(), xx=True, keepttl=True, get=True
+            )
         )
         # 读不到旧值就是这台设备已经不在了（被踢掉或到期），判它闲置没有意义 —— 调用方手里
         # 那张令牌在校验时就过不去。列表那条路遇到同样的情况会退回登录时间，因为它看得到
@@ -244,13 +247,15 @@ class TokenRepository:
         闲置超时的不是从列表里藏起来，是当场作废：它手里那两张令牌本来就不该还能用，只滤
         不删的话，列表说他下线了，他手里的刷新令牌却还能换出一对新的。
         """
-        sids: list[str] = await self._redis.zrevrange(index_key, 0, -1)
+        sids = as_str_list(await self._redis.zrevrange(index_key, 0, -1))
         if not sids:
             return []
 
         # 设备和活跃时间各一次 MGET，N 台设备两次往返，不做 N+1
-        devices = await self._redis.mget([self._device_key(sid) for sid in sids])
-        seens = await self._redis.mget([self._seen_key(sid) for sid in sids])
+        devices = [
+            as_str(v) for v in await self._redis.mget([self._device_key(sid) for sid in sids])
+        ]
+        seens = [as_str(v) for v in await self._redis.mget([self._seen_key(sid) for sid in sids])]
 
         alive: list[OnlineDevice] = []
         stale: list[str] = []

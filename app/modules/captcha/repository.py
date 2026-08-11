@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 from app.infra.redis import PrefixedRedis
+from app.infra.redis.decoding import as_str
 from app.modules.captcha.constants import KEY_NAMESPACE
 
 
@@ -27,7 +28,7 @@ class CaptchaRepository:
         challenge_id 会双双在对方 DEL 之前读到答案，一张验证码被用两次。
         GETDEL 需要 redis 6.2+，服务端更老要改成 Lua 脚本。
         """
-        return await self._redis.getdel(self._key(challenge_id))
+        return as_str(await self._redis.getdel(self._key(challenge_id)))
 
     def _key(self, challenge_id: str) -> str:
         return f"{KEY_NAMESPACE}:{challenge_id}"

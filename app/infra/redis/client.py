@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import json
 from datetime import timedelta
-from typing import Any
+from typing import Any, cast
 
 from pydantic import BaseModel
 from redis.asyncio import Redis
@@ -156,7 +156,9 @@ class _KeyPrefixMixin:
         return cursor, [self._unmap(key) for key in keys]
 
 
-class PrefixedPipeline(_KeyPrefixMixin, Pipeline):
+# redis-py 自己的 AsyncManagementCommands 和 ModuleCommands 对 command_info 的定义就是冲突的，
+# 凡是继承 Redis / Pipeline 的类都会被报一次，跟这里的前缀改写无关。
+class PrefixedPipeline(_KeyPrefixMixin, Pipeline):  # type: ignore[misc]
     """Pipeline 是独立的类，不会继承 Redis 上的改写，必须单独包一层。"""
 
     def execute_command(self, *args: Any, **kwargs: Any) -> Any:
@@ -203,7 +205,8 @@ class PrefixedPubSub(_KeyPrefixMixin, PubSub):
         return pieces
 
 
-class PrefixedRedis(_KeyPrefixMixin, Redis):
+# command_info 的基类冲突同 PrefixedPipeline
+class PrefixedRedis(_KeyPrefixMixin, Redis):  # type: ignore[misc]
     """key 自动带前缀的 Redis 客户端。
 
     >>> redis = PrefixedRedis.from_url("redis://localhost", key_prefix="skroc")
@@ -222,10 +225,23 @@ class PrefixedRedis(_KeyPrefixMixin, Redis):
 
     @classmethod
     def from_url(
-        cls, url: str, key_prefix: str = "", tenant_aware: bool = False, **kwargs: Any
+        cls,
+        url: str,
+        single_connection_client: bool = False,
+        auto_close_connection_pool: bool | None = None,
+        *,
+        key_prefix: str = "",
+        tenant_aware: bool = False,
+        **kwargs: Any,
     ) -> PrefixedRedis:
-        # 父类的 from_url 会把 **kwargs 原样转给 ConnectionPool，这两个得先摘出来。
-        client = super().from_url(url, **kwargs)
+        # 父类的 from_url 会把 **kwargs 原样转给 ConnectionPool，key_prefix 和 tenant_aware
+        # 得先摘出来。前两个位置参数照父类的形状接下再原样转回去，这个方法才替换得了父类的
+        # 同名方法；auto_close_connection_pool 只在非 None 时才触发弃用警告，转 None 是安全的。
+        # 父类内部用 cls(...) 构造，cls 就是这个类，所以拿到的确实是 PrefixedRedis。
+        client = cast(
+            "PrefixedRedis",
+            super().from_url(url, single_connection_client, auto_close_connection_pool, **kwargs),
+        )
         client._prefix = f"{key_prefix.rstrip(':')}:" if key_prefix else ""
         client._tenant_aware = tenant_aware
         return client
@@ -273,7 +289,9 @@ class PrefixedRedis(_KeyPrefixMixin, Redis):
         分隔符去掉空格是为了省内存，缓存的量大起来这点差别不小。
         """
         payload = json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=json_default)
-        return await self.set(key, payload, ex=ex, nx=nx, xx=xx, keepttl=keepttl)
+        result = await self.set(key, payload, ex=ex, nx=nx, xx=xx, keepttl=keepttl)
+        # 签名里的 str | bytes 是带 GET 时的旧值，这里不带 GET
+        return cast("bool | None", result)
 
     async def get_json(self, key: str, default: Any = None) -> Any:
         """读回 set_json 存的值。key 不存在返回 default。

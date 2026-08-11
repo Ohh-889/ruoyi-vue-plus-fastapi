@@ -3,6 +3,7 @@
     client.py    前缀改写机制 + JSON 存取 + 批量删 + 全局单例
     keyspec.py   每个命令的 key 长在第几个参数上（用到新命令来这里补）
     codec.py     哪些类型可以进 JSON 缓存
+    decoding.py  读命令返回值的类型收窄（redis-py 的注解不看 decode_responses）
     counter.py   带过期时间的原子计数器（限额、失败锁定）
     ratelimit.py 固定窗口限流
     sequence.py  业务单号发号器

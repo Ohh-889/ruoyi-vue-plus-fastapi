@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 from app.infra.redis import PrefixedRedis
+from app.infra.redis.decoding import as_str
 from app.modules.smscode.constants import COOLDOWN_NAMESPACE, KEY_NAMESPACE
 
 
@@ -48,7 +49,7 @@ class SmsCodeRepository:
         不在这里删是为了让答错的人能接着重输：删掉的话，手滑输错一个数字就得重新发一条
         短信，而重发还卡着冷却。防暴力猜码交给 `LoginLockout`（错几次锁多久是它的事）。
         """
-        return await self._redis.get(self._key(phone))
+        return as_str(await self._redis.get(self._key(phone)))
 
     async def consume(self, phone: str) -> bool:
         """作废这个码，删到了返回 True。

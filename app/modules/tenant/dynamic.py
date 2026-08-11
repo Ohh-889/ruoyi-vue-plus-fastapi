@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 from app.infra.redis import PrefixedRedis
+from app.infra.redis.decoding import as_str
 
 # 对齐 RuoYi 的 GlobalConstants.GLOBAL_REDIS_KEY + "dynamicTenant"。
 _KEY_TEMPLATE = "global:dynamicTenant:{user_id}"
@@ -26,7 +27,7 @@ class DynamicTenantStore:
         self._redis = redis
 
     async def get(self, user_id: int) -> str | None:
-        return await self._redis.get(_KEY_TEMPLATE.format(user_id=user_id))
+        return as_str(await self._redis.get(_KEY_TEMPLATE.format(user_id=user_id)))
 
     async def set(self, user_id: int, tenant_id: str) -> None:
         await self._redis.set(_KEY_TEMPLATE.format(user_id=user_id), tenant_id)

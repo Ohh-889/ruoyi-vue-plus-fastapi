@@ -36,7 +36,7 @@ from app.core.requestid import REQUEST_ID_HEADER, get_request_id
 
 INBOUND = "abc-123_XYZ.0"
 
-ACCESS_LOGGER = "app.api.middleware"
+ACCESS_LOGGER = "app.api.middleware.access_log"
 
 # 慢请求那两条测试的阈值和实际耗时。差着一个数量级，机器再抖也不会翻转结论。
 SLOW_MS = 10

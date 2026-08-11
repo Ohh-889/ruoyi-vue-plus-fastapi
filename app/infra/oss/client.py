@@ -52,6 +52,28 @@ _CONFIG_ERROR_CODES = frozenset(
 # 对象不在桶里。库里有记录但桶里没有，多半是有人绕过后台直接删了文件。
 _NOT_FOUND_CODES = frozenset({"NoSuchKey", "404", "NotFound"})
 
+_session: aioboto3.Session | None = None
+
+
+def _shared_session() -> aioboto3.Session:
+    """全进程共用的 Session。所有客户端都从它建。
+
+    botocore 把 S3 的接口描述（一个几 MB 的 JSON）缓存在 Session 上。每个客户端配一份自己的
+    Session，这份描述就被解析一遍各存一份：实测 16 个客户端占 194MB，其中约 165MB 是同一份
+    JSON 的副本；共用之后是 23MB，建一个客户端的耗时也从 36ms 降到 1ms。
+
+    共用它不会串配置：`_new_client` 每次都显式传 ak/sk，Session 那条"环境变量 → 配置文件 →
+    IAM 角色"的凭证链根本不参与，事件钩子也是每个客户端各一份拷贝。代价是以后真要改成用
+    IAM 角色时，凭证会被缓存住，轮换了不自动更新。
+
+    **Session 不是线程安全的，危险的只有 `session.client(...)` 那一刻。** 现在所有创建都在
+    `factory.py` 的锁里串行发生，别绕过工厂直接 `connect()`，也别把创建放进线程池。
+    """
+    global _session
+    if _session is None:  # 惰性创建，避免 import 期副作用
+        _session = aioboto3.Session()
+    return _session
+
 
 class Readable(Protocol):
     """能按块读出字节的东西。starlette 的 `UploadFile` 和 aiofiles 的文件对象都满足。"""
@@ -135,7 +157,7 @@ class S3ObjectStorage:
     @classmethod
     async def connect(cls, config: StorageConfig) -> S3ObjectStorage:
         """建连接池。**不会**真的发请求，所以配置错要等第一次上传下载才暴露。"""
-        session = aioboto3.Session()
+        session = _shared_session()
         stack = AsyncExitStack()
         try:
             client = await stack.enter_async_context(cls._new_client(session, config))

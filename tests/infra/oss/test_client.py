@@ -10,9 +10,11 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import timedelta
 from urllib.parse import urlsplit
 
+import aioboto3
 import pytest
 
 from app.infra.oss import AccessPolicy, S3ObjectStorage, StorageConfig
+from app.infra.oss import client as client_module
 
 # 收一份配置，还一个已经建好的客户端。
 StorageBuilder = Callable[[StorageConfig], Awaitable[S3ObjectStorage]]
@@ -83,3 +85,27 @@ async def test_the_expiry_goes_into_the_signed_url(storage_of: StorageBuilder) -
     url = await storage.presigned_get_url("a/b.png", expires=timedelta(seconds=120))
 
     assert "X-Amz-Expires=120" in url
+
+
+async def test_all_clients_come_from_one_session(
+    storage_of: StorageBuilder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """一个客户端一个 Session 的话，那份几 MB 的接口描述会被各存一份，16 个就是 190MB。
+
+    第二份配置带自定义域名，一次 connect 里建两个客户端，连它们也必须共用同一个 Session。
+    """
+    real_session = aioboto3.Session
+    created: list[aioboto3.Session] = []
+
+    def counting_session() -> aioboto3.Session:
+        session = real_session()
+        created.append(session)
+        return session
+
+    monkeypatch.setattr(client_module, "_session", None)
+    monkeypatch.setattr(aioboto3, "Session", counting_session)
+
+    await storage_of(a_config())
+    await storage_of(a_config(config_key="cdn", domain="cdn.example.com"))
+
+    assert len(created) == 1

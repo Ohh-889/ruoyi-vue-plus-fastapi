@@ -21,6 +21,7 @@ Internal Server Error，前端拦截器解析不出 code，弹给用户的是"�
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, cast
 
 import structlog
@@ -128,7 +129,8 @@ def _envelope(
     msg: str,
     *,
     data: Any = None,
-    headers: dict[str, str] | None = None,
+    # 收 Mapping 不收 dict：HTTPException.headers 就是 Mapping，调用方给什么映射都行
+    headers: Mapping[str, str] | None = None,
 ) -> JSONResponse:
     """异常处理器是唯一允许调 R.fail 的地方。"""
     return JSONResponse(
@@ -138,7 +140,7 @@ def _envelope(
     )
 
 
-def _with_request_id(headers: dict[str, str] | None) -> dict[str, str] | None:
+def _with_request_id(headers: Mapping[str, str] | None) -> Mapping[str, str] | None:
     """把请求 id 带回给调用方，让报障的人贴一个头就能定位到日志。
 
     正常响应那个头是中间件加的，未处理异常的响应绕开了中间件（starlette 在更外层把它发出去），

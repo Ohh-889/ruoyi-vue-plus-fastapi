@@ -20,5 +20,21 @@
 
   // 关掉会误报的老 linter:Pylint 看不懂 SQLAlchemy 的 func,
   // 会报 "func.now is not callable" 这种假警告 —— 有 Ruff 就不需要它了
-  "pylint.enabled": false
+  "pylint.enabled": false,
+
+  // ── mypy:让编辑器里看到的和 `uv run mypy app` 一模一样 ──────────────────────
+  // 扩展这两个默认值会让它跑出另一套结果,不改的话编辑器和 CI 会各说各话。
+
+  // 默认 useBundled,用扩展自带的那份 mypy —— 那个环境里没有 pydantic,
+  // pyproject 配的 pydantic.mypy 插件加载不了,响应体会报一片"关键字参数不存在"的假错,
+  // types-aioboto3 那些 stub 也看不见。必须用 .venv 里的这份。
+  "mypy-type-checker.importStrategy": "fromEnvironment",
+
+  // 默认 file,只报当前打开的那个文件。改成 workspace 才是全项目,
+  // 否则没打开的文件出了问题要等 CI 才知道。代价是首次分析要跑全量(638 个文件)。
+  "mypy-type-checker.reportingScope": "workspace",
+
+  // 配合 workspace 用:走 dmypy 守护进程,只重算受影响的部分,
+  // 不然每次保存都全量重跑,大项目上会卡。
+  "mypy-type-checker.preferDaemon": true
 }

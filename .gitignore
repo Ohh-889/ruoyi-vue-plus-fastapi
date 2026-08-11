@@ -10,3 +10,6 @@ keys/
 dist/
 build/
 .import_linter_cache/
+.mypy_cache/
+# dmypy 守护进程的连接信息，编辑器开着就会生成
+.dmypy.json

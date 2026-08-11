@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
   "aioboto3>=15.5.0",
+  "aiobotocore>=2.25.1",
   "aiosmtplib>=4.0",
   "alembic>=1.14",
   "anyio>=4.0",
@@ -35,9 +36,11 @@ dev = [
   "aiosqlite>=0.20",
   "fakeredis[lua]>=2.26.0",
   "import-linter>=2.0",
+  "mypy>=2.3.0",
   "pytest>=8.4.0",
   "pytest-asyncio>=1.0.0",
   "ruff>=0.12.0",
+  "types-aioboto3[s3]>=15.5.0",
 ]
 
 [build-system]
@@ -46,6 +49,23 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["app"]
+
+[tool.mypy]
+python_version = "3.12"
+# 迁移脚本是 alembic 生成的，不手改，也就不该为它的写法报错。
+exclude = ["^migrations/versions/"]
+
+# 不装这个插件的话，凡是响应体都会报一片 "Unexpected keyword argument"：schema 用 camelCase
+# 别名对外，构造时用的是字段名，mypy 只看得见别名。插件读 model_config 才知道两种都合法。
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+# 这两个包没带 py.typed，作者没承诺自己的注解可信，mypy 默认就拒绝读它们的源码，也没有第三方
+# 维护的 stub 可装（aioboto3 有，装的是 types-aioboto3，所以不在这张表里）。放行的代价是从
+# 它们 import 进来的东西一律是 Any，拼错方法名不会有人报，用到的地方要自己在边界上把形状钉住
+# —— 范例见 app/core/useragent.py 的 _ParsedUserAgent。
+module = ["user_agents.*", "xlsxwriter.*"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

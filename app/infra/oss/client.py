@@ -22,7 +22,10 @@ from typing import Any, Protocol
 
 import aioboto3
 import structlog
-from botocore.config import Config as BotoConfig
+
+# 用 aiobotocore 的 Config 而不是 botocore 那个父类：aioboto3 的客户端只认这个，
+# 参数和行为完全一样，多出来的是 aiohttp 连接器那几项。
+from aiobotocore.config import AioConfig
 from botocore.exceptions import BotoCoreError, ClientError
 
 from app.infra.oss.config import StorageConfig
@@ -95,7 +98,7 @@ def _translate(error: Exception, *, action: str, key: str) -> Exception:
     会进响应体。分类的依据是重试有没有用，见 `exceptions.py`。
     """
     if isinstance(error, ClientError):
-        response: dict[str, Any] = error.response
+        response = error.response
         code = str(response.get("Error", {}).get("Code", ""))
         status = int(response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0))
         if code in _NOT_FOUND_CODES:
@@ -156,7 +159,7 @@ class S3ObjectStorage:
             region_name=config.signing_region,
             aws_access_key_id=config.access_key,
             aws_secret_access_key=config.secret_key,
-            config=BotoConfig(
+            config=AioConfig(
                 signature_version="s3v4",
                 s3={"addressing_style": "path" if config.path_style else "virtual"},
                 connect_timeout=10,

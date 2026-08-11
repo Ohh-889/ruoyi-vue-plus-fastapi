@@ -13,10 +13,31 @@ Chrome，而且每出一个新浏览器就要回来改一次。
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import Protocol
+
 from user_agents import parse as parse_user_agent
 
 # 库对认不出来的 UA 返回这个字符串
 _UNKNOWN = "Other"
+
+
+class _Family(Protocol):
+    """库返回对象里 browser 和 os 共用的形状，这里只取 family。"""
+
+    family: str | None
+
+
+class _ParsedUserAgent(Protocol):
+    """parse() 返回值中本模块用到的那部分。"""
+
+    browser: _Family
+    os: _Family
+
+
+# user-agents 没带 py.typed，导进来的 parse 和它返回的一切都是 Any，属性名拼错也没人报。
+# 在这里钉死用到的形状，把 Any 关在这一行之内。
+_parse: Callable[[str], _ParsedUserAgent] = parse_user_agent
 
 
 def parse(user_agent: str | None) -> tuple[str, str]:
@@ -24,7 +45,7 @@ def parse(user_agent: str | None) -> tuple[str, str]:
     if not user_agent:
         return "", ""
 
-    parsed = parse_user_agent(user_agent)
+    parsed = _parse(user_agent)
     return _clean(parsed.browser.family), _clean(parsed.os.family)
 
 

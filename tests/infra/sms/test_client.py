@@ -7,13 +7,16 @@ import logging
 import pytest
 
 from app.infra.sms import (
+    DailyQuota,
     LogTransport,
     SmsConfig,
     SmsConfigError,
     SmsMessageError,
+    SmsQuotaExceeded,
     SmsSender,
     mask_phone,
 )
+from tests.infra.redis.conftest import FakePrefixedRedis
 
 from .conftest import PHONE, SIGN_NAME, TEMPLATE_ID, RecordingTransport
 
@@ -113,6 +116,56 @@ async def test_the_params_stay_out_of_the_failure_log(
     assert "424242" not in caplog.text
 
 
+# --- 单号日限 -----------------------------------------------------------------
+
+
+async def test_the_quota_is_taken_before_the_transport_is_reached(
+    config: SmsConfig, transport: RecordingTransport, redis: FakePrefixedRedis
+) -> None:
+    """超限的那条一个字节都不该发出去，否则钱已经花了才拦。"""
+    sender = SmsSender(config, transport=transport, quota=DailyQuota(1, client=redis))
+    await send(sender)
+
+    with pytest.raises(SmsQuotaExceeded):
+        await send(sender)
+
+    assert len(transport.sent) == 1
+
+
+async def test_a_sender_without_a_quota_is_not_limited(
+    config: SmsConfig, transport: RecordingTransport
+) -> None:
+    """SMS_DAILY_MAX_PER_PHONE=0 时不建计数器，也就不会每条短信都走一次 redis。"""
+    sender = SmsSender(config, transport=transport)
+
+    for _ in range(5):
+        await send(sender)
+
+    assert sender._quota is None
+
+
+def test_the_quota_comes_from_the_config() -> None:
+    """配了上限就得有人拦，装配漏了的话限量是静默失效的。"""
+    assert SmsSender(SmsConfig(daily_max_per_phone=30))._quota is not None
+
+
+async def test_the_masked_number_reaches_the_quota_failure_log(
+    config: SmsConfig,
+    transport: RecordingTransport,
+    redis: FakePrefixedRedis,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """超限也是一次"没发出去"，运维要能在同一条日志上看到是哪个号。"""
+    sender = SmsSender(config, transport=transport, quota=DailyQuota(0, client=redis))
+
+    with caplog.at_level(logging.WARNING, logger="app.infra.sms.client"):  # noqa: SIM117
+        with pytest.raises(SmsQuotaExceeded):
+            await send(sender)
+
+    assert mask_phone(PHONE) in caplog.text
+    assert PHONE not in caplog.text
+
+
 def test_masking_keeps_both_ends() -> None:
     assert mask_phone(PHONE) == "138****8000"
 
@@ -131,9 +184,19 @@ def test_the_default_provider_is_the_log_transport() -> None:
 
 
 def test_an_unknown_provider_fails_loudly() -> None:
-    """悄悄回落到 log 等于生产以为在发短信，实际只在往日志里写验证码。"""
-    with pytest.raises(SmsConfigError):
-        SmsSender(SmsConfig(provider="aliyun"))  # type: ignore[arg-type]
+    """悄悄回落到 log 等于生产以为在发短信，实际只在往日志里写验证码。
+
+    凭据给全，否则会先被 SmsConfig 的必填校验拦下，测不到通道选择这一步。
+    """
+    config = SmsConfig(
+        provider="aliyun",  # type: ignore[arg-type]
+        access_key_id="ak",
+        access_key_secret="sk",
+        sign_name=SIGN_NAME,
+    )
+
+    with pytest.raises(SmsConfigError, match="不认识"):
+        SmsSender(config)
 
 
 async def test_the_log_transport_writes_the_code_where_a_developer_can_see_it(

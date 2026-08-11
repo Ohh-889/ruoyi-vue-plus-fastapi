@@ -203,8 +203,12 @@ app/
 │   │   ├── message.py         # 按 RFC 5322 拼 EmailMessage
 │   │   └── exceptions.py      # 三类邮件异常和它们的 HTTP 映射
 │   ├── sms/                   # 短信设施：发送流程 + 可换的通道
+│   │   ├── config.py          # 通道配置：走哪家、用什么身份、单号日限多少
+│   │   ├── message.py         # 一条待发短信 + SmsTransport 端口
 │   │   ├── client.py          # 发送流程、通道选择、LogTransport、号码脱敏
-│   │   └── exceptions.py      # 三类短信异常和它们的 HTTP 映射
+│   │   ├── quota.py           # 单号当日额度，对应 sms4j 的 account-max
+│   │   ├── tencent.py         # 腾讯云通道：TC3 签名 + 错误码翻译
+│   │   └── exceptions.py      # 四类短信异常和它们的 HTTP 映射
 │   ├── redis/                 # redis 设施：客户端 + 建在它上面的能力
 │   │   ├── client.py          # key 自动加前缀的 redis 客户端
 │   │   ├── keyspec.py         # 每个命令的 key 长在第几个参数上

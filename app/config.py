@@ -296,9 +296,22 @@ class Settings(BaseSettings):
     # 从发码到发令牌照样跑得通。
     # **生产环境必须换成真实服务商**：验证码是明文进日志的，谁能读日志谁就能登录任何账号。
     # 接服务商的做法见 app/infra/sms/__init__.py。
-    sms_provider: Literal["log"] = "log"
+    sms_provider: Literal["log", "tencent"] = "log"
     # 短信签名，国内每条短信必须带一个已报备的签名，如"某某科技"。log 通道用不上。
     sms_sign_name: str = ""
+    # 服务商凭据。字段名沿用 sms4j / RuoYi 的 access-key-id / access-key-secret，
+    # 腾讯云控制台把它们叫 SecretId / SecretKey。log 通道用不上，所以默认空。
+    # 换成真实服务商而这几项还空着，应用会在启动时就报错，不会等到第一条验证码。
+    sms_access_key_id: str = ""
+    sms_access_key_secret: str = ""
+    # 腾讯云的应用 ID，形如 1400006666，对应 sms4j 的 sdk-app-id。别家留空。
+    sms_sdk_app_id: str = ""
+    # 腾讯云的地域。短信不分地域，填哪个都能发，留空用 ap-guangzhou。
+    sms_region: str = ""
+    # 单个手机号一天最多发几条，0 表示不限。对齐 RuoYi 那份 yml 里的 account-max=30。
+    # 它比 SMS_CODE_RESEND_SECONDS 那道冷却管得宽：冷却只拦验证码接口，这个拦所有发短信的
+    # 调用方。挡的是同一个号被反复刷（卡着 61 秒能刷出一千多条），挡不住换号轮着发。
+    sms_daily_max_per_phone: int = Field(default=30, ge=0)
 
     # 导入用户时给新账号设的初始密码，对应 RuoYi 的 sys.user.initPassword。
     # **生产环境必须改掉**：这一批账号共用同一个密码，拿到导入表就等于拿到全部账号。

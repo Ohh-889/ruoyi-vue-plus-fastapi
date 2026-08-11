@@ -57,6 +57,9 @@ WARNING app.infra.sms.client 短信未真实发送（SMS_PROVIDER=log）receipt=
 码长在 `constants.py`（6 位纯数字），有效期、重发间隔和模板号在 `app/config.py`
 （`SMS_CODE_EXPIRE_MINUTES` / `SMS_CODE_RESEND_SECONDS` / `SMS_LOGIN_TEMPLATE_ID`）。
 
+**这里的 60 秒冷却只拦本模块。** 单个号码一天最多发几条由设施层的 `SMS_DAILY_MAX_PER_PHONE`
+管，任何调用 `SmsSender` 的人都躲不掉，见 `app/infra/sms/quota.py`。
+
 ## 为什么不和 emailcode 合成一个"验证码"模块
 
 两边现在确实只差一个投递通道，合并的诱惑很大。不合的理由是它们会分头长：短信按条计费、
@@ -69,9 +72,9 @@ WARNING app.infra.sms.client 短信未真实发送（SMS_PROVIDER=log）receipt=
 
 ## 已知缺口
 
-- **没有按 IP 限流。** 冷却是按号码算的，换一批号码就绕开了 —— 但只有注册过的号码才发得
-  出去，所以最坏情况是"把已有用户轮流骚扰一遍"。接了限流设施要在 `POST /auth/sms/code`
-  上按 IP 再加一层。**短信是花钱的**，这条缺口比邮箱那边更值钱。
+- **没有按 IP 限流。** 冷却和 `SMS_DAILY_MAX_PER_PHONE` 都是按号码算的，换一批号码就绕开了
+  —— 但只有注册过的号码才发得出去，所以最坏情况是"把已有用户轮流骚扰一遍"。接了限流设施要在
+  `POST /auth/sms/code` 上按 IP 再加一层。**短信是花钱的**，这条缺口比邮箱那边更值钱。
 - **发送是同步的，占着请求。** 它也带出一个时间差：注册过的号码要等服务商响应，没注册的
   立刻返回，掐表就能把两者分开 —— "查但不说"因此只挡得住肉眼，挡不住脚本。解法是把发送
   丢进后台队列。

@@ -1738,6 +1738,7 @@ dependencies = [
     { name = "captcha" },
     { name = "cryptography" },
     { name = "fastapi" },
+    { name = "httpx" },
     { name = "jinja2" },
     { name = "pydantic-settings" },
     { name = "python-calamine" },
@@ -1757,7 +1758,6 @@ dependencies = [
 dev = [
     { name = "aiosqlite" },
     { name = "fakeredis", extra = ["lua"] },
-    { name = "httpx" },
     { name = "import-linter" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
@@ -1775,6 +1775,7 @@ requires-dist = [
     { name = "captcha", specifier = ">=0.7.1" },
     { name = "cryptography", specifier = ">=44.0.0" },
     { name = "fastapi", specifier = ">=0.116.0" },
+    { name = "httpx", specifier = ">=0.28.0" },
     { name = "jinja2", specifier = ">=3.1" },
     { name = "pydantic-settings", specifier = ">=2.10.0" },
     { name = "python-calamine", specifier = ">=0.8.2" },
@@ -1794,7 +1795,6 @@ requires-dist = [
 dev = [
     { name = "aiosqlite", specifier = ">=0.20" },
     { name = "fakeredis", extras = ["lua"], specifier = ">=2.26.0" },
-    { name = "httpx", specifier = ">=0.28.0" },
     { name = "import-linter", specifier = ">=2.0" },
     { name = "pytest", specifier = ">=8.4.0" },
     { name = "pytest-asyncio", specifier = ">=1.0.0" },

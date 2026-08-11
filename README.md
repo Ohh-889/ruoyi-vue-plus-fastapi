@@ -459,6 +459,54 @@ async def list_orders(query: Annotated[PageQuery, Query()]) -> R[Page[OrderRespo
 > `handleError` 要补上：`error.response?.data?.code` 存在时按后端信封处理（取 `msg`、按码走
 > 登出/续签流程），而不是只在 `error.code === BACKEND_ERROR_CODE` 时才取。
 
+## 响应字段脱敏
+
+同一个字段，有权限的人看明文，没权限的人看掩码。打在 API schema 的字段上，序列化那一刻按
+当前调用链的身份决定输出什么。
+
+```python
+from typing import Annotated
+
+from app.core.sensitive import Sensitive, Strategy
+
+
+class UserResponse(BaseModel):
+    email: Annotated[str, Sensitive(Strategy.EMAIL, perms=[UserPerm.EDIT])]
+    phonenumber: Annotated[str, Sensitive(Strategy.PHONE, perms=[UserPerm.EDIT])]
+```
+
+现成的策略：`PHONE` `EMAIL` `ID_CARD` `BANK_CARD` `CHINESE_NAME` `ADDRESS` `IPV4`，不够用就在
+`app/core/sensitive.py` 的 `_STRATEGIES` 里补一条。
+
+判定规则，按顺序：
+
+- **拿不到判定函数一律脱敏。** 匿名接口、定时任务、脚本都是这种。默认放行的话，漏设上下文
+  的表现是明文照常返回，没有任何地方报错。
+- **`perms` 里持有任意一条就看明文**，通配规则和接口鉴权同一套（`permission/matcher.py`）。
+- **`perms` 留空表示只有管理员能看**，不是不限。`satisfies` 对空要求返回放行，那条语义用在
+  接口鉴权上是对的（没声明就是不限），字段脱敏下正好反过来。
+- **超管、以及开了多租户时的租户管理员看全部明文**，按身份特判。这一条和 `require_perm` 的
+  "超管不特判、靠通配符自然覆盖"相反：空 `perms` 根本走不到匹配那一步，不特判的话那些字段
+  连超管都看不见。
+
+两个必须知道的边界：
+
+- **回自己数据的接口要挂 `allow_self_view()`**，否则用户在个人中心看不见自己的手机号。
+  它放行整个响应，挂之前确认这个接口一条别人的数据都不会回。RuoYi 为同一个问题单开了一份
+  不带注解的 `ProfileUserVo`，代价是同一个对象有两份契约。
+- **Excel 导出单独走了一遍。** 导出取值用 `getattr` 不经过序列化，注解自动生效的那条路在
+  导出上是断的，由 `core/excel/writer.py` 显式调一次补上。新写别的绕过 Pydantic 序列化的
+  输出通道时要一起想到这件事。
+
+只能标在 `str` / `str | None` 上，标错类型 import 期就抛。它只挂序列化，入站校验一行不改——
+否则掩码会被当成真值写回库里。
+
+和 `core/redact.py` 分工：那边按 key 名判断，管日志和操作日志落库的请求体，与调用者无关；
+这边按字段声明判断，管给调用者看的响应体。
+
+> 当前 user / role 的管理接口门禁还是 `SuperAdminDep` 过渡措施，能进去的都是超管，所以那几条
+> 列表上的脱敏暂时不会真正触发。等它们换成 `require_perm` 就自动生效，注解不用再补。
+
 ## 操作日志
 
 给会改变状态的接口自动记录"谁在什么时候干了什么"：操作人、IP、入参、返回值、耗时、异常。

@@ -42,6 +42,16 @@ MAX_BINDING_IDS = 100
 SUPER_ADMIN_ID = 1
 
 
+class UserPerm(StrEnum):
+    """本模块用到的权限标识。取值逐字对齐 RuoYi `SysUserController` 上的注解。
+
+    目前只有脱敏豁免在用：管理端那几条路由挂的还是 `SuperAdminDep` 过渡措施，等它们换成
+    `require_perm` 时引的是同一份常量。
+    """
+
+    EDIT = "system:user:edit"
+
+
 class Sex(StrEnum):
     """用户性别。"""
 

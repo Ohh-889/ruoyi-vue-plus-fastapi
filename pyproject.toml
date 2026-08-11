@@ -130,6 +130,7 @@ source_modules = [
   "app.core.requestid",
   "app.core.response",
   "app.core.security",
+  "app.core.sensitive",
   "app.core.serialization",
   "app.core.tenant",
   "app.core.useragent",

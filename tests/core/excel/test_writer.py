@@ -12,6 +12,7 @@ from app.core.excel import writer as writer_module
 from app.core.excel.columns import Column
 from app.core.excel.exceptions import ExcelTooManyRows
 from app.core.excel.writer import open_workbook
+from app.core.sensitive import Sensitive, Strategy, guard_scope
 
 
 class Sex(StrEnum):
@@ -118,3 +119,28 @@ async def test_written_counts_data_rows_only(tmp_path: Path) -> None:
         await w.add([Row(user_id=2, username="b", sex=Sex.MALE)])
 
         assert w.written == 2
+
+
+class SensitiveRow(BaseModel):
+    username: Annotated[str, Column("登录名称")]
+    phone: Annotated[str | None, Column("手机号码"), Sensitive(Strategy.PHONE, perms=["u:edit"])]
+
+
+async def export_sensitive(rows: list[SensitiveRow], tmp_path: Path) -> Path:
+    async with open_workbook(SensitiveRow, sheet_name="用户", tmp_dir=str(tmp_path)) as w:
+        await w.add(rows)
+    return w.path
+
+
+async def test_a_sensitive_column_is_masked_in_the_exported_file(tmp_path: Path) -> None:
+    """写值走 getattr 不经过序列化，`Sensitive` 那条自动生效的路在导出上是断的。"""
+    path = await export_sensitive([SensitiveRow(username="a", phone="17640125371")], tmp_path)
+
+    assert read_back(path)[1] == ["a", "176****5371"]
+
+
+async def test_a_sensitive_column_is_plain_for_someone_holding_the_perm(tmp_path: Path) -> None:
+    with guard_scope(lambda perms: "u:edit" in perms):
+        path = await export_sensitive([SensitiveRow(username="a", phone="17640125371")], tmp_path)
+
+    assert read_back(path)[1] == ["a", "17640125371"]

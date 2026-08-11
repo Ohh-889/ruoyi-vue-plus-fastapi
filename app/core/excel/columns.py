@@ -10,6 +10,8 @@ from dataclasses import dataclass
 
 from pydantic import BaseModel
 
+from app.core.sensitive import Sensitive
+
 
 @dataclass(frozen=True, slots=True)
 class Column:
@@ -32,6 +34,9 @@ class ColumnSpec:
 
     field: str
     column: Column
+    # 同一个字段上标的脱敏声明。导出写值走 getattr 不经过序列化，`Sensitive` 那条自动生效的
+    # 路在这里断掉，所以要在这里一并取出来，由 writer 显式调一次。
+    sensitive: Sensitive | None = None
 
 
 def columns_of(model: type[BaseModel]) -> tuple[ColumnSpec, ...]:
@@ -54,7 +59,10 @@ def columns_of(model: type[BaseModel]) -> tuple[ColumnSpec, ...]:
                 f"{model.__name__} 的 {seen[header]} 和 {name} 用了同一个表头 {header!r}"
             )
         seen[header] = name
-        specs.append(ColumnSpec(name, found[0]))
+        marks = [item for item in field.metadata if isinstance(item, Sensitive)]
+        if len(marks) > 1:
+            raise ValueError(f"{model.__name__}.{name} 标了 {len(marks)} 个 Sensitive，只能标一个")
+        specs.append(ColumnSpec(name, found[0], marks[0] if marks else None))
 
     if not specs:
         raise ValueError(f"{model.__name__} 没有任何标了 Column 的字段")

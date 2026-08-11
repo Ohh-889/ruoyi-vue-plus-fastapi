@@ -107,6 +107,14 @@ SysRoleVo 上那几个 `@ExcelProperty`，两边导出的文件对得上；`flag
 `sys_role_menu`）。这里拆成两步：先问 user 模块要角色 id（`sys_user_role` 属于那个上下文），
 再在本模块查菜单 id。两次都走索引，换来的是不跨上下文读表。
 
+## 授权穿梭框里的手机号和邮箱按权限脱敏
+
+`authUser/allocatedList` 和 `unallocatedList` 回的是 user 模块那批人，`AuthUserResponse` 上这
+两个字段标了 `Sensitive`，声明的权限和 user 模块自己那份列表一样是 `system:user:edit`。
+
+两边回的是同一批人的同一批字段，只在 user 那边标等于留了个从角色授权页绕过去看明文的口子。
+规则见根 `README.md` 的"响应字段脱敏"。
+
 ## 和 RuoYi 的差异
 
 - **失败不走 `R.fail` + HTTP 200。** RuoYi 的重名、已分配这类错误回的是 200 加一个 `fail` 信

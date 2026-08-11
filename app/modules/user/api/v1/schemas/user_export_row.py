@@ -14,7 +14,9 @@ from typing import Annotated
 from pydantic import BaseModel
 
 from app.core.excel import Column
+from app.core.sensitive import Sensitive, Strategy
 from app.modules.user.api.labels import UserLabels
+from app.modules.user.constants import UserPerm
 from app.modules.user.listing import UserListItem
 
 _DATE_FORMAT = "yyyy-mm-dd hh:mm:ss"
@@ -31,8 +33,12 @@ class UserExportRow(BaseModel):
     username: Annotated[str, Column("登录名称")]
     nickname: Annotated[str, Column("用户名称")]
     dept_name: Annotated[str, Column("部门名称")]
-    email: Annotated[str | None, Column("用户邮箱", width=24)]
-    phone: Annotated[str | None, Column("手机号码", width=14)]
+    email: Annotated[
+        str | None, Column("用户邮箱", width=24), Sensitive(Strategy.EMAIL, perms=[UserPerm.EDIT])
+    ]
+    phone: Annotated[
+        str | None, Column("手机号码", width=14), Sensitive(Strategy.PHONE, perms=[UserPerm.EDIT])
+    ]
     sex: Annotated[str, Column("用户性别", width=10)]
     status: Annotated[str, Column("帐号状态", width=10)]
     login_ip: Annotated[str | None, Column("最后登录IP", width=16)]

@@ -18,7 +18,7 @@ from fastapi import APIRouter
 
 from app.core.operlog import BusinessType, OperLogRoute, oper_log
 from app.core.response import R
-from app.modules.auth.dependencies import CurrentUserDep
+from app.modules.auth.dependencies import CurrentUserDep, allow_self_view
 from app.modules.user.api.deps import UserBindingLoaderDep, UserProfileServiceDep
 from app.modules.user.api.v1.schemas import (
     UserPasswordChangeRequest,
@@ -28,7 +28,13 @@ from app.modules.user.api.v1.schemas import (
 from app.modules.user.dependencies import UserServiceDep
 
 router = APIRouter(
-    prefix="/system/user/profile", tags=["system-user-profile"], route_class=OperLogRoute
+    prefix="/system/user/profile",
+    tags=["system-user-profile"],
+    route_class=OperLogRoute,
+    # 本模块的手机号和邮箱按 system:user:edit 脱敏，而这三条回的都是调用者自己那一行。
+    # 挂在 router 上而不是逐条挂：新增的个人中心接口回的同样是本人数据，漏挂的表现是那个人
+    # 看不见自己的手机号。
+    dependencies=[allow_self_view()],
 )
 
 

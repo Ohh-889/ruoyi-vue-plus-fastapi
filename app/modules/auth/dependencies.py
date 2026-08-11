@@ -34,6 +34,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from app.api.deps import RedisDep
 from app.config import get_settings
 from app.core.clientip import client_ip
+from app.core.sensitive import SensitiveGuard, set_guard
 from app.core.tenant import set_current_tenant_id
 from app.infra.db.identity import Operator, set_current_operator
 from app.modules.auth.constants import GrantType
@@ -53,6 +54,7 @@ from app.modules.logininfor.dependencies import LoginInfoServiceDep
 from app.modules.permission.dependencies import PermissionServiceDep
 from app.modules.permission.exceptions import PermissionDenied
 from app.modules.permission.matcher import Mode, satisfies
+from app.modules.role.constants import SUPER_ADMIN_ROLE_KEY, TENANT_ADMIN_ROLE_KEY
 from app.modules.smscode.dependencies import SmsCodeServiceDep
 from app.modules.tenant.dependencies import DynamicTenantServiceDep, TenantServiceDep
 from app.modules.tenant.service import DynamicTenantService
@@ -221,11 +223,41 @@ def get_optional_bearer_token(
     return credentials.credentials if credentials is not None else None
 
 
+def _sensitive_guard(session: AuthSession) -> SensitiveGuard:
+    """按这次登录算出"哪些脱敏字段这个人能看明文"，交给序列化时刻调用。
+
+    绑成闭包而不是每次查库：判定发生在 Pydantic 序列化一个字段的那一刻，那里既拿不到请求
+    也不能 await。授权本来就是签发令牌时算好存进会话的，这里不引入新的数据来源。
+
+    两处和 `require_perm` 不一样，都是故意的：
+
+    空 perms 判成"只有管理员能看"，没有透给 `satisfies`。那边对空要求返回放行，接口鉴权下
+    是对的（没声明就是不限），字段脱敏下正好反过来——不声明豁免条件的字段是最敏感的那批。
+
+    管理员按身份特判，不是靠他手上的通配权限覆盖。承上一条：空 perms 根本走不到 `satisfies`，
+    通配符再全也命中不了，不特判的话那些字段连超管都看不见。
+    """
+    roles = set(session.roles)
+    privileged = SUPER_ADMIN_ROLE_KEY in roles or (
+        get_settings().tenant_enabled and TENANT_ADMIN_ROLE_KEY in roles
+    )
+
+    def can_see(perms: tuple[str, ...]) -> bool:
+        if privileged:
+            return True
+        if not perms:
+            return False
+        return satisfies(session.permissions, perms, mode=Mode.OR)
+
+    return can_see
+
+
 async def _enter_data_scope(session: AuthSession, dynamic: DynamicTenantService) -> None:
-    """把身份放进数据层的上下文：查询自动补租户条件，写入自动填审计列。
+    """把身份放进数据层的上下文：查询自动补租户条件，写入自动填审计列，响应按权限脱敏。
 
     设在解析令牌这一步，因为这里是唯一确定"这次请求是谁"的地方。匿名接口不会走到这里，
-    它们的查询一个租户条件都不带，得自己把租户当参数传（见 `infra/db/scoping.py`）。
+    它们的查询一个租户条件都不带，得自己把租户当参数传（见 `infra/db/scoping.py`）；
+    脱敏那一路匿名拿不到判定函数，等于全部字段按掩码输出。
 
     租户取的不一定是会话里那个：超管调过 `/system/tenant/dynamic/{tenantId}` 之后，后续请求
     都按他切过去的那家算。操作人不跟着变，审计列记的仍然是他本人。单租户部署下这一步不查
@@ -238,6 +270,7 @@ async def _enter_data_scope(session: AuthSession, dynamic: DynamicTenantService)
     )
     set_current_tenant_id(tenant_id)
     set_current_operator(Operator(user_id=session.user_id, dept_id=session.dept_id))
+    set_guard(_sensitive_guard(session))
 
 
 async def get_current_session(
@@ -330,6 +363,28 @@ def require_perm(*codes: str, mode: Mode = Mode.AND) -> params.Depends:
 
     setattr(check_permission, PERM_CODES_ATTR, required)
     return Depends(check_permission)
+
+
+async def _enter_self_view(session: CurrentUserDep) -> None:
+    set_guard(lambda _perms: True)
+
+
+def allow_self_view() -> params.Depends:
+    """声明这个接口回的全是调用者自己的数据，脱敏字段一律给明文。
+
+        router = APIRouter(..., dependencies=[allow_self_view()])
+
+    个人中心要用：脱敏防的是看别人的，自己的手机号自己当然看得见，而字段上的 `Sensitive`
+    只认权限、不认这一行属于谁。RuoYi 为同一个问题单开了一份不带注解的 ProfileUserVo，代价
+    是同一个用户对象有两份契约要跟着改。
+
+    **挂之前先确认这个接口一条别人的数据都不会回。** 它放行的是整个响应，里面但凡带上别人的
+    记录，那些字段也跟着变明文。
+
+    挂在 `dependencies=` 上，和 `require_perm` 一样只做副作用不返值。它依赖 `CurrentUserDep`，
+    所以必定在 `_enter_data_scope` 设完之后才覆盖，顺序不用自己保证。
+    """
+    return Depends(_enter_self_view)
 
 
 def require_role(*keys: str, mode: Mode = Mode.AND) -> params.Depends:

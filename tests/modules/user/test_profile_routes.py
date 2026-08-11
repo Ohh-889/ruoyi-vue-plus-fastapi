@@ -308,3 +308,20 @@ def test_a_short_old_password_still_gets_through(
 
     assert response.status_code == 200
     assert profiles.passwords == [(SELF_ID, "abc", "new-s3cret")]
+
+
+def test_the_caller_sees_their_own_phone_and_email_in_full(
+    client: TestClient, v1_prefix: str, users: FakeUserService
+) -> None:
+    """这两个字段按 system:user:edit 脱敏，而这里回的是本人那一行，脱敏防的不是这个。
+
+    靠路由上的 `allow_self_view()`，不是靠给个人中心另建一份不带注解的响应体。摘掉它这条
+    就会红：拿到的是掩码，而这个人正在看自己的资料。
+    """
+    grant("system:user:list", roles=["common"], user_id=SELF_ID)
+
+    response = client.get(f"{v1_prefix}/system/user/profile")
+
+    user = response.json()["data"]["user"]
+    assert user["phonenumber"] == "13800000001"
+    assert user["email"] == "a@b.com"

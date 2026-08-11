@@ -5,8 +5,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.config import get_settings
+from app.core.sensitive import set_guard
 from app.main import app
-from app.modules.auth.dependencies import get_current_session
+from app.modules.auth.dependencies import _sensitive_guard, get_current_session
 from app.modules.auth.session import AuthSession
 from app.modules.menu.constants import ALL_PERMISSIONS
 from app.modules.role.constants import SUPER_ADMIN_ROLE_KEY
@@ -48,7 +49,18 @@ def grant(*permissions: str, roles: Sequence[str] = (), user_id: int = 1) -> Non
         if permissions or roles
         else a_session(user_id=user_id)
     )
-    app.dependency_overrides[get_current_session] = lambda: session
+
+    async def resolve() -> AuthSession:
+        # 覆盖掉 get_current_session 等于跳过了 _enter_data_scope，脱敏的判定函数要在这里
+        # 补上。不补的话响应里那些字段一律是掩码，跟这个人有没有权限没关系，接口测试就永远
+        # 测不出授权差异。
+        #
+        # 必须是 async：同步依赖被 FastAPI 丢进线程池跑，在那里 set 的 ContextVar 回不到
+        # 主协程，序列化时读到的还是空的。
+        set_guard(_sensitive_guard(session))
+        return session
+
+    app.dependency_overrides[get_current_session] = resolve
 
 
 @pytest.fixture(scope="session")

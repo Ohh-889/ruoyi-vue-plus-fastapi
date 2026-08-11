@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+from typing import Annotated
+
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.core.sensitive import Sensitive, Strategy
 from app.core.serialization import format_datetime, serialize_long
 from app.modules.user.api.binding import UserBinding
 from app.modules.user.api.v1.schemas.post_response import PostResponse
 from app.modules.user.api.v1.schemas.role_response import RoleResponse
+from app.modules.user.constants import UserPerm
 from app.modules.user.listing import UserListItem
 
 
@@ -32,8 +36,10 @@ class UserResponse(BaseModel):
     username: str = Field(alias="userName")
     nickname: str = Field(alias="nickName")
     user_type: str = Field(alias="userType")
-    email: str
-    phonenumber: str
+    # 这两个按权限脱敏，没有 system:user:edit 的人拿到的是掩码。个人中心回的是本人这一行，
+    # 那条路由挂 `allow_self_view()` 整体放行，不是靠另建一份不带注解的响应体。
+    email: Annotated[str, Sensitive(Strategy.EMAIL, perms=[UserPerm.EDIT])]
+    phonenumber: Annotated[str, Sensitive(Strategy.PHONE, perms=[UserPerm.EDIT])]
     sex: str
     avatar: int | str | None = None
     status: str

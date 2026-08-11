@@ -40,6 +40,23 @@ Controller。**个人中心那一份必须先 include**，否则 `/system/user/p
 `orderByColumn/isAsc` 白名单排序。兼容 RuoYi 的 `pageNum/pageSize` 和
 `params[beginTime]` / `params[endTime]`，同时保留本项目前端使用的 `current/size`。
 
+### 手机号和邮箱按权限脱敏
+
+`UserResponse` 上这两个字段标了 `Sensitive`，没有 `system:user:edit` 的人拿到的是
+`138****0000` / `b***@example.com`。规则和现成策略见根 `README.md` 的"响应字段脱敏"。
+
+三处要一起看：
+
+- **个人中心那三条挂了 `allow_self_view()`**，本人看自己的资料是完整的。RuoYi 为这件事单开了
+  一份不带注解的 `ProfileUserVo`，本项目只有 `UserResponse` 一份契约。
+- **导出的 xlsx 也脱敏**。导出取值不经过 Pydantic 序列化，由 `core/excel/writer.py` 显式补了
+  一次；`UserExportRow` 上的注解和响应体那份是同一套。
+- **role 模块的授权穿梭框回的是同一批人**（`AuthUserResponse`），那边也标了。只在这边标等于
+  留了个从角色授权页绕过去看明文的口子。
+
+眼下这几条列表的门禁还是超管，能进来的人本来就看得到明文，所以脱敏暂时不会真正触发；等门禁
+换成 `require_perm` 就自动生效。
+
 ### 和 RuoYi 不一样的几处
 
 - **新增和修改回的是那个用户，不是 `R<Void>`。** 和本项目 role / post / dept 三个模块一致，

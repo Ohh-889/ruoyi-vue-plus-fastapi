@@ -65,6 +65,24 @@ async def create_order(body: CreateOrderRequest, me: CurrentUserDep) -> R[OrderR
 和 `SuperAdminFlagDep`（是不是超管，只回真假，不挡人）。租户下拉框是目前唯一的用例。
 需要身份的接口不要用它们，那会把"令牌过期"悄悄变成"当匿名处理"。
 
+## 解析令牌顺手做的三件事
+
+`_enter_data_scope` 在确定"这次请求是谁"之后，把身份放进三个 ContextVar：租户（查询自动补
+条件）、操作者（写入自动填审计列）、脱敏判定函数（响应按权限出明文还是掩码）。所以**需要
+登录的接口必须挂 `CurrentUserDep`**，漏挂的三个后果分别是看得见所有租户、审计列留空、
+以及所有脱敏字段一律掩码。
+
+脱敏那一个的判定规则见根 `README.md` 的"响应字段脱敏"，两处和 `require_perm` 故意不一样的
+地方写在 `_sensitive_guard` 的 docstring 上。
+
+回自己数据的接口挂 `allow_self_view()`，整个响应给明文：
+
+```python
+router = APIRouter(prefix="/system/user/profile", dependencies=[allow_self_view()])
+```
+
+**挂之前确认这个接口一条别人的数据都不会回**，它不区分响应里的哪一行属于谁。
+
 ## 租户下拉框为什么在这里
 
 `GET /auth/tenant/list` 的路由在 auth，**挑哪几家的规则在 tenant 模块**

@@ -7,6 +7,9 @@ constant_memory 省下来的内存又花回去了。
 写值一律用按类型分的 write_string / write_number，不用泛型的 write()：后者见到 = 开头的
 字符串会当公式写进去，用户昵称叫 =cmd|'/c calc'!A1 就是一次公式注入，中招的是打开这个
 导出文件的人。写成字符串格子 Excel 不会去求值。
+
+标了 `Sensitive` 的列在这里显式脱敏一次。取值走 getattr 而不是 model_dump，那条注解自动
+生效的路（Pydantic 序列化）在导出上根本不经过，不补这一下同一个字段接口回掩码、导出回明文。
 """
 
 from __future__ import annotations
@@ -154,6 +157,8 @@ class WorkbookWriter:
             line = self._sheet_rows + 1
             for index, spec in enumerate(self._specs):
                 value = getattr(row, spec.field)
+                if spec.sensitive is not None:
+                    value = spec.sensitive.apply(value)
                 self._write_cell(line, index, value, self._formats.get(spec.field))
             self._sheet_rows += 1
             self._written += 1

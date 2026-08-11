@@ -12,8 +12,9 @@ from app.modules.user.listing import UserListItem
 class UserProfileResponse(BaseModel):
     """对应 RuoYi SysProfileController 里那个 ProfileVo record。
 
-    `user` 用的是列表和详情里同一份 `UserResponse`，没有照抄 RuoYi 的 ProfileUserVo：那份是
-    为了绕开脱敏注解才单开的，本项目的手机号和邮箱不脱敏，再来一份只是多一处要跟着改的契约。
+    `user` 用的是列表和详情里同一份 `UserResponse`，没有照抄 RuoYi 的 ProfileUserVo。那份是
+    为了让人在个人中心看得见自己的手机号才单开的，本项目改成在路由上挂 `allow_self_view()`
+    整体放行，同一个用户对象因此只有一份契约。
 
     `roleGroup` / `postGroup` 是角色名、岗位名用逗号拼起来的串，个人中心页面直接显示它。要按
     角色做判断读 `user.roles`，别去 split 这两个串——角色名里出现逗号就会拆错。

@@ -5,9 +5,13 @@
 
 from __future__ import annotations
 
+from typing import Annotated
+
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.core.sensitive import Sensitive, Strategy
 from app.core.serialization import format_datetime, serialize_long
+from app.modules.user.constants import UserPerm
 from app.modules.user.listing import UserListItem
 
 
@@ -26,8 +30,10 @@ class AuthUserResponse(BaseModel):
     username: str = Field(alias="userName")
     nickname: str = Field(alias="nickName")
     user_type: str = Field(alias="userType")
-    email: str
-    phonenumber: str
+    # 和 user 模块那份列表同一套脱敏声明。这两条接口回的是同一批人的同一批字段，只在那边
+    # 脱敏等于留了个从角色授权页绕过去看明文的口子。
+    email: Annotated[str, Sensitive(Strategy.EMAIL, perms=[UserPerm.EDIT])]
+    phonenumber: Annotated[str, Sensitive(Strategy.PHONE, perms=[UserPerm.EDIT])]
     sex: str
     avatar: int | str | None = None
     status: str

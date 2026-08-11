@@ -4,6 +4,7 @@ import pytest
 from pydantic import BaseModel
 
 from app.core.excel.columns import Column, columns_of
+from app.core.sensitive import Sensitive, Strategy
 
 
 class Row(BaseModel):
@@ -54,3 +55,22 @@ def test_a_model_without_any_column_is_rejected() -> None:
 
     with pytest.raises(ValueError, match="没有任何标了 Column"):
         columns_of(Bare)
+
+
+def test_a_field_may_carry_only_one_sensitive_mark() -> None:
+    class Doubled(BaseModel):
+        a: Annotated[str, Column("甲"), Sensitive(Strategy.PHONE), Sensitive(Strategy.EMAIL)]
+
+    with pytest.raises(ValueError, match="个 Sensitive"):
+        columns_of(Doubled)
+
+
+def test_the_sensitive_mark_rides_along_with_the_column() -> None:
+    class Row(BaseModel):
+        phone: Annotated[str, Column("手机"), Sensitive(Strategy.PHONE)]
+        plain: Annotated[str, Column("昵称")]
+
+    specs = columns_of(Row)
+
+    assert specs[0].sensitive == Sensitive(Strategy.PHONE)
+    assert specs[1].sensitive is None

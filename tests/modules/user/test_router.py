@@ -11,8 +11,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.core.pagination import PageResult, PageWindow
+from app.core.sensitive import set_guard
 from app.main import app
-from app.modules.auth.dependencies import get_super_admin
+from app.modules.auth.dependencies import _sensitive_guard, get_super_admin
+from app.modules.auth.session import AuthSession
 from app.modules.menu.dependencies import get_menu_service
 from app.modules.post.api.deps import get_post_service
 from app.modules.post.service import PostView
@@ -22,13 +24,13 @@ from app.modules.role.service import AssignableRole, RoleView
 from app.modules.user.api.binding import UserBinding
 from app.modules.user.api.deps import get_user_admin_service
 from app.modules.user.api.v1.schemas import UserListQuery, UserResponse
-from app.modules.user.constants import Sex
+from app.modules.user.constants import Sex, UserPerm
 from app.modules.user.dependencies import get_user_service
 from app.modules.user.exceptions import UserNotFound
 from app.modules.user.listing import UserListFilter, UserListItem
 from app.modules.user.service import UserBindings, UserDetail, UserDraft
 from app.shared.enums import Status
-from tests.conftest import grant
+from tests.conftest import a_session, grant
 
 ADMIN_ID = 1
 TARGET_ID = 3
@@ -133,13 +135,15 @@ class FakeUserService:
         self.profiles_asked: list[int] = []
         self.details_asked: list[int] = []
         self.bindings_asked: list[list[int]] = []
+        # 列表回的那一行。要验字段怎么序列化的用例自己换掉它。
+        self.item = a_user_item()
 
     async def list_users(
         self, criteria: UserListFilter, window: PageWindow
     ) -> PageResult[UserListItem]:
         self.filters.append(criteria)
         self.windows.append(window)
-        return PageResult(records=[a_user_item()], total=11)
+        return PageResult(records=[self.item], total=11)
 
     async def list_selectable(
         self, *, user_ids: Collection[int] | None, dept_id: int | None
@@ -692,3 +696,56 @@ def test_granting_with_an_empty_parameter_strips_every_binding(
 
     assert response.status_code == 200
     assert admin.assigned == [(TARGET_ID, ())]
+
+
+def as_caller(*permissions: str) -> None:
+    """让接下来的请求以这个授权进来，并补上请求入口对脱敏做的那一步。
+
+    不能用 `grant()`：这几条接口的门禁是 `SuperAdminDep`，测试把它整个换成了 `Session`
+    替身，`get_current_session` 因此一次都不执行，`grant()` 设的判定函数也就没机会生效。
+    """
+    session = a_session(permissions=permissions, roles=["common"])
+
+    # async 不能改成 def：同步依赖跑在线程池里，那里 set 的 ContextVar 传不回主协程。
+    async def resolve() -> AuthSession:
+        set_guard(_sensitive_guard(session))
+        return session
+
+    app.dependency_overrides[get_super_admin] = resolve
+
+
+def test_the_list_masks_the_phone_and_email_without_the_edit_perm(
+    client: TestClient,
+    v1_prefix: str,
+    users: FakeUserService,
+    roles: FakeRoleService,
+    posts: FakePostService,
+) -> None:
+    """这两个字段的脱敏在真实的 HTTP 路径上生效，不只是在 model_dump 上。
+
+    判定函数是请求入口放进 ContextVar 的，而序列化发生在端点返回之后。这条钉住的就是那时
+    它还在。
+    """
+    users.item = a_user_item(email="bob@example.com", phone="13800000000")
+    as_caller("system:user:list")
+
+    body = client.get(f"{v1_prefix}/system/user/list").json()
+
+    assert body["data"]["records"][0]["phonenumber"] == "138****0000"
+    assert body["data"]["records"][0]["email"] == "b***@example.com"
+
+
+def test_the_list_shows_them_in_full_with_the_edit_perm(
+    client: TestClient,
+    v1_prefix: str,
+    users: FakeUserService,
+    roles: FakeRoleService,
+    posts: FakePostService,
+) -> None:
+    users.item = a_user_item(email="bob@example.com", phone="13800000000")
+    as_caller(UserPerm.EDIT)
+
+    body = client.get(f"{v1_prefix}/system/user/list").json()
+
+    assert body["data"]["records"][0]["phonenumber"] == "13800000000"
+    assert body["data"]["records"][0]["email"] == "bob@example.com"

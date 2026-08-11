@@ -18,6 +18,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.pagination import PageResult, PageWindow, SortDirection
+from app.infra.db.dml import affected_rows
 from app.infra.db.pagination import paginate_scalars
 from app.infra.db.sorting import apply_sort
 from app.modules.notification.constants import (
@@ -221,7 +222,7 @@ class InboxRepository:
             return 0
         stmt = _on_conflict_nothing(self._session, NotifyInbox, rows, ["user_id", "msg_id"])
         result = await self._session.execute(stmt)
-        return result.rowcount or 0
+        return affected_rows(result) or 0
 
     async def mark_read(self, user_id: int, msg_ids: Collection[int], seq: int) -> int:
         """标记已读并推进 change_seq。返回实际改动的行数。
@@ -241,7 +242,7 @@ class InboxRepository:
             )
             .values(read_time=_now(), change_seq=seq)
         )
-        return (await self._session.execute(stmt)).rowcount or 0
+        return affected_rows(await self._session.execute(stmt)) or 0
 
     async def mark_unread(self, user_id: int, msg_ids: Collection[int], seq: int) -> int:
         """取消已读。用户会拿它当"稍后处理"，所以已读是可逆的。"""
@@ -257,7 +258,7 @@ class InboxRepository:
             )
             .values(read_time=None, change_seq=seq)
         )
-        return (await self._session.execute(stmt)).rowcount or 0
+        return affected_rows(await self._session.execute(stmt)) or 0
 
     async def dismiss(self, user_id: int, msg_ids: Collection[int], seq: int) -> int:
         """从用户视图移除。不删数据 —— 审计和统计还要用。"""
@@ -272,7 +273,7 @@ class InboxRepository:
             )
             .values(dismiss_time=_now(), change_seq=seq)
         )
-        return (await self._session.execute(stmt)).rowcount or 0
+        return affected_rows(await self._session.execute(stmt)) or 0
 
     async def bump_change_seq(self, msg_id: int, seqs: dict[int, int], *, retracted: bool) -> None:
         """修订/撤回传播：给这批收件人推进 change_seq，让在线客户端下次 sync 拿到变化。
@@ -503,7 +504,7 @@ class MsgRepository:
             .where(NotifyMsg.id == msg_id, NotifyMsg.fanout_state == FanoutState.PENDING.value)
             .values(fanout_state=FanoutState.RUNNING.value)
         )
-        return bool((await self._session.execute(stmt)).rowcount)
+        return bool(affected_rows(await self._session.execute(stmt)))
 
     async def set_fanout_cursor(self, msg_id: int, cursor: int) -> None:
         await self._session.execute(
@@ -592,7 +593,7 @@ class MsgRepository:
             NotifyMsg.id == msg_id,
             NotifyMsg.status.in_([MsgStatus.DRAFT.value, MsgStatus.SCHEDULED.value]),
         )
-        return (await self._session.execute(stmt)).rowcount or 0
+        return affected_rows(await self._session.execute(stmt)) or 0
 
     async def mark_bcast_state(
         self, user_id: int, msg_id: int, *, read: bool = False, dismissed: bool = False
@@ -636,7 +637,7 @@ class EventRepository:
         stmt = _on_conflict_nothing(
             self._session, NotifyEvent, [event], ["tenant_id", "dedupe_key"]
         )
-        return bool((await self._session.execute(stmt)).rowcount)
+        return bool(affected_rows(await self._session.execute(stmt)))
 
     async def find_by_id(self, event_id: int) -> NotifyEvent | None:
         return await self._session.get(NotifyEvent, event_id)
@@ -741,7 +742,7 @@ class TaskRepository:
             )
             .values(state=TaskState.CANCELLED.value)
         )
-        return (await self._session.execute(stmt)).rowcount or 0
+        return affected_rows(await self._session.execute(stmt)) or 0
 
     async def reclaim_stuck(self, *, older_than: datetime) -> int:
         """回收卡死的任务。
@@ -763,7 +764,7 @@ class TaskRepository:
                 last_error="sent 超时未完成，重新排队",
             )
         )
-        return (await self._session.execute(stmt)).rowcount or 0
+        return affected_rows(await self._session.execute(stmt)) or 0
 
     async def purge_finished(self, *, older_than: datetime, limit: int) -> int:
         """清理已完成/已取消的行。
@@ -809,7 +810,7 @@ class DeliveryRepository:
         stmt = _on_conflict_nothing(
             self._session, NotifyDelivery, rows, ["msg_id", "user_id", "channel", "revision"]
         )
-        return (await self._session.execute(stmt)).rowcount or 0
+        return affected_rows(await self._session.execute(stmt)) or 0
 
     async def find_by_id(self, delivery_id: int) -> NotifyDelivery | None:
         return await self._session.get(NotifyDelivery, delivery_id)
@@ -873,7 +874,7 @@ class DeliveryRepository:
             )
             .values(state=DeliveryState.CANCELLED.value, finish_time=_now())
         )
-        return (await self._session.execute(stmt)).rowcount or 0
+        return affected_rows(await self._session.execute(stmt)) or 0
 
 
 # --- 偏好 -------------------------------------------------------------------

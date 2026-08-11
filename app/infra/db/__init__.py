@@ -9,6 +9,7 @@
     scoping.py  自动给查询补租户条件、给写入填租户和审计字段
     pagination.py  通用分页：统计总数、应用窗口
     sorting.py  通用排序：把校验过的 SortItem 翻成 ORDER BY，末尾补主键
+    dml.py      DML 执行结果：影响的行数
 
 包根只导出设施本身，通用列走自己的路径：
 

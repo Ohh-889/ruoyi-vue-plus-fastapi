@@ -16,6 +16,7 @@ from sqlalchemy import Select, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.pagination import PageResult, PageWindow, SortDirection, SortItem
+from app.infra.db.dml import affected_rows
 from app.infra.db.pagination import paginate_scalars
 from app.infra.db.sorting import apply_sort
 from app.modules.operlog.listing import OperLogCriteria
@@ -106,4 +107,5 @@ class OperLogRepository:
         隐式提交，包不进事务。
         """
         result = await self._session.execute(delete(OperLog))
-        return result.rowcount
+
+        return affected_rows(result)

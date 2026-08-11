@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from app.core.tenant import cross_tenant, tenant_scope
+from app.infra.db.dml import affected_rows
 from app.infra.db.identity import Operator, operator_scope
 from app.infra.db.mixins import AuditMixin
 from app.infra.db.scoping import (
@@ -112,7 +113,7 @@ async def test_an_update_cannot_reach_across_tenants(
             result = await session.execute(update(Thing).values(name="touched"))
             await session.commit()
 
-    assert result.rowcount == 1
+    assert affected_rows(result) == 1
 
 
 async def test_a_query_without_a_tenant_context_sees_everything(

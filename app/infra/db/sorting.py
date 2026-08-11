@@ -14,17 +14,22 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from sqlalchemy import ColumnElement, Select
+from sqlalchemy.orm import QueryableAttribute
 
 from app.core.pagination import SortDirection, SortItem
+
+# 白名单里放的是 Model.xxx 这类 ORM 属性，它不继承 ColumnElement，靠 __clause_element__
+# 在运行时交出真正的列，两种都要收
+type SortColumn = ColumnElement[Any] | QueryableAttribute[Any]
 
 
 def apply_sort[T](
     stmt: Select[tuple[T]],
     sort: tuple[SortItem, ...],
     *,
-    columns: Mapping[str, ColumnElement[Any]],
+    columns: Mapping[str, SortColumn],
     tiebreak_field: str,
-    default: Sequence[ColumnElement[Any]] = (),
+    default: Sequence[SortColumn] = (),
     tiebreak_direction: SortDirection = SortDirection.ASC,
 ) -> Select[tuple[T]]:
     """按前端要求排序，没要求就按 `default` 加主键。
@@ -43,5 +48,5 @@ def apply_sort[T](
     return stmt
 
 
-def _directed(column: ColumnElement[Any], direction: SortDirection) -> ColumnElement[Any]:
+def _directed(column: SortColumn, direction: SortDirection) -> ColumnElement[Any]:
     return column.asc() if direction is SortDirection.ASC else column.desc()

@@ -48,8 +48,10 @@ RuoYi 是启动时把整张表灌进缓存，这里改成读时回填：启动�
   redis 缓存，没有做进程内的短期记忆。
 - **响应里没有 `secretKey`。** 和 RuoYi 不一样，那边原样返回。代价是前端改配置时必须重填
   一遍密钥。
-- **没有上传人姓名。** `OssResponse` 只给 `createBy`（用户主键），RuoYi 那边有 `createByName`
-  （靠翻译注解填）。要显示姓名得调 user 模块的用例入口，还没接。
+- **上传人姓名是用例补的，不是序列化时翻译的。** RuoYi 靠 `SysOssVo.createByName` 上的
+  `@Translation` 在写 JSON 时逐行查库（一页 10 条就是 10 次单行查询）。这边 `_views()` 一次
+  把整页的 id 交给 `UserService.usernames_of`，一条 `IN` 查询。查不到的人留空串。
+  `open_download` 那条不查，下载响应用不到这一列。
 - **`ext1` 是没有结构约束的 JSON 字符串**，沿用 RuoYi 的 `SysOssExt` 字段名，目前只写
   `fileSize` 和 `contentType`。写它的只有 `service.py` 的 `_ext1` 一处。
 - **删除是先删桶再删库。** 中间失败会留下"对象已删、记录还在"的行，点开是 404。重新删一次

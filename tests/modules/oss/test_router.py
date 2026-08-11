@@ -36,6 +36,7 @@ def an_oss_view(oss_id: int = 1, **overrides: object) -> OssView:
         "ext1": '{"fileSize": 9, "contentType": "image/png"}',
         "service": "minio",
         "create_by": 1,
+        "create_by_name": "admin",
         "created_at": datetime(2026, 8, 10, 10, 30, 0),
     }
     fields.update(overrides)
@@ -185,6 +186,7 @@ def test_the_file_list_returns_ruoyi_field_names(
         "ext1": '{"fileSize": 9, "contentType": "image/png"}',
         "service": "minio",
         "createBy": 1,
+        "createByName": "admin",
         "createTime": "2026-08-10 10:30:00",
     }
 

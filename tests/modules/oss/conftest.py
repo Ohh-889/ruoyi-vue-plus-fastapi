@@ -28,12 +28,18 @@ from app.infra.oss import (
     StorageConfig,
     StorageFactory,
 )
+from app.modules.dept.repository import DeptRepository
+from app.modules.dept.service import DeptService
 from app.modules.oss.cache import OssConfigCache
 from app.modules.oss.constants import ConfigStatus, HttpsFlag
 from app.modules.oss.models import Oss, OssConfig
 from app.modules.oss.repository import OssConfigRepository, OssRepository
 from app.modules.oss.service import OssConfigService, OssService
 from app.modules.oss.storage import OssStorageResolver
+from app.modules.user.directory import UserDirectory
+from app.modules.user.models import User
+from app.modules.user.repository import UserRepository
+from app.modules.user.service import UserService
 from tests.infra.redis.conftest import PREFIX, FakePrefixedRedis
 
 MAX_UPLOAD_BYTES = 1024
@@ -167,7 +173,12 @@ def resolver(
 
 @pytest.fixture
 def service(session: AsyncSession, resolver: OssStorageResolver) -> OssService:
-    return OssService(session, OssRepository(session), resolver, max_upload_bytes=MAX_UPLOAD_BYTES)
+    """接的是真实的 UserService：上传人 id 换账号名那一步要真的查库。"""
+    depts = DeptService(DeptRepository(session), UserDirectory(UserRepository(session)))
+    users = UserService(session, UserRepository(session), depts)
+    return OssService(
+        session, OssRepository(session), resolver, users, max_upload_bytes=MAX_UPLOAD_BYTES
+    )
 
 
 @pytest.fixture
@@ -204,12 +215,18 @@ def an_oss_config(
     )
 
 
+def a_user(user_id: int, username: str) -> User:
+    """上传人。列表要把审计列上的 create_by 显示成这个账号名。"""
+    return User(id=user_id, tenant_id=DEFAULT_TENANT_ID, username=username, del_flag="0")
+
+
 def an_oss(
     oss_id: int,
     *,
     file_name: str = "2026/08/10/abc123.png",
     original_name: str = "头像.png",
     service_key: str = "minio",
+    create_by: int | None = None,
 ) -> Oss:
     return Oss(
         id=oss_id,
@@ -220,6 +237,7 @@ def an_oss(
         url=f"http://127.0.0.1:9000/skroc/{file_name}",
         ext1=None,
         service=service_key,
+        create_by=create_by,
     )
 
 

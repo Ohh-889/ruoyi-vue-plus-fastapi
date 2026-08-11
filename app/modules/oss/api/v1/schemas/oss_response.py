@@ -12,6 +12,9 @@ class OssResponse(BaseModel):
     """一条文件记录，对应 RuoYi SysOssVo。
 
     私有桶的 `url` 是临时地址，两分钟后失效，前端不要存下来。
+
+    `createByName` 是上传人的账号名（`sys_user.user_name`），由用例查用户表补上（RuoYi 那边是
+    序列化时逐行翻译的）。查不到的人留空串，不留 null —— 表格组件直接渲染这一列。
     """
 
     model_config = ConfigDict(populate_by_name=True)
@@ -24,6 +27,7 @@ class OssResponse(BaseModel):
     ext1: str | None = None
     service: str = Field(description="存的是哪套存储配置的名字")
     create_by: int | str | None = Field(None, alias="createBy")
+    create_by_name: str = Field("", alias="createByName")
     create_time: str | None = Field(None, alias="createTime")
 
     @classmethod
@@ -37,5 +41,6 @@ class OssResponse(BaseModel):
             ext1=view.ext1,
             service=view.service,
             create_by=serialize_long(view.create_by) if view.create_by is not None else None,
+            create_by_name=view.create_by_name,
             create_time=format_datetime(view.created_at),
         )

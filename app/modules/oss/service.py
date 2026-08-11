@@ -4,6 +4,9 @@ storage.py。
 `OssService` 管文件本身：上传、下载、列表、删除。`OssConfigService` 管"连哪个桶"那份配置。
 分开是因为两者的权限完全不同 —— 配置里有 AccessKey，不该跟着文件权限一起发出去。
 
+上传人的账号名在 user 上下文里，走它的用例入口（`UserService`）：审计列上留的是用户 id，
+列表要显示成人名。
+
 **上传和下载都走服务器中转**：文件先流过本进程，再进桶 / 再回客户端。好处是权限完全由这里
 说了算，代价是带宽和 worker 占用都算在服务端头上。前端直传那条路（后端签 URL、前端直接
 PUT 到桶）还没接，见 README。
@@ -15,7 +18,7 @@ PUT 到桶）还没接，见 README。
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 
@@ -45,6 +48,7 @@ from app.modules.oss.listing import OssConfigCriteria, OssCriteria
 from app.modules.oss.models import Oss, OssConfig
 from app.modules.oss.repository import OssConfigRepository, OssRepository
 from app.modules.oss.storage import OssStorageResolver
+from app.modules.user.service import UserService
 
 logger = structlog.get_logger(__name__)
 
@@ -75,6 +79,7 @@ class OssView:
     ext1: str | None
     service: str
     create_by: int | None
+    create_by_name: str
     created_at: datetime | None
 
 
@@ -130,7 +135,7 @@ def _ext1(*, size: int | None, content_type: str | None) -> str:
     return json.dumps({"fileSize": size, "contentType": content_type}, ensure_ascii=False)
 
 
-def _view(oss: Oss) -> OssView:
+def _view(oss: Oss, create_by_name: str) -> OssView:
     return OssView(
         id=oss.id,
         file_name=oss.file_name,
@@ -140,6 +145,7 @@ def _view(oss: Oss) -> OssView:
         ext1=oss.ext1,
         service=oss.service,
         create_by=oss.create_by,
+        create_by_name=create_by_name,
         created_at=oss.created_at,
     )
 
@@ -186,21 +192,20 @@ class OssService:
         session: AsyncSession,
         repository: OssRepository,
         resolver: OssStorageResolver,
+        users: UserService,
         *,
         max_upload_bytes: int,
     ) -> None:
         self._session = session
         self._repository = repository
         self._resolver = resolver
+        self._users = users
         self._max_upload_bytes = max_upload_bytes
 
     async def list_files(self, criteria: OssCriteria, page: PageWindow) -> PageResult[OssView]:
         """分页查文件。私有桶的行会带上临时访问地址。"""
         result = await self._repository.page(criteria, page)
-        return PageResult(
-            records=[await self._with_access_url(_view(row)) for row in result.records],
-            total=result.total,
-        )
+        return PageResult(records=await self._views(result.records), total=result.total)
 
     async def list_by_ids(self, oss_ids: Sequence[int]) -> list[OssView]:
         """按一串 id 取文件，对应 RuoYi 的 `/listByIds`。
@@ -208,12 +213,11 @@ class OssService:
         不存在的 id 直接跳过，不抛 404：这条接口是别的页面拿"某条业务记录关联的几个附件"用的，
         其中一个被删了不该让整个页面打不开。
         """
-        rows = await self._repository.find_by_ids(oss_ids)
-        return [await self._with_access_url(_view(row)) for row in rows]
+        return await self._views(await self._repository.find_by_ids(oss_ids))
 
     async def get(self, oss_id: int) -> OssView:
         """按 id 取一条文件记录，没有就抛 `OssNotFound`。"""
-        return await self._with_access_url(_view(await self._require(oss_id)))
+        return await self._single_view(await self._require(oss_id))
 
     async def upload(self, command: UploadCommand) -> OssView:
         """把文件传进默认存储并登记一条记录。一次调用一个事务。
@@ -247,7 +251,7 @@ class OssService:
         await self._session.refresh(oss)
 
         logger.info("文件已上传", oss_id=oss.id, object_key=key, service=oss.service)
-        return await self._with_access_url(_view(oss))
+        return await self._single_view(oss)
 
     async def open_download(self, oss_id: int) -> tuple[OssView, ObjectStream]:
         """打开一个文件往外读。调用方必须把流消费完，见 `ObjectStream`。
@@ -257,7 +261,8 @@ class OssService:
         """
         oss = await self._require(oss_id)
         storage = await self._resolver.of(oss.service)
-        return _view(oss), await storage.open(oss.file_name)
+        # 上传人留空：下载响应只用得到原始文件名，为每次下载多查一次用户表不值
+        return _view(oss, ""), await storage.open(oss.file_name)
 
     async def delete(self, oss_ids: Sequence[int]) -> None:
         """删一批文件，桶里和库里都删。一次调用一个事务。
@@ -288,6 +293,21 @@ class OssService:
         if oss is None:
             raise OssNotFound(oss_id)
         return oss
+
+    async def _views(self, rows: Collection[Oss]) -> list[OssView]:
+        """一次把上传人账号名查齐，不逐行去问。"""
+        names = await self._users.usernames_of(
+            {row.create_by for row in rows if row.create_by is not None}
+        )
+        return [
+            await self._with_access_url(
+                _view(row, names.get(row.create_by, "") if row.create_by is not None else "")
+            )
+            for row in rows
+        ]
+
+    async def _single_view(self, oss: Oss) -> OssView:
+        return (await self._views([oss]))[0]
 
     async def _with_access_url(self, view: OssView) -> OssView:
         """私有桶的文件把外链换成有时效的临时地址，对应 RuoYi 的 `matchingUrl`。

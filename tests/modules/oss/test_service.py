@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.pagination import PageWindow
@@ -24,6 +24,7 @@ from tests.modules.oss.conftest import (
     MAX_UPLOAD_BYTES,
     BytesSource,
     RecordingConnector,
+    a_user,
     an_oss,
     an_oss_config,
     store,
@@ -40,6 +41,21 @@ def an_upload(
 
 async def rows_in(session: AsyncSession) -> list[Oss]:
     return list((await session.scalars(select(Oss))).all())
+
+
+async def count_queries(session: AsyncSession, service: OssService, page: PageWindow) -> int:
+    """数一次 `list_files` 发了几条查询。"""
+    seen: list[object] = []
+
+    def record(context: object) -> None:
+        seen.append(context)
+
+    event.listen(session.sync_session, "do_orm_execute", record)
+    try:
+        await service.list_files(OssCriteria(), page)
+    finally:
+        event.remove(session.sync_session, "do_orm_execute", record)
+    return len(seen)
 
 
 async def test_an_upload_lands_in_the_default_bucket_and_gets_a_record(
@@ -209,3 +225,35 @@ async def test_list_by_ids_skips_the_ones_that_are_gone(
     views = await service.list_by_ids([1, 404])
 
     assert [view.id for view in views] == [1]
+
+
+async def test_the_list_shows_who_uploaded_each_file(
+    service: OssService, session: AsyncSession
+) -> None:
+    await store(session, a_user(1, "admin"), an_oss_config(1))
+    await store(session, an_oss(1, create_by=1), an_oss(2, create_by=None))
+
+    page = await service.list_files(OssCriteria(), PageWindow(1, 10))
+    named = [(view.id, view.create_by_name) for view in page.records]
+
+    # 定时任务和脚本写进来的文件没有操作人，那一列留空串，不留 null
+    assert named == [(1, "admin"), (2, "")]
+
+
+async def test_the_query_count_does_not_grow_with_the_page(
+    service: OssService, session: AsyncSession
+) -> None:
+    """逐行去查账号名的话，一页 10 条就多 10 次单行查询。RuoYi 的 @Translation 正是如此。
+
+    比的是两个页长的查询次数而不是一个固定值：固定值会被别处多出来的一条查询带崩，而这里
+    要守的是"次数跟行数无关"。
+    """
+    await store(session, a_user(1, "admin"), a_user(2, "alice"), an_oss_config(1))
+    await store(session, *(an_oss(index, create_by=1 + index % 2) for index in range(1, 6)))
+    # 先跑一次，把存储配置的缓存暖上，否则第一次会多一条查配置的
+    await service.list_files(OssCriteria(), PageWindow(1, 1))
+
+    one_row = await count_queries(session, service, PageWindow(1, 1))
+    five_rows = await count_queries(session, service, PageWindow(1, 10))
+
+    assert (one_row, five_rows) == (3, 3)  # count + 取这一页 + 一次把账号名查齐

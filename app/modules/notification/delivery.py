@@ -21,7 +21,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 
 import structlog
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.notification.channels.base import (
@@ -171,7 +171,7 @@ class DeliveryService:
         from app.modules.notification.constants import DeliveryState
 
         await self._session.execute(
-            NotifyDelivery.__table__.update()
+            update(NotifyDelivery)
             .where(NotifyDelivery.id == delivery.id)
             .values(state=DeliveryState.CANCELLED.value, last_error=reason, finish_time=_now())
         )

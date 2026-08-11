@@ -11,8 +11,9 @@ from __future__ import annotations
 
 from collections.abc import Collection
 from datetime import UTC, datetime
+from typing import Any
 
-from sqlalchemy import Select, case, func, or_, select, update
+from sqlalchemy import Insert, Select, case, func, or_, select, update
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -57,18 +58,23 @@ def _clamped(column, delta: int):
     return case((total < 0, 0), else_=total)
 
 
-def _on_conflict_nothing(session: AsyncSession, table, values: list[dict], index_elements):
+def _on_conflict_nothing(
+    session: AsyncSession,
+    table: type[Any],
+    values: list[dict[str, Any]],
+    index_elements: list[str],
+) -> Insert:
     """批量插入，主键/唯一键冲突就跳过。
 
     MySQL 用 ON DUPLICATE KEY UPDATE 写一个空操作，**不用 INSERT IGNORE**：后者会把字段
     截断、类型错误一起吞掉，只留下"没插进去"这个结果，而那两种是真 bug。
     """
     if session.bind is not None and session.bind.dialect.name == "sqlite":
-        stmt = sqlite_insert(table).values(values)
-        return stmt.on_conflict_do_nothing(index_elements=index_elements)
-    stmt = mysql_insert(table).values(values)
+        sqlite_stmt = sqlite_insert(table).values(values)
+        return sqlite_stmt.on_conflict_do_nothing(index_elements=index_elements)
+    mysql_stmt = mysql_insert(table).values(values)
     first = index_elements[0]
-    return stmt.on_duplicate_key_update({first: getattr(stmt.inserted, first)})
+    return mysql_stmt.on_duplicate_key_update({first: getattr(mysql_stmt.inserted, first)})
 
 
 # --- 收件箱 -----------------------------------------------------------------
@@ -599,7 +605,7 @@ class MsgRepository:
         self, user_id: int, msg_id: int, *, read: bool = False, dismissed: bool = False
     ) -> None:
         """惰性写全员公告的已读/移除态。只有用户真的操作过才插行。"""
-        values = {"user_id": user_id, "msg_id": msg_id}
+        values: dict[str, Any] = {"user_id": user_id, "msg_id": msg_id}
         if read:
             values["read_time"] = _now()
         if dismissed:
@@ -659,9 +665,10 @@ class TaskRepository:
         3 个任务，公告发 3 次 —— 而这个 bug 只出现在"改期"这条不常测的路径上。
         """
         payload = dict(task)
+        stmt: Insert
         if self._session.bind is not None and self._session.bind.dialect.name == "sqlite":
-            stmt = sqlite_insert(NotifyTask).values(payload)
-            stmt = stmt.on_conflict_do_update(
+            sqlite_stmt = sqlite_insert(NotifyTask).values(payload)
+            stmt = sqlite_stmt.on_conflict_do_update(
                 index_elements=["dedupe_key"],
                 set_={
                     "fire_at": payload["fire_at"],
@@ -673,10 +680,10 @@ class TaskRepository:
                 },
             )
         else:
-            stmt = mysql_insert(NotifyTask).values(payload)
-            stmt = stmt.on_duplicate_key_update(
-                fire_at=stmt.inserted.fire_at,
-                payload=stmt.inserted.payload,
+            mysql_stmt = mysql_insert(NotifyTask).values(payload)
+            stmt = mysql_stmt.on_duplicate_key_update(
+                fire_at=mysql_stmt.inserted.fire_at,
+                payload=mysql_stmt.inserted.payload,
                 state=TaskState.PENDING.value,
                 attempts=0,
                 locked_by=None,
@@ -922,15 +929,16 @@ class PreferenceRepository:
             "state": state,
             "updated_at": _now(),
         }
+        stmt: Insert
         if self._session.bind is not None and self._session.bind.dialect.name == "sqlite":
-            stmt = sqlite_insert(NotifyPreference).values(values)
-            stmt = stmt.on_conflict_do_update(
+            sqlite_stmt = sqlite_insert(NotifyPreference).values(values)
+            stmt = sqlite_stmt.on_conflict_do_update(
                 index_elements=["user_id", "intent", "channel"],
                 set_={"state": state, "updated_at": values["updated_at"]},
             )
         else:
-            stmt = mysql_insert(NotifyPreference).values(values)
-            stmt = stmt.on_duplicate_key_update(state=state, updated_at=values["updated_at"])
+            mysql_stmt = mysql_insert(NotifyPreference).values(values)
+            stmt = mysql_stmt.on_duplicate_key_update(state=state, updated_at=values["updated_at"])
         await self._session.execute(stmt)
 
 

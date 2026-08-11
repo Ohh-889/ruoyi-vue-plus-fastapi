@@ -34,6 +34,15 @@ class AuthSession(BaseModel):
     client_id: str | None = None
     client_key: str | None = None
     device_type: str | None = None
+    # 签发它的那个端配的两个会话时长，单位秒；`0` 表示不限，`None` 表示老会话、按全局配置算。
+    # 编解码见 `session/durations.py`。
+    #
+    # 闲置超时在这里再存一份，是因为校验令牌那条路只读得到本记录：为了判闲置去多读一次设备
+    # 记录，就是给每个请求加一次 redis。会话时长本身这条路上用不着，存它是为了让"从记录还原
+    # 出签发它的那个端"这件事是完整的（`service.py` 的 `_client_of`）——还原不出来就得靠调用
+    # 方补一个默认值，而那个位置上 None 的意思是"不限"，补错了就是一批永不过期的 key。
+    idle_timeout_seconds: int | None = None
+    session_ttl_seconds: int | None = None
     issued_at: datetime
     # 逻辑过期时间。key 自己的 TTL 比它长得多，理由见 repository.save。
     expires_at: datetime

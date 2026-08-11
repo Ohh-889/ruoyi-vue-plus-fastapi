@@ -73,6 +73,28 @@ HTTP 接口在 `api/v1/routes.py`，路径和 RuoYi 的 `/system/client` 一一�
 管理接口的 `ClientRecordNotFound` 就直说 404 了：那些接口只有超管进得来，含糊回一句只会让人
 以为自己删成功了。
 
+## 会话时长按端配
+
+`active_timeout` / `timeout` 两列决定这个端签出来的会话闲置多久算下线、最长能活多久，对应
+sa-token 的 `activeTimeout` / `timeout`。解读在 `Client` 的两个属性上：
+
+| 列 | 属性 | 管什么 | 种子值 |
+| --- | --- | --- | --- |
+| `active_timeout` | `Client.idle_timeout` | 闲置多久算下线 | 1800（30 分钟） |
+| `timeout` | `Client.session_ttl` | 整条会话最长活多久 | 604800（7 天） |
+
+**`-1` 和 `0` 都翻成 `None`，意思是不限。** `-1` 是这两列自己的约定（沿用 sa-token），`0` 一起
+归进来是因为照字面判成"闲置满 0 秒就超时"的话，这个端签出来的会话下一个请求就全掉线——那不会
+是任何人配 0 的本意。
+
+这两个值跟着 `AuthorizedClient` 交给 auth，由它在签发令牌时用（见那个模块 README 的"会话时长
+按端配"）。**给出去的是 `timedelta | None` 而不是原始秒数**：上面那条解读属于本模块，传秒数
+出去的话它迟早在调用方那边被重写一遍，而两边对 `-1` 理解不一致的后果是签出一批立刻失效、或者
+永不过期的令牌。
+
+改这两列**只对之后的新登录生效**，已经在线的会话不会中途换一套时长（sa-token 同理，时长是登录
+那一刻定下的）。要让所有人立刻按新值来，得把他们踢下线。
+
 ## 和 RuoYi 的差异
 
 - **列表不支持按客户端秘钥筛。** RuoYi 的 `buildQueryWrapper` 有这么一条等值条件，但管理页
@@ -87,9 +109,6 @@ HTTP 接口在 `api/v1/routes.py`，路径和 RuoYi 的 `/system/client` 一一�
 - **`client_secret` 从来没被校验过。** 表里存的是明文（`pc123` / `app123`），登录只认
   `client_id`，管理接口和导出文件也照原样把它交出去（和 RuoYi 的 SysClientVo 一致）。真正要用
   它得先定下这是哪一种协议（OAuth2 client credentials？签名？），并且不能明文存。
-- **`active_timeout` / `timeout` 两列没人读。** 接口收得下、存得进，但令牌有效期目前是全局配置
-  （`AUTH_ACCESS_TOKEN_EXPIRE_MINUTES` / `AUTH_REFRESH_TOKEN_EXPIRE_DAYS`），不按端区分。要按端
-  配，得让 auth 在签发时拿到这两个值。取值允许 -1（永不过期，沿用 sa-token 的约定），同样还没人读。
 - **`device_type` 没人读。** 在线会话列表（`auth/api/v1/schemas/user_online.py` 的
   `UserOnline.deviceType`）要显示它，现在填不出来：会话里没记是哪个端登的。
 - **停用或删除一个端不会立刻踢下线。** 登录时查一次，之后会话躺在 redis 里不再校验，续签也不查

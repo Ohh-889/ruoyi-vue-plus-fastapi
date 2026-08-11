@@ -21,6 +21,12 @@ JWT 签发出去就收不回来，要撤销仍然得在服务端存一份黑名�
 
 from app.modules.auth.session.auth_session import AuthSession
 from app.modules.auth.session.device_session import DeviceSession
+from app.modules.auth.session.durations import (
+    UNLIMITED,
+    SessionPolicy,
+    from_seconds,
+    to_seconds,
+)
 from app.modules.auth.session.issued_tokens import IssuedTokens
 from app.modules.auth.session.online_device import OnlineDevice
 from app.modules.auth.session.refresh_record import RefreshRecord
@@ -29,12 +35,16 @@ from app.modules.auth.session.tokens import SID_BYTES, TOKEN_BYTES, digest, new_
 __all__ = [
     "SID_BYTES",
     "TOKEN_BYTES",
+    "UNLIMITED",
     "AuthSession",
     "DeviceSession",
     "IssuedTokens",
     "OnlineDevice",
     "RefreshRecord",
+    "SessionPolicy",
     "digest",
+    "from_seconds",
     "new_sid",
     "new_token",
+    "to_seconds",
 ]

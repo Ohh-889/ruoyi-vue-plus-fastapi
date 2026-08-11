@@ -21,6 +21,10 @@ SID = "pc-device"
 USER_ID = 42
 TENANT_ID = "000000"
 
+# 这条会话最长能活多久，登录时由签发它的那个端决定（`sys_client.timeout`）。仓储不再自己
+# 读配置，所以每次签发都要给。和 `tokens` 那个 fixture 的兜底值一致。
+SESSION_TTL = timedelta(days=7)
+
 
 def a_session(
     expires_in: timedelta = timedelta(minutes=30),
@@ -52,7 +56,9 @@ def a_device(
     user_id: int = USER_ID,
     tenant_id: str = TENANT_ID,
     login_at: datetime | None = None,
+    idle_timeout_seconds: int | None = None,
 ) -> DeviceSession:
+    """默认不带闲置阈值（`None`），也就是加这个字段之前签发的老设备，按全局配置判。"""
     return DeviceSession(
         user_id=user_id,
         tenant_id=tenant_id,
@@ -60,6 +66,7 @@ def a_device(
         refresh_digest=refresh_digest,
         client_key="pc",
         device_type="pc",
+        idle_timeout_seconds=idle_timeout_seconds,
         ip="10.0.0.1",
         browser="Chrome",
         os="Mac OS X",
@@ -69,7 +76,7 @@ def a_device(
 
 async def save(tokens: TokenRepository, session: AuthSession | None = None) -> AuthSession:
     saved = session if session is not None else a_session()
-    await tokens.save(sid=SID, session=saved, record=a_record(), device=a_device())
+    await tokens.save(sid=SID, session=saved, record=a_record(), device=a_device(), ttl=SESSION_TTL)
     return saved
 
 
@@ -94,6 +101,7 @@ async def save_device(
             tenant_id=tenant_id,
             login_at=login_at,
         ),
+        ttl=SESSION_TTL,
     )
 
 
@@ -433,7 +441,7 @@ async def test_keeping_a_session_alive_reports_it_is_still_there(
     await save(tokens)
     await go_idle(raw, SID, minutes=10)
 
-    assert await idle_tokens.keep_alive(SID) is True
+    assert await idle_tokens.keep_alive(SID, idle_timeout=IDLE_TIMEOUT) is True
 
     assert await tokens.load(ACCESS_DIGEST) is not None
 
@@ -444,7 +452,7 @@ async def test_keeping_an_idle_session_alive_kills_it_instead(
     await save(tokens)
     await go_idle(raw, SID, minutes=20)
 
-    assert await idle_tokens.keep_alive(SID) is False
+    assert await idle_tokens.keep_alive(SID, idle_timeout=IDLE_TIMEOUT) is False
 
     assert await tokens.load(ACCESS_DIGEST) is None
     assert await tokens.list_devices(TENANT_ID, USER_ID) == []
@@ -457,7 +465,7 @@ async def test_a_long_lived_but_active_session_is_not_idle(
     await save_device(tokens, "pc", login_at=datetime.now(UTC) - timedelta(days=1))
     await go_idle(raw, "pc", minutes=1)
 
-    assert await idle_tokens.keep_alive("pc") is True
+    assert await idle_tokens.keep_alive("pc", idle_timeout=IDLE_TIMEOUT) is True
 
     assert [online.sid for online in await idle_tokens.list_devices(TENANT_ID, USER_ID)] == ["pc"]
 
@@ -499,6 +507,7 @@ async def test_rotating_a_live_device_swaps_its_tokens(tokens: TokenRepository) 
         session=a_session(refresh_digest=new_refresh),
         record=a_record(access_digest=new_access),
         device=a_device(access_digest=new_access, refresh_digest=new_refresh),
+        ttl=SESSION_TTL,
     )
 
     assert written is True
@@ -516,8 +525,121 @@ async def test_rotating_a_revoked_device_writes_nothing(tokens: TokenRepository)
         session=a_session(refresh_digest=new_refresh),
         record=a_record(access_digest=new_access),
         device=a_device(access_digest=new_access, refresh_digest=new_refresh),
+        ttl=SESSION_TTL,
     )
 
     assert written is False
     assert await tokens.load(new_access) is None
     assert await tokens.list_devices(TENANT_ID, USER_ID) == []
+
+
+# --- 按端配的时长 -----------------------------------------------------------
+
+
+async def test_a_client_that_never_expires_writes_keys_without_a_deadline(
+    tokens: TokenRepository, raw: FakeAsyncRedis
+) -> None:
+    """`sys_client.timeout = -1` 的端签出来的 key 一个期限都不带。
+
+    代价是它们不再自己回收，只能靠登出、踢人和闲置超时清掉——这条写在 `save` 的 docstring 上。
+    """
+    await tokens.save(sid=SID, session=a_session(), record=a_record(), device=a_device(), ttl=None)
+
+    for key in await raw.keys("*"):
+        assert await raw.ttl(key) == -1
+
+
+async def test_a_short_lived_client_does_not_cut_the_index_short(
+    tokens: TokenRepository, raw: FakeAsyncRedis
+) -> None:
+    """两份在线索引是一个账号所有设备共用的，所以只延长、不缩短。
+
+    缩短的话，一次一小时的登录会把整份索引的寿命拉到一小时，那些还能活七天的设备就跟着从
+    在线列表里消失了——设备 key 还在，人还登着，列表上却看不见也踢不掉。
+    """
+    await save_device(tokens, "pc")
+    index = f"{PREFIX}:global:auth:online:user:{TENANT_ID}:{USER_ID}"
+    assert await raw.ttl(index) > timedelta(days=6).total_seconds()
+
+    await tokens.save(
+        sid="kiosk",
+        session=a_session(sid="kiosk", refresh_digest="r-kiosk"),
+        record=a_record(sid="kiosk", access_digest="a-kiosk"),
+        device=a_device(access_digest="a-kiosk", refresh_digest="r-kiosk"),
+        ttl=timedelta(hours=1),
+    )
+
+    assert await raw.ttl(index) > timedelta(days=6).total_seconds()
+
+
+async def test_a_client_that_never_expires_clears_the_index_deadline(
+    tokens: TokenRepository, raw: FakeAsyncRedis
+) -> None:
+    """同上的极端一档：不限期限的设备进来之后，索引也不能到点就整份消失。"""
+    await save_device(tokens, "pc")
+    index = f"{PREFIX}:global:auth:online:user:{TENANT_ID}:{USER_ID}"
+
+    await tokens.save(
+        sid="forever",
+        session=a_session(sid="forever", refresh_digest="r-forever"),
+        record=a_record(sid="forever", access_digest="a-forever"),
+        device=a_device(access_digest="a-forever", refresh_digest="r-forever"),
+        ttl=None,
+    )
+
+    assert await raw.ttl(index) == -1
+
+
+async def test_each_device_is_judged_idle_by_its_own_client(
+    idle_tokens: TokenRepository, raw: FakeAsyncRedis
+) -> None:
+    """一份列表里混着不同的端，闲置阈值各按各的算，不是整份用同一个。"""
+    strict = a_device(
+        access_digest="a-strict", refresh_digest="r-strict", idle_timeout_seconds=5 * 60
+    )
+    relaxed = a_device(
+        access_digest="a-relaxed", refresh_digest="r-relaxed", idle_timeout_seconds=8 * 60 * 60
+    )
+    for sid, device in (("strict", strict), ("relaxed", relaxed)):
+        await idle_tokens.save(
+            sid=sid,
+            session=a_session(sid=sid, refresh_digest=device.refresh_digest),
+            record=a_record(sid=sid, access_digest=device.access_digest),
+            device=device,
+            ttl=SESSION_TTL,
+        )
+        await go_idle(raw, sid, minutes=30)
+
+    devices = await idle_tokens.list_devices(TENANT_ID, USER_ID)
+
+    assert [online.sid for online in devices] == ["relaxed"]
+
+
+async def test_a_device_that_never_goes_idle_outlives_the_global_threshold(
+    idle_tokens: TokenRepository, raw: FakeAsyncRedis
+) -> None:
+    """`0` 是那个端明确配的"不限"，压过仓储上那个全局兜底值。
+
+    它和 `None` 必须分得开：后者才是"这条记录是加字段之前写的，按全局配置算"。
+    """
+    await idle_tokens.save(
+        sid=SID,
+        session=a_session(),
+        record=a_record(),
+        device=a_device(idle_timeout_seconds=0),
+        ttl=SESSION_TTL,
+    )
+    await go_idle(raw, SID, minutes=600)
+
+    assert [online.sid for online in await idle_tokens.list_devices(TENANT_ID, USER_ID)] == [SID]
+
+
+async def test_an_older_device_without_a_threshold_falls_back_to_the_global_one(
+    tokens: TokenRepository, idle_tokens: TokenRepository, raw: FakeAsyncRedis
+) -> None:
+    """加这个字段之前签发的设备记录里是 None，那批会话仍然按全局配置判。"""
+    await save(tokens)
+    assert (await tokens.load_device(SID)) is not None
+    await go_idle(raw, SID, minutes=20)
+
+    assert await idle_tokens.list_devices(TENANT_ID, USER_ID) == []

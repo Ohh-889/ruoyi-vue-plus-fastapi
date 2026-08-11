@@ -238,9 +238,24 @@ class FakeSmsCodeService:
 
 
 class FakeClientService:
-    def __init__(self, error: Exception | None = None, *, device_type: str = "pc") -> None:
+    """默认那个端配的时长和全局配置一致（`sys_client` 的种子里 timeout 就是 7 天）。
+
+    两个 `None` 在 `AuthorizedClient` 上的意思是"这个端配的就是不限"，不是"没配"，所以要
+    的是按端配时长的测试自己传值进来，别指望默认值。
+    """
+
+    def __init__(
+        self,
+        error: Exception | None = None,
+        *,
+        device_type: str = "pc",
+        idle_timeout: timedelta | None = None,
+        session_ttl: timedelta | None = timedelta(days=7),
+    ) -> None:
         self.error = error
         self.device_type = device_type
+        self.idle_timeout = idle_timeout
+        self.session_ttl = session_ttl
         self.calls: list[tuple[str, str]] = []
 
     async def ensure_grant_allowed(self, client_id: str, grant_type: str) -> AuthorizedClient:
@@ -248,7 +263,11 @@ class FakeClientService:
         if self.error is not None:
             raise self.error
         return AuthorizedClient(
-            client_id=client_id, client_key=self.device_type, device_type=self.device_type
+            client_id=client_id,
+            client_key=self.device_type,
+            device_type=self.device_type,
+            idle_timeout=self.idle_timeout,
+            session_ttl=self.session_ttl,
         )
 
 

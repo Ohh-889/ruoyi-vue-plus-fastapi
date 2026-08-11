@@ -35,7 +35,13 @@ from datetime import UTC, datetime, timedelta
 from app.infra.redis import PrefixedRedis
 from app.infra.redis.decoding import as_str, as_str_list
 from app.modules.auth.constants import KEY_NAMESPACE
-from app.modules.auth.session import AuthSession, DeviceSession, OnlineDevice, RefreshRecord
+from app.modules.auth.session import (
+    AuthSession,
+    DeviceSession,
+    OnlineDevice,
+    RefreshRecord,
+    from_seconds,
+)
 
 # 签发一对令牌：六个 key 一起写，要么全写要么一个都不写。
 #
@@ -47,18 +53,43 @@ from app.modules.auth.session import AuthSession, DeviceSession, OnlineDevice, R
 # ARGV: 三个 JSON、TTL 秒数、登录时间（score）、sid、要不要求设备已存在、活跃时间初值
 #
 # 活跃时间用 SET 而不是 SETNX：续签也走这段脚本，它该把这台设备的活跃时间刷新成此刻。
+#
+# TTL 传 0 表示这个端配的是"永不过期"（`sys_client.timeout` 为 -1）。这时 SET 不带 EX，
+# 顺带把 key 上可能残留的期限清掉——同一个 sid 上一次续签可能是在改配置之前签的。
+#
+# 两份索引是一个账号所有设备共用的，所以只延长、不缩短（`keep`）。各端时长不同之后，
+# 一次一小时的登录会把整份索引的寿命拉到一小时，那些还能活七天的设备就跟着从在线列表里
+# 消失了——设备 key 还在，人还登着，列表上却看不见也踢不掉。期限要在 ZADD 之前读：ZADD
+# 建出来的新 key 本来就没有期限，读晚了和"配了永不过期"分不开。
 _ISSUE_LUA = """
 if ARGV[7] == '1' and redis.call('EXISTS', KEYS[1]) == 0 then
   return 0
 end
-redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[4])
-redis.call('SET', KEYS[2], ARGV[2], 'EX', ARGV[4])
-redis.call('SET', KEYS[3], ARGV[3], 'EX', ARGV[4])
+local ttl = tonumber(ARGV[4])
+local function put(key, value)
+  if ttl > 0 then
+    redis.call('SET', key, value, 'EX', ttl)
+  else
+    redis.call('SET', key, value)
+  end
+end
+local function keep(key, prior)
+  if ttl <= 0 then
+    redis.call('PERSIST', key)
+  elseif prior == -2 or (prior >= 0 and ttl > prior) then
+    redis.call('EXPIRE', key, ttl)
+  end
+end
+local user_ttl = redis.call('TTL', KEYS[4])
+local tenant_ttl = redis.call('TTL', KEYS[5])
+put(KEYS[1], ARGV[1])
+put(KEYS[2], ARGV[2])
+put(KEYS[3], ARGV[3])
 redis.call('ZADD', KEYS[4], ARGV[5], ARGV[6])
-redis.call('EXPIRE', KEYS[4], ARGV[4])
+keep(KEYS[4], user_ttl)
 redis.call('ZADD', KEYS[5], ARGV[5], ARGV[6])
-redis.call('EXPIRE', KEYS[5], ARGV[4])
-redis.call('SET', KEYS[6], ARGV[8], 'EX', ARGV[4])
+keep(KEYS[5], tenant_ttl)
+put(KEYS[6], ARGV[8])
 return 1
 """
 
@@ -79,36 +110,71 @@ class TokenRepository:
 
     @property
     def refresh_ttl(self) -> timedelta:
-        """刷新令牌能活多久。登录响应要把它告诉客户端，所以得读得出来。
+        """没有按端配时，刷新令牌能活多久。
 
         暴露出去而不是让用例自己也配一份，是为了让它只有一个值：两处各读一次配置的话，
         改了其中一处，响应里报的有效期就和 key 真正的过期时间对不上，而且不会有人发现。
+
+        它现在是**兜底值**：这个端在 `sys_client.timeout` 上配了什么，由用例读出来按次传进
+        `save` / `rotate`。走到这个兜底的只有两种情况——那一列配成了不限，或者会话是加这个
+        字段之前签发的。
         """
         return self._refresh_ttl
+
+    @property
+    def idle_timeout(self) -> timedelta | None:
+        """没有按端配时，闲置多久算下线。`None` 表示不判。
+
+        和 `refresh_ttl` 同理，是 `sys_client.active_timeout` 的兜底值。用例读会话上存的那一
+        份传进 `keep_alive`，只有老会话回落到这里。
+        """
+        return self._idle_timeout
 
     # --- 签发 ---------------------------------------------------------------
 
     async def save(
-        self, *, sid: str, session: AuthSession, record: RefreshRecord, device: DeviceSession
+        self,
+        *,
+        sid: str,
+        session: AuthSession,
+        record: RefreshRecord,
+        device: DeviceSession,
+        ttl: timedelta | None,
     ) -> None:
         """登录：开一台新设备，写下这对令牌。
 
-        访问令牌的 key 按刷新令牌的时长过期，不按它自己那个短得多的有效期。到期就消失的话，
+        `ttl` 是这条会话最长能活多久，由签发它的那个端决定（`sys_client.timeout`）。
+        `None` 表示那个端配的是不限，此时六个 key 都不带期限——**它们不再自己回收**，只能
+        靠登出、踢人和闲置超时清掉。
+
+        必传，没有"不传就按全局算"这一档：`None` 已经占着"不限"的意思，再让它兼任"我没
+        想好"，配漏了的调用方会拿到一批永不过期的 key，而且要等 redis 涨起来才发现。兜底
+        值读 `refresh_ttl`，回落由调用方显式做。
+
+        访问令牌的 key 按这个时长过期，不按它自己那个短得多的有效期。到期就消失的话，
         "令牌过期了"和"这张令牌根本没存在过"在读的时候完全一样，而前端要按这两种分岔：过期
         去续签（9999），不认识就跳登录页（8888）。所以真正的过期时间写在值里
         （`AuthSession.expires_at`），key 的 TTL 只负责兜底回收。
         """
-        await self._issue(sid, session, record, device, require_device=False)
+        await self._issue(sid, session, record, device, require_device=False, ttl=ttl)
 
     async def rotate(
-        self, *, sid: str, session: AuthSession, record: RefreshRecord, device: DeviceSession
+        self,
+        *,
+        sid: str,
+        session: AuthSession,
+        record: RefreshRecord,
+        device: DeviceSession,
+        ttl: timedelta | None,
     ) -> bool:
         """续签：把这台设备手里的令牌换成新的一对。设备已经被踢掉时一个 key 都不写，返回 False。
 
         少了这道判断，"秒踢"会被续签绕过去：被踢的那台手里还有一张没作废的刷新令牌，拿它
         换一对新的就复活了。
+
+        `ttl` 同 `save`，续签沿用这台设备登录时定下的那一份。
         """
-        return await self._issue(sid, session, record, device, require_device=True)
+        return await self._issue(sid, session, record, device, require_device=True, ttl=ttl)
 
     async def _issue(
         self,
@@ -118,8 +184,10 @@ class TokenRepository:
         device: DeviceSession,
         *,
         require_device: bool,
+        ttl: timedelta | None,
     ) -> bool:
-        ttl = int(self._refresh_ttl.total_seconds())
+        # 不限（None）在脚本里是 0，那边靠 <= 0 认。
+        seconds = int(ttl.total_seconds()) if ttl is not None else 0
         written = await self._redis.eval(
             _ISSUE_LUA,
             6,
@@ -132,7 +200,7 @@ class TokenRepository:
             device.model_dump_json(),
             record.model_dump_json(),
             session.model_dump_json(),
-            ttl,
+            seconds,
             device.login_at.timestamp(),
             sid,
             "1" if require_device else "0",
@@ -183,7 +251,7 @@ class TokenRepository:
         """读一台设备当前的状态，已经下线返回 None。续签时用它把描述信息带到新令牌上。"""
         return await self._redis.get_model(self._device_key(sid), DeviceSession)
 
-    async def keep_alive(self, sid: str) -> bool:
+    async def keep_alive(self, sid: str, *, idle_timeout: timedelta | None) -> bool:
         """记一次活跃，顺便回答这台设备还算不算在线。闲置超时的返回 False，并当场作废。
 
         开了 `AUTH_TRACK_LAST_SEEN` 时每个请求都会走这里。用 XX 只写已存在的 key，初值在
@@ -192,6 +260,10 @@ class TokenRepository:
 
         带 GET 一条命令拿到旧值再写新值：闲置判定要的正是"这次之前多久没动过"，分成 GET +
         SET 两条的话每个请求都要多跑一次往返。
+
+        `idle_timeout` 是签发这条会话的那个端配的阈值（`sys_client.active_timeout`），
+        `None` 表示不判。必传的理由同 `save` 的 `ttl`：调用方手里的会话记录才知道它是多少，
+        这一层只有全局兜底值，让它兜底等于把按端配的阈值悄悄忽略掉。
         """
         previous = as_str(
             await self._redis.set(
@@ -201,10 +273,10 @@ class TokenRepository:
         # 读不到旧值就是这台设备已经不在了（被踢掉或到期），判它闲置没有意义 —— 调用方手里
         # 那张令牌在校验时就过不去。列表那条路遇到同样的情况会退回登录时间，因为它看得到
         # 设备记录还在不在，这里看不到。
-        if self._idle_timeout is None or previous is None:
+        if idle_timeout is None or previous is None:
             return True
 
-        if datetime.now(UTC) - datetime.fromisoformat(previous) <= self._idle_timeout:
+        if datetime.now(UTC) - datetime.fromisoformat(previous) <= idle_timeout:
             return True
 
         await self._forget_sid(sid)
@@ -227,16 +299,20 @@ class TokenRepository:
         return await self._read_index(self._tenant_key(tenant_id))
 
     def _is_idle(self, online: OnlineDevice) -> bool:
-        """这台设备是不是已经闲置超时。没配 `AUTH_IDLE_TIMEOUT_MINUTES` 时永远不是。
+        """这台设备是不是已经闲置超时。阈值按签发它的那个端算。
+
+        每台设备各判各的：一份租户在线列表里混着 PC、App、小程序，它们的
+        `sys_client.active_timeout` 可以配得完全不一样。
 
         活跃时间的初值在签发令牌时就写下了，正常总读得到；万一没有（key 被人工删过），拿
         登录时间兜底 —— 判成"从登录起就没动过"，比当成永远活跃安全。
         """
-        if self._idle_timeout is None:
+        idle_timeout = from_seconds(online.device.idle_timeout_seconds, self._idle_timeout)
+        if idle_timeout is None:
             return False
 
         last_seen = online.last_seen or online.device.login_at
-        return datetime.now(UTC) - last_seen > self._idle_timeout
+        return datetime.now(UTC) - last_seen > idle_timeout
 
     async def _read_index(self, index_key: str) -> list[OnlineDevice]:
         """按索引读出还活着的设备，顺手清掉脏 sid 和闲置超时的会话。

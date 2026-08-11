@@ -1393,11 +1393,16 @@ CPU 活（约 1ms/张），接上限流设施后要补。细节见 `app/modules/
 | 配置项 | 默认 | 说明 |
 | --- | --- | --- |
 | `AUTH_ACCESS_TOKEN_EXPIRE_MINUTES` | `30` | 访问令牌有效期。前端到期自动续签，用户无感 |
-| `AUTH_REFRESH_TOKEN_EXPIRE_DAYS` | `7` | 多久不打开系统要重新输密码。续签会换发新的，活跃用户不受影响 |
+| `AUTH_REFRESH_TOKEN_EXPIRE_DAYS` | `7` | 多久不打开系统要重新输密码。**兜底值**，实际按 `sys_client.timeout` |
 | `AUTH_MAX_DEVICES` | `0` | 一个账号最多同时登几台，超了挤掉最早的。`0` 不限，`1` 就是"顶号" |
 | `AUTH_EXCLUSIVE_DEVICE_TYPE` | `false` | 同端互斥：同一种 `deviceType` 上新登录顶掉旧的，手机和电脑并存 |
 | `AUTH_TRACK_LAST_SEEN` | `true` | 在线列表显示"最近活跃时间"。**开着时每个鉴权请求多写一次 redis** |
-| `AUTH_IDLE_TIMEOUT_MINUTES` | `0` | 闲置多久算下线，`0` 不判。开了要同时开 `AUTH_TRACK_LAST_SEEN`，否则启动报错 |
+| `AUTH_IDLE_TIMEOUT_MINUTES` | `0` | 闲置多久算下线。**兜底值**，实际按 `sys_client.active_timeout`（种子 30 分钟） |
+
+**会话时长按端配。** 闲置超时和整条会话的寿命读的是 `sys_client` 上的 `active_timeout` /
+`timeout`（对应 sa-token 的 `activeTimeout` / `timeout`，`-1` 表示不限），上面那两个环境变量
+只在拿不到端时兜底。要改这两个时长，改的是客户端管理里的那一行，不是环境变量；改完只对之后的
+**新登录**生效。访问令牌的有效期没有对应的列，仍然是全局的。
 
 令牌是随机串不是 JWT，服务端存着才算数，所以登出和封号删一个 key 就立刻生效；redis 里存的
 是它的 sha256，dump 出去也登不进来。刷新令牌一次性，用过即作废并连带作废旧的访问令牌。

@@ -6,6 +6,8 @@ test_admin_service.py。
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -156,3 +158,29 @@ async def test_the_export_walks_every_page(service: ClientService, session: Asyn
     pages = [page async for page in service.iter_export_pages(ClientCriteria(), size=1)]
 
     assert [[view.client_key for view in page] for page in pages] == [["pc"], ["app"]]
+
+
+async def test_the_authorized_client_carries_the_session_timeouts(
+    service: ClientService, session: AsyncSession
+) -> None:
+    """签发令牌的人要按这两列定时长，取不到就只能退回全局配置——那两列也就白配了。"""
+    session.add(make_client(active_timeout=900, timeout=3600))
+    await session.commit()
+
+    client = await service.ensure_grant_allowed(PC_CLIENT_ID, "password")
+
+    assert client.idle_timeout == timedelta(minutes=15)
+    assert client.session_ttl == timedelta(hours=1)
+
+
+async def test_a_client_that_never_expires_says_so_with_none(
+    service: ClientService, session: AsyncSession
+) -> None:
+    """-1 要一路传成 None，中途变回 0 秒就是签出一批立刻失效的令牌。"""
+    session.add(make_client(active_timeout=-1, timeout=-1))
+    await session.commit()
+
+    client = await service.ensure_grant_allowed(PC_CLIENT_ID, "password")
+
+    assert client.idle_timeout is None
+    assert client.session_ttl is None

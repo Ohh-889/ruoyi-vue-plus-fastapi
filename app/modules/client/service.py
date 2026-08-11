@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
+from datetime import timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -41,13 +42,24 @@ from app.shared.enums import Status
 class AuthorizedClient:
     """一个已经过校验的端，是本模块给外部模块的契约。
 
-    只有身份，没有 client_secret，也没有状态字段。给出去实体的话，调用方迟早会自己判
+    身份加会话时长，没有 client_secret，也没有状态字段。给出去实体的话，调用方迟早会自己判
     `status`，那条规则就散到模块外面去了。
+
+    时长两项在这里，是因为签发令牌的人必须知道这个端配的是多久，而 `active_timeout` /
+    `timeout` 两列上"-1 和 0 都算不限"的解读属于本模块（见 `Client` 上那两个属性）。
+    传原始秒数出去的话，那条解读迟早在调用方那边被重写一遍。
+
+    两项都没有默认值，构造时必须写出来：`None` 在这里的意思是"这个端配的就是不限"，给了
+    默认值之后，"忘了填"和"配了不限"长得一模一样，而后者签出来的是一批永不过期的 redis key。
     """
 
     client_id: str
     client_key: str | None
     device_type: str | None
+    # 闲置多久算下线，None 表示不判
+    idle_timeout: timedelta | None
+    # 整条会话最长活多久，None 表示不设上限
+    session_ttl: timedelta | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,8 +144,8 @@ class ClientService:
         放在校验账号密码之前：一个没登记的端或者停掉的端，密码对不对都不该让它登进来，
         更不该让它拿登录接口去试密码。
 
-        通过时返回这个端是谁。调用方要拿 client_key / device_type 记进登录日志和在线会话，
-        单独再查一次是同一行数据。
+        通过时返回这个端是谁，外加它配的会话时长。调用方要拿 client_key / device_type 记进
+        登录日志和在线会话，拿两个时长去签令牌，单独再查一次是同一行数据。
         """
         client = await self._repository.find_by_client_id(client_id)
         if client is None:
@@ -144,6 +156,8 @@ class ClientService:
             client_id=client_id,
             client_key=client.client_key,
             device_type=client.device_type,
+            idle_timeout=client.idle_timeout,
+            session_ttl=client.session_ttl,
         )
 
     async def list_clients(

@@ -6,6 +6,8 @@ client_secret 如何校验、client_id 如何生成，仍然属于后续的客�
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 from sqlalchemy import BigInteger, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -53,6 +55,31 @@ class Client(SoftDeleteMixin, AuditedBase):
         server_default=Status.NORMAL.value,
         comment="状态（0正常 1停用）",
     )
+
+    @property
+    def idle_timeout(self) -> timedelta | None:
+        """这个端签出来的会话，闲置多久算下线。`None` 表示不判。
+
+        对应 sa-token 的 `activeTimeout`，也就是全局的 `AUTH_IDLE_TIMEOUT_MINUTES` 按端配的
+        那一份。
+
+        `-1` 是这一列约定的"永不过期"（`MIN_TIMEOUT_SECONDS`），对一个闲置阈值来说就是不判。
+        `0` 一起归到这里：照字面判成"闲置满 0 秒就超时"的话，这个端签出来的会话下一个请求
+        就全掉线，那不会是任何人配 0 的本意。
+        """
+        return timedelta(seconds=self.active_timeout) if self.active_timeout > 0 else None
+
+    @property
+    def session_ttl(self) -> timedelta | None:
+        """这个端签出来的会话最长能活多久，`None` 表示不设上限。
+
+        对应 sa-token 的 `timeout`。这里一条会话的寿命就是刷新令牌的寿命——访问令牌到期能
+        续签，续不动了才要重新登录——所以它配的是刷新令牌那一档，不是访问令牌。
+
+        `-1` / `0` 的解读同 `idle_timeout`。**不设上限的代价是那几个 key 不再自己回收**，
+        只能靠登出和踢人清，见 `TokenRepository._issue`。
+        """
+        return timedelta(seconds=self.timeout) if self.timeout > 0 else None
 
     @property
     def grant_types(self) -> list[str]:

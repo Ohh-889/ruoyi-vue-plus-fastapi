@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pytest
 
 from app.modules.client.exceptions import ClientDisabled, GrantTypeNotAllowed
@@ -64,3 +66,39 @@ def test_a_wrong_grant_type_wins_over_being_disabled() -> None:
     """两条都不满足时报没开通，和 RuoYi 的顺序一致。"""
     with pytest.raises(GrantTypeNotAllowed):
         make_client(status=Status.DISABLED).ensure_grant_allowed("sms")
+
+
+# --- 会话时长 ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("stored", "expected"),
+    [
+        (1800, timedelta(minutes=30)),
+        (60, timedelta(minutes=1)),
+        # -1 是这两列约定的"永不过期"，对一个闲置阈值来说就是不判
+        (-1, None),
+        # 0 一起归到不判：照字面判成"闲置满 0 秒就超时"的话，这个端签出来的会话下一个请求
+        # 就全掉线
+        (0, None),
+    ],
+)
+def test_the_active_timeout_column_becomes_an_idle_threshold(
+    stored: int, expected: timedelta | None
+) -> None:
+    assert make_client(active_timeout=stored).idle_timeout == expected
+
+
+@pytest.mark.parametrize(
+    ("stored", "expected"),
+    [
+        (7 * 24 * 60 * 60, timedelta(days=7)),
+        (3600, timedelta(hours=1)),
+        (-1, None),
+        (0, None),
+    ],
+)
+def test_the_timeout_column_becomes_a_session_lifetime(
+    stored: int, expected: timedelta | None
+) -> None:
+    assert make_client(timeout=stored).session_ttl == expected

@@ -1098,14 +1098,24 @@ IDLE_TIMEOUT = timedelta(minutes=15)
 def make_idle_service(
     users: FakeUserService, tenants: FakeTenantService, redis: FakePrefixedRedis
 ) -> AuthService:
-    """配了闲置超时的一套。仓储自己重建一份，`tokens` 那个 fixture 没开这个开关。"""
+    """配了闲置超时的一套。仓储自己重建一份，`tokens` 那个 fixture 没开这个开关。
+
+    阈值两处都要给：仓储那一份是兜底，只对加这个字段之前签发的老会话生效；新签的会话认的
+    是签发它的那个端配的那一份（`sys_client.active_timeout`），所以假客户端也得配上。
+    """
     tokens = TokenRepository(
         redis,
         refresh_ttl=timedelta(days=7),
         access_ttl=timedelta(minutes=30),
         idle_timeout=IDLE_TIMEOUT,
     )
-    return make_service(users, tenants, FakeCaptchaService(enabled=False), tokens)
+    return make_service(
+        users,
+        tenants,
+        FakeCaptchaService(enabled=False),
+        tokens,
+        clients=FakeClientService(idle_timeout=IDLE_TIMEOUT),
+    )
 
 
 async def go_idle(raw: FakeAsyncRedis, sid: str, *, minutes: int) -> None:
@@ -1333,3 +1343,145 @@ async def test_device_types_coexist_when_exclusivity_is_off(service: AuthService
 
     assert (await service.resolve(first.access_token)).user_id == ALICE.id
     assert (await service.resolve(second.access_token)).user_id == ALICE.id
+
+
+# --- 按端配的会话时长 -------------------------------------------------------
+#
+# `sys_client` 的 active_timeout / timeout 决定这个端签出来的会话闲置多久算下线、最长活
+# 多久。这一组盯的就是那两列真的被读了——它们在很长一段时间里是能改能导出、但没人读的。
+
+
+async def test_the_client_decides_how_long_the_session_lives(
+    users: FakeUserService, tenants: FakeTenantService, tokens: TokenRepository
+) -> None:
+    """报出去的刷新令牌有效期跟着 `sys_client.timeout` 走，不是全局那个 7 天。"""
+    service = make_service(
+        users,
+        tenants,
+        FakeCaptchaService(enabled=False),
+        tokens,
+        clients=FakeClientService(session_ttl=timedelta(hours=2)),
+    )
+
+    token = await service.login(a_login())
+
+    assert token.refresh_expires_in == 7200
+
+
+async def test_a_client_that_never_expires_reports_minus_one(
+    users: FakeUserService, tenants: FakeTenantService, tokens: TokenRepository
+) -> None:
+    """`timeout = -1` 的端签出来的会话不设上限，跟着那一列和 sa-token 的约定报 -1。
+
+    报 0 的话客户端拿它算下一次续签的时刻，算出来就是现在。
+    """
+    service = make_service(
+        users,
+        tenants,
+        FakeCaptchaService(enabled=False),
+        tokens,
+        clients=FakeClientService(session_ttl=None),
+    )
+
+    token = await service.login(a_login())
+
+    assert token.refresh_expires_in == -1
+
+
+async def test_a_session_shorter_than_the_access_token_shortens_it_too(
+    users: FakeUserService, tenants: FakeTenantService, tokens: TokenRepository
+) -> None:
+    """端把 timeout 配得比访问令牌有效期还短时，访问令牌跟着缩短。
+
+    不缩的话，装着会话的那个 key 会先于 `expires_at` 消失，而"过期"和"不认识"在前端是相反
+    的两条路（9999 去续签、8888 跳登录页）；报出去的 expiresIn 也会是一个会话活不到的数字。
+    """
+    service = make_service(
+        users,
+        tenants,
+        FakeCaptchaService(enabled=False),
+        tokens,
+        access_ttl=timedelta(minutes=30),
+        clients=FakeClientService(session_ttl=timedelta(minutes=5)),
+    )
+
+    token = await service.login(a_login())
+
+    assert token.expires_in == 300
+
+
+async def test_the_client_decides_when_a_session_counts_as_idle(
+    users: FakeUserService,
+    tenants: FakeTenantService,
+    redis: FakePrefixedRedis,
+    raw: FakeAsyncRedis,
+) -> None:
+    """闲置阈值来自 `sys_client.active_timeout`，全局那个开关关着也照判。
+
+    全局那一份靠 `Settings` 的 validator 在启动时挡住"配了阈值却没开活跃时间记录"，按端配
+    的挡不住——值在库里，起服务的时候还没人读它。所以这条路必须自己把活跃时间写下来。
+    """
+    tokens = TokenRepository(redis, refresh_ttl=timedelta(days=7), access_ttl=timedelta(minutes=30))
+    service = make_service(
+        users,
+        tenants,
+        FakeCaptchaService(enabled=False),
+        tokens,
+        clients=FakeClientService(idle_timeout=timedelta(minutes=15)),
+        track_last_seen=False,
+    )
+    token = await service.login(a_login())
+    sid = (await service.resolve(token.access_token)).sid
+
+    await go_idle(raw, sid, minutes=20)
+
+    with pytest.raises(SessionIdle):
+        await service.resolve(token.access_token)
+
+
+async def test_a_client_that_never_goes_idle_survives_the_global_threshold(
+    users: FakeUserService,
+    tenants: FakeTenantService,
+    redis: FakePrefixedRedis,
+    raw: FakeAsyncRedis,
+) -> None:
+    """端配了"永不闲置超时"就压过全局阈值，否则那一列的 -1 等于没写。"""
+    tokens = TokenRepository(
+        redis,
+        refresh_ttl=timedelta(days=7),
+        access_ttl=timedelta(minutes=30),
+        idle_timeout=IDLE_TIMEOUT,
+    )
+    service = make_service(
+        users,
+        tenants,
+        FakeCaptchaService(enabled=False),
+        tokens,
+        clients=FakeClientService(idle_timeout=None),
+    )
+    token = await service.login(a_login())
+    sid = (await service.resolve(token.access_token)).sid
+
+    await go_idle(raw, sid, minutes=120)
+
+    assert await service.resolve(token.access_token) is not None
+
+
+async def test_changing_the_client_does_not_retime_sessions_already_online(
+    users: FakeUserService, tenants: FakeTenantService, tokens: TokenRepository
+) -> None:
+    """时长是登录那一刻定下的，续签沿用它，不回头查 sys_client。
+
+    续签请求里没有 clientId，而且改那两列只该对之后的新登录生效——已经在线的会话不该中途
+    换一套时长。sa-token 同理。
+    """
+    clients = FakeClientService(session_ttl=timedelta(hours=2))
+    service = make_service(
+        users, tenants, FakeCaptchaService(enabled=False), tokens, clients=clients
+    )
+    token = await service.login(a_login())
+
+    clients.session_ttl = timedelta(days=30)
+    renewed = await service.refresh(token.refresh_token)
+
+    assert renewed.refresh_expires_in == 7200

@@ -34,7 +34,9 @@
   // 否则没打开的文件出了问题要等 CI 才知道。代价是首次分析要跑全量(638 个文件)。
   "mypy-type-checker.reportingScope": "workspace",
 
-  // 配合 workspace 用:走 dmypy 守护进程,只重算受影响的部分,
-  // 不然每次保存都全量重跑,大项目上会卡。
-  "mypy-type-checker.preferDaemon": true
+  // 别改回 true。扩展 2026.6.0 走 dmypy 那条分支时会读 settings["daemonStatusFile"],
+  // 而它组装发给服务器的 settings 时不带这个 key,开着就是每次 lint 抛 KeyError,
+  // 一条诊断都出不来,自己在这里补上那个配置项也没用,组装器根本不读它。
+  // 守护进程也不是非有不可:全量 638 个文件热缓存跑完 0.8 秒。
+  "mypy-type-checker.preferDaemon": false
 }

@@ -24,6 +24,7 @@ from aiosmtplib import (
     SMTPRecipientsRefused,
     SMTPSenderRefused,
 )
+from pydantic import ByteSize
 
 from app.config import get_settings
 from app.infra.mail.config import MailAccount, MailConfig, Sender, resolve_sender
@@ -151,13 +152,10 @@ def _check_attachment_size(attachments: Sequence[Attachment], limit_bytes: int) 
     total = sum(len(attachment.content) for attachment in attachments)
     if total > limit_bytes:
         raise MailMessageError(
-            f"附件总大小 {_mb(total)}MB 超过上限 {_mb(limit_bytes)}MB，"
-            "请改用文件链接，或调大 MAIL_ATTACHMENT_MAX_MB"
+            f"附件总大小 {ByteSize(total).human_readable()} 超过上限 "
+            f"{ByteSize(limit_bytes).human_readable()}，请改用文件链接，"
+            "或调大 MAIL_ATTACHMENT_MAX_SIZE"
         )
-
-
-def _mb(size_bytes: int) -> float:
-    return round(size_bytes / 1024 / 1024, 2)
 
 
 def _elapsed_ms(started: float) -> int:

@@ -1441,7 +1441,7 @@ message_id = await get_mailer().send(
   （容器里那是一串随机 ID，和发件域对不上同样扣分）。
 - **`text` 是必填参数，`html` 才是可选的。** 只有 `text/html` 的信在纯文本客户端里是空白，
   反垃圾评分也扣。把纯文本设成必填，"忘了写纯文本版"在类型上就不成立。
-- **附件总大小超 `MAIL_ATTACHMENT_MAX_MB`（默认 10MB）当场拒**，抛 `MailMessageError`（400）。
+- **附件总大小超 `MAIL_ATTACHMENT_MAX_SIZE`（默认 `10MiB`）当场拒**，抛 `MailMessageError`（400）。
   拦在拼信之前：附件在信里是 base64，编完比原始字节大三分之一，两份副本会同时占着内存；
   而服务商的大小限制要等整封信传上去才以退信告知，那时候带宽和等待都花掉了。
 - **`MAIL_SSL` 和 `MAIL_STARTTLS` 同时开会在启动时报错**，不是等发第一封信才炸。
@@ -1649,13 +1649,13 @@ fastexcel（出口是 DataFrame，拿不到逐行原始值，做不了"第 37 �
 | --- | --- | --- |
 | `EXCEL_EXPORT_MAX_ROWS` | `100000` | 超了抛 `ExcelTooManyRows`，不静默截断 |
 | `EXCEL_IMPORT_MAX_ROWS` | `10000` | 导入要逐行落库，行数决定这个请求占着连接多久 |
-| `EXCEL_IMPORT_MAX_MB` | `10` | 上传文件大小上限，在解析之前拦 |
+| `EXCEL_IMPORT_MAX_SIZE` | `10MiB` | 上传文件大小上限，在解析之前拦 |
 | `EXCEL_TMP_DIR` | 空 | 导出临时文件放哪。容器里 `/tmp` 常是很小的 tmpfs |
 
 - **超大导出（几十万行以上）没有通道。** 撞到 `EXCEL_EXPORT_MAX_ROWS` 只会报错并提示改用
   CSV，而 CSV 导出还没写。真需要时加 `core/excel/csv.py`，标准库 `csv` + 异步生成器，不用新依赖。
 - **导入模板没有下拉框。** `Column` 只有表头、列宽、格式三样，做数据验证要先给它加 `options`。
-- **上传文件的大小限制在接口层卡**（`EXCEL_IMPORT_MAX_MB`），这一层只管解析。没有
+- **上传文件的大小限制在接口层卡**（`EXCEL_IMPORT_MAX_SIZE`），这一层只管解析。没有
   `content-length` 的分块上传拦不住，那种只能靠行数上限兜。
 - 字典值的翻译（`0` → `男`）不在这层做，行模型组装出来时就该是成文的字符串。core 反查字典等于
   让它依赖业务模块。

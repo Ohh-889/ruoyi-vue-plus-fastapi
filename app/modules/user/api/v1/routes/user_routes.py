@@ -312,11 +312,11 @@ def _ensure_within_size_limit(file: UploadFile) -> None:
     大小是传输层的约束，不是业务规则，所以判在接口层。size 为 None 是没有 content-length
     的分块上传，那种只能靠行数上限兜。
     """
-    limit = int(get_settings().excel_import_max_mb * 1024 * 1024)
+    limit = get_settings().excel_import_max_size
     if file.size is not None and file.size > limit:
         raise ExcelFileTooLarge(
             f"上传文件 {file.size} 字节超过上限 {limit}",
-            public_message=f"文件大小超过 {get_settings().excel_import_max_mb}MB，请拆分后重传",
+            public_message=f"文件大小超过 {limit.human_readable()}，请拆分后重传",
         )
 
 

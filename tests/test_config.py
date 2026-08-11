@@ -20,3 +20,13 @@ def test_turning_off_last_seen_alone_is_fine() -> None:
     settings = Settings(auth_track_last_seen=False)
 
     assert settings.auth_idle_timeout_minutes == 0
+
+
+def test_mb_and_mib_are_not_the_same_thing() -> None:
+    """pydantic 按 SI 解析，MB 是 10^6；Spring 的 DataSize 把 MB 当 2^20。
+
+    从 RuoYi 的 `max-file-size: 10MB` 照抄数字过来会小 4.86%，钉在这里免得哪天有人
+    "顺手统一成 MB"。
+    """
+    assert Settings(mail_attachment_max_size="10MB").mail_attachment_max_size == 10_000_000
+    assert Settings(mail_attachment_max_size="10MiB").mail_attachment_max_size == 10_485_760

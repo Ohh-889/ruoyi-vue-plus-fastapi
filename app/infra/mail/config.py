@@ -30,7 +30,9 @@ class MailConfig:
     use_starttls: bool = False
     # 一次发信从连接到交互结束的整体超时，别让发信把请求线程吊死
     timeout: float = 10.0
-    attachment_max_mb: float = 10.0
+    # 一封信里所有附件加起来的上限（字节）。配置项那边写 `10MiB` 这种带单位的形式，
+    # 到了这里已经换算好了。
+    attachment_max_bytes: int = 10 * 1024 * 1024
     # 关掉时不校验也不发信，让默认部署可以完全不配 SMTP
     enabled: bool = True
 
@@ -48,16 +50,11 @@ class MailConfig:
             )
         if self.timeout <= 0:
             raise MailConfigError(f"MAIL_TIMEOUT 必须大于 0，当前是 {self.timeout}")
-        if self.attachment_max_mb <= 0:
+        if self.attachment_max_bytes <= 0:
             raise MailConfigError(
-                f"MAIL_ATTACHMENT_MAX_MB 必须大于 0，当前是 {self.attachment_max_mb}。"
+                f"MAIL_ATTACHMENT_MAX_SIZE 必须大于 0，当前是 {self.attachment_max_bytes} 字节。"
                 "想让附件不受限就把它调得足够大，0 会让每一封带附件的信都发不出去"
             )
-
-    @property
-    def attachment_max_bytes(self) -> int:
-        """换算成字节，好跟附件长度直接比。配置项用 MB 是因为人按 MB 来想这个上限。"""
-        return int(self.attachment_max_mb * 1024 * 1024)
 
     @classmethod
     def from_settings(cls, settings: Settings) -> MailConfig:
@@ -75,7 +72,7 @@ class MailConfig:
             use_ssl=settings.mail_ssl,
             use_starttls=settings.mail_starttls,
             timeout=settings.mail_timeout,
-            attachment_max_mb=settings.mail_attachment_max_mb,
+            attachment_max_bytes=int(settings.mail_attachment_max_size),
             enabled=settings.mail_enabled,
         )
 

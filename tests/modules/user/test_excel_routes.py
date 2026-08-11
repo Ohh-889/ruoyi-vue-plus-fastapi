@@ -358,9 +358,7 @@ def test_a_file_that_is_not_a_spreadsheet_is_rejected(
 def test_an_oversized_upload_is_refused_before_parsing(
     client: TestClient, v1_prefix: str, admin: FakeUserAdminService, monkeypatch
 ) -> None:
-    monkeypatch.setattr(
-        routes_module, "get_settings", lambda: Settings(excel_import_max_mb=0.000001)
-    )
+    monkeypatch.setattr(routes_module, "get_settings", lambda: Settings(excel_import_max_size=1))
     content = an_import_file([["bob", "鲍勃", None, None, "男", "正常"]])
 
     response = client.post(f"{v1_prefix}/system/user/importData", **upload(content))

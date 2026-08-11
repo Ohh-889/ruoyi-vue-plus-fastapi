@@ -17,8 +17,6 @@ from app.modules.oss.repository import OssConfigRepository, OssRepository
 from app.modules.oss.service import OssConfigService, OssService
 from app.modules.oss.storage import OssStorageResolver
 
-_BYTES_PER_MB = 1024 * 1024
-
 
 def get_oss_service(session: SessionDep, redis: RedisDep, factory: StorageFactoryDep) -> OssService:
     # service、仓储和 resolver 共用这一个会话对象，事务边界因此落在用例上
@@ -26,7 +24,7 @@ def get_oss_service(session: SessionDep, redis: RedisDep, factory: StorageFactor
         session,
         OssRepository(session),
         OssStorageResolver(OssConfigRepository(session), OssConfigCache(redis), factory),
-        max_upload_bytes=int(get_settings().oss_max_upload_mb * _BYTES_PER_MB),
+        max_upload_bytes=int(get_settings().oss_max_upload_size),
     )
 
 

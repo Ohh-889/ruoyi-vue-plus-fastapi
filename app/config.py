@@ -3,8 +3,17 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import ByteSize, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# 大小类配置项的类型：`64MiB`、`500KB`、纯字节数都认，读出来是 int（`ByteSize` 是它的子类），
+# 想打给人看用 `.human_readable()`。带上单位的好处是配 1GiB 不用心算 1024，也不用在使用点
+# 手工乘 1024 * 1024。
+#
+# 单位按 SI 解析：**`MB` 是 10^6，`MiB` 才是 1024^2**。Spring 的 DataSize 相反，它把 `MB`
+# 当 2^20，所以从 RuoYi 的 `max-file-size: 10MB` 照抄过来会小 4.86%。本文件的默认值一律
+# 写 MiB，配置文件里也建议这么写。
+type ByteSizeSetting = ByteSize
 
 
 class Settings(BaseSettings):
@@ -256,10 +265,10 @@ class Settings(BaseSettings):
     mail_starttls: bool = False
     # 单次发信的整体超时（秒）。发信在请求线程里同步等待，超时过长会把连接池占死。
     mail_timeout: float = 10.0
-    # 一封信里所有附件加起来的上限（MB），按原始字节算。默认 10 是对着服务商 25MB 上限
-    # 留的余量：附件在信里是 base64，编完要涨三分之一。超了当场拒，不等服务器退信 ——
-    # 那要先把整封信传上去才知道，而这期间附件的两份副本都在内存里。
-    mail_attachment_max_mb: float = 10.0
+    # 一封信里所有附件加起来的上限，按原始字节算。默认 10MiB 是对着服务商 25MB 上限留的
+    # 余量：附件在信里是 base64，编完要涨三分之一。超了当场拒，不等服务器退信 —— 那要先把
+    # 整封信传上去才知道，而这期间附件的两份副本都在内存里。
+    mail_attachment_max_size: ByteSizeSetting = Field(default="10MiB", validate_default=True, gt=0)
 
     # 短信发送。默认开着，因为默认通道不需要任何服务商账号。
     sms_enabled: bool = True
@@ -282,21 +291,21 @@ class Settings(BaseSettings):
     excel_export_max_rows: int = Field(default=100_000, ge=1)
     # 单次导入的行数上限。导入要逐行落库，行数直接决定这个请求占着连接多久。
     excel_import_max_rows: int = Field(default=10_000, ge=1)
-    # 上传文件的大小上限（MB）。在解析之前拦：文件多大都得先整个收下来，等读到行数上限时
+    # 上传文件的大小上限。在解析之前拦：文件多大都得先整个收下来，等读到行数上限时
     # 带宽和磁盘已经花掉了。
-    excel_import_max_mb: float = Field(default=10.0, gt=0)
+    excel_import_max_size: ByteSizeSetting = Field(default="10MiB", validate_default=True, gt=0)
     # 导出临时文件放哪，留空用系统临时目录。容器里的 /tmp 常常是很小的 tmpfs，
     # 大导出要能挪到挂载卷上。
     excel_tmp_dir: str = ""
 
-    # 上传到对象存储的单个文件大小上限（MB）。
+    # 上传到对象存储的单个文件大小上限。
     #
     # 走的是服务器中转，所以这个值同时决定了一次上传占着一个 worker 多久：100MB 的文件在
     # 10Mbps 的上行下要占八十秒。真要传大文件应该改成前端直传，见 modules/oss/README.md。
     #
     # 反向代理那一层也有自己的上限（nginx 的 client_max_body_size 默认只有 1MB），两处对不上
     # 时先撞上的是代理，报的是 413 而且不带业务信封。
-    oss_max_upload_mb: float = Field(default=50.0, gt=0)
+    oss_max_upload_size: ByteSizeSetting = Field(default="50MiB", validate_default=True, gt=0)
 
     model_config = SettingsConfigDict(
         env_file=".env",

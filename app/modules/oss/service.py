@@ -33,7 +33,14 @@ import structlog
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.pagination import PageResult, PageWindow
-from app.infra.oss import AccessPolicy, ObjectStream, OssError, OssObjectNotFound, Readable
+from app.infra.oss import (
+    AccessPolicy,
+    ObjectStorage,
+    ObjectStream,
+    OssError,
+    OssObjectNotFound,
+    Readable,
+)
 from app.modules.oss.cache import OssConfigCache, PendingUpload, PendingUploadCache
 from app.modules.oss.constants import (
     DIRECT_UPLOAD_TTL,
@@ -424,13 +431,15 @@ class OssService:
         return oss
 
     async def _views(self, rows: Collection[Oss]) -> list[OssView]:
-        """一次把上传人账号名查齐，不逐行去问。"""
+        """一次把上传人账号名和这一页用到的存储都查齐，不逐行去问。"""
         names = await self._users.usernames_of(
             {row.create_by for row in rows if row.create_by is not None}
         )
+        storages = await self._storages_of({row.service for row in rows})
         return [
             await self._with_access_url(
-                _view(row, names.get(row.create_by, "") if row.create_by is not None else "")
+                _view(row, names.get(row.create_by, "") if row.create_by is not None else ""),
+                storages.get(row.service),
             )
             for row in rows
         ]
@@ -438,19 +447,33 @@ class OssService:
     async def _single_view(self, oss: Oss) -> OssView:
         return (await self._views([oss]))[0]
 
-    async def _with_access_url(self, view: OssView) -> OssView:
+    async def _storages_of(self, config_keys: set[str]) -> dict[str, ObjectStorage]:
+        """把这一页用到的存储按配置名解析齐，一个配置名只解析一次。
+
+        逐行解析的话，一页 10 条就是 10 次顺序的 redis 往返 —— 配置命中的是缓存，不会多查库，
+        但往返次数跟着页长走。
+
+        解析不出来的不进结果，坏掉的那份配置只影响引用它的那几行。
+        """
+        storages: dict[str, ObjectStorage] = {}
+        for config_key in config_keys:
+            try:
+                storages[config_key] = await self._resolver.of(config_key)
+            except (OssBusinessError, OssError):
+                logger.warning("解析存储配置失败", service=config_key, exc_info=True)
+        return storages
+
+    async def _with_access_url(self, view: OssView, storage: ObjectStorage | None) -> OssView:
         """私有桶的文件把外链换成有时效的临时地址，对应 RuoYi 的 `matchingUrl`。
 
-        换不成就原样返回库里存的 URL，并记一条日志。配置被删、桶连不上都会走到这里，而这
-        属于旁路：一条外链签不出来不该让整个列表页 500，用户看到的是一个点不开的链接，
-        比一个打不开的页面强。
+        换不成就原样返回库里存的 URL。配置被删、桶连不上都会走到这里，而这属于旁路：一条外链
+        签不出来不该让整个列表页 500，用户看到的是一个点不开的链接，比一个打不开的页面强。
         """
+        if storage is None or storage.config.access_policy is not AccessPolicy.PRIVATE:
+            return view
         try:
-            storage = await self._resolver.of(view.service)
-            if storage.config.access_policy is not AccessPolicy.PRIVATE:
-                return view
             url = await storage.presigned_get_url(view.file_name, expires=PRESIGNED_URL_TTL)
-        except (OssBusinessError, OssError):
+        except OssError:
             logger.warning(
                 "生成文件访问地址失败", oss_id=view.id, service=view.service, exc_info=True
             )

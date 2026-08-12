@@ -20,6 +20,7 @@ from app.modules.oss.exceptions import (
 from app.modules.oss.listing import OssCriteria
 from app.modules.oss.models import Oss
 from app.modules.oss.service import OssService, UploadCommand
+from tests.infra.redis.conftest import FakePrefixedRedis
 from tests.modules.oss.conftest import (
     MAX_UPLOAD_BYTES,
     BytesSource,
@@ -55,6 +56,29 @@ async def count_queries(session: AsyncSession, service: OssService, page: PageWi
         await service.list_files(OssCriteria(), page)
     finally:
         event.remove(session.sync_session, "do_orm_execute", record)
+    return len(seen)
+
+
+async def count_redis_commands(
+    redis: FakePrefixedRedis, service: OssService, page: PageWindow
+) -> int:
+    """数一次 `list_files` 往 redis 发了几条命令。
+
+    从 `execute_command` 上数，是因为要守的东西在这一层：存储配置命中的是 redis 缓存，逐行
+    解析不会多查一次库，只会多一次往返。
+    """
+    seen: list[object] = []
+    original = redis.execute_command
+
+    async def record(*args: object, **kwargs: object) -> object:
+        seen.append(args[0])
+        return await original(*args, **kwargs)
+
+    redis.execute_command = record  # type: ignore[method-assign]
+    try:
+        await service.list_files(OssCriteria(), page)
+    finally:
+        del redis.execute_command  # type: ignore[attr-defined]
     return len(seen)
 
 
@@ -148,6 +172,20 @@ async def test_a_file_whose_config_is_gone_still_lists_with_its_stored_url(
     result = await service.list_files(OssCriteria(), PageWindow(1, 10))
 
     assert result.records[0].url == "http://127.0.0.1:9000/skroc/2026/08/10/abc123.png"
+
+
+async def test_a_broken_config_only_costs_the_rows_that_use_it(
+    service: OssService, session: AsyncSession
+) -> None:
+    """同一页里配置好的那几行照常签地址，不跟着坏的那行一起退回库里的 URL。"""
+    await store(session, an_oss_config(1, access_policy=AccessPolicy.PRIVATE))
+    await store(session, an_oss(1), an_oss(2, service_key="removed"))
+
+    result = await service.list_files(OssCriteria(), PageWindow(1, 10))
+    urls = {view.id: view.url for view in result.records}
+
+    assert urls[1].startswith("https://signed.example.com/")
+    assert urls[2] == "http://127.0.0.1:9000/skroc/2026/08/10/abc123.png"
 
 
 async def test_a_download_reads_the_object_back(service: OssService, session: AsyncSession) -> None:
@@ -257,3 +295,21 @@ async def test_the_query_count_does_not_grow_with_the_page(
     five_rows = await count_queries(session, service, PageWindow(1, 10))
 
     assert (one_row, five_rows) == (3, 3)  # count + 取这一页 + 一次把账号名查齐
+
+
+async def test_the_redis_round_trips_do_not_grow_with_the_page(
+    service: OssService, session: AsyncSession, redis: FakePrefixedRedis
+) -> None:
+    """逐行解析存储配置的话，一页 5 条就是 5 次 redis 往返。
+
+    和账号名那条一样比两个页长：守的是"往返次数跟行数无关"，不是某个固定值。
+    """
+    await store(session, an_oss_config(1, access_policy=AccessPolicy.PRIVATE))
+    await store(session, *(an_oss(index) for index in range(1, 6)))
+    # 先跑一次把配置缓存暖上，否则第一次会多一次回填的写
+    await service.list_files(OssCriteria(), PageWindow(1, 1))
+
+    one_row = await count_redis_commands(redis, service, PageWindow(1, 1))
+    five_rows = await count_redis_commands(redis, service, PageWindow(1, 10))
+
+    assert (one_row, five_rows) == (1, 1)  # 这一页只用到一份配置，只读一次缓存

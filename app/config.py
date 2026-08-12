@@ -165,7 +165,7 @@ class Settings(BaseSettings):
     trust_proxy: bool = False
 
     # 接口限流总开关。关掉后挂了 rate_limit 依赖的接口不再计数，直接放行。压测和本地开发
-    # 可以关，生产环境关掉等于登录、发码、注册这些接口失去次数限制。
+    # 可以关，生产环境关掉等于登录、发邮箱/短信验证码、取图形验证码这四条接口失去次数限制。
     rate_limit_enabled: bool = True
 
     # 接口传输加解密。只有标了 @api_encrypt 的接口参与，标了就必须配好密钥，否则启动失败。

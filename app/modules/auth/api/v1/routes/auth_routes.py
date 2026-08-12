@@ -9,11 +9,13 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from http import HTTPStatus
 from typing import Annotated
 
-from fastapi import APIRouter, Path
+from fastapi import APIRouter, Depends, Path
 
+from app.api.ratelimit import rate_limit
 from app.core.crypto import api_encrypt
 from app.core.operlog import BusinessType, oper_log
 from app.core.response import R
@@ -66,7 +68,14 @@ async def list_login_tenants(
     return R.ok(LoginTenantResponse.from_choices(choices))
 
 
-@router.post("/login", response_model=R[LoginTokenResponse], summary="登录")
+@router.post(
+    "/login",
+    response_model=R[LoginTokenResponse],
+    summary="登录",
+    # 连错锁定（LoginLockout）按账号计数，换个账号就是一份新的额度，拿账号字典轮着试的机器人
+    # 绕得开它；这条按 IP 算，绕不开。两条盯的不是同一件事，都要有。
+    dependencies=[Depends(rate_limit("login_ip", limit=10, window=timedelta(minutes=5)))],
+)
 # 密码不该出现在浏览器 devtools、网关日志和抓包里。开着它就必须配 API_CRYPTO_PRIVATE_KEY，
 # 前端对应 fetchLogin 的 encrypt: true，两边同时开或同时关。
 @api_encrypt()
@@ -78,7 +87,14 @@ async def login(
     return R.ok(LoginTokenResponse.from_tokens(tokens), msg="登录成功")
 
 
-@router.post("/email/code", response_model=R[None], summary="发送邮箱登录验证码")
+@router.post(
+    "/email/code",
+    response_model=R[None],
+    summary="发送邮箱登录验证码",
+    # emailcode 模块里那道 60 秒冷却按邮箱算，挡的是同一个人狂点发送；换一个地址就是一份新的
+    # 冷却位，一个 IP 拿着地址列表照样能一直发信。这条按 IP 算，堵的是后一条路。
+    dependencies=[Depends(rate_limit("email_code_ip", limit=5, window=timedelta(minutes=1)))],
+)
 # 标了增：这是个会往外发信、有成本也可能被滥用的动作，出问题要查得到是谁在什么时候发的。
 # 验证码本身不会进日志，它在响应体里根本不存在。
 @oper_log("用户认证", business_type=BusinessType.INSERT)
@@ -88,7 +104,14 @@ async def send_email_code(body: EmailCodeRequest, email_login: EmailLoginDep) ->
     return R.ok(msg="验证码已发送")
 
 
-@router.post("/sms/code", response_model=R[None], summary="发送手机登录验证码")
+@router.post(
+    "/sms/code",
+    response_model=R[None],
+    summary="发送手机登录验证码",
+    # 理由同邮箱发码，而且短信是按条计费的：换着号码刷出来的账单是真金白银。
+    # 两个动作名分开，短信被刷满了不该连带把邮箱那条也停掉。
+    dependencies=[Depends(rate_limit("sms_code_ip", limit=5, window=timedelta(minutes=1)))],
+)
 # 标了增，理由同邮箱发码，而且短信是按条计费的：出账单纠纷时要查得到是谁在什么时候发的。
 @oper_log("用户认证", business_type=BusinessType.INSERT)
 async def send_sms_code(body: SmsCodeRequest, sms_login: SmsLoginDep) -> R[None]:

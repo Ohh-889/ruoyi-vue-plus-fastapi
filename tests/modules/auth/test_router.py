@@ -216,6 +216,19 @@ def test_the_client_fields_are_required(
     assert users.verified == []
 
 
+def test_too_many_logins_from_one_ip_is_a_429(auth_client: TestClient, v1_prefix: str) -> None:
+    """连错锁定按账号计数，换个账号就是新的额度；拿账号字典轮着试的机器人只有这条挡得住。
+
+    所以这里每次换一个账号名：换了还能被拦下，才说明限的是 IP 而不是账号。
+    """
+    for index in range(10):
+        assert login(auth_client, v1_prefix, userName=f"user{index}").status_code == 200
+
+    response = login(auth_client, v1_prefix, userName="user10")
+
+    assert response.status_code == 429
+
+
 def test_a_grant_type_nobody_implements_is_rejected(
     auth_client: TestClient, v1_prefix: str, users: FakeUserService
 ) -> None:
@@ -326,6 +339,24 @@ def test_sending_too_often_is_a_429(client: TestClient, v1_prefix: str) -> None:
     assert response.headers["retry-after"] == "60"
 
 
+def test_blasting_codes_from_one_ip_is_a_429(
+    auth_client: TestClient, v1_prefix: str, codes: FakeEmailCodeService
+) -> None:
+    """emailcode 那道冷却按邮箱算，换个地址就是一份新的冷却位，一个 IP 照样能一直发信。
+
+    所以这里每次换一个地址：换了还能被拦下，才说明这条限的是 IP。
+    """
+    for index in range(5):
+        address = f"user{index}@example.com"
+        assert send_code(auth_client, v1_prefix, email=address).status_code == 200
+
+    response = send_code(auth_client, v1_prefix, email="user5@example.com")
+
+    assert response.status_code == 429
+    # 被拦下的那次一封信都不该发出去
+    assert len(codes.sent) == 5
+
+
 @pytest.mark.parametrize("email", ["not-an-email", "a@b"])
 def test_a_malformed_address_is_not_worth_a_lookup(
     auth_client: TestClient, v1_prefix: str, users: FakeUserService, email: str
@@ -424,6 +455,20 @@ def test_sending_sms_too_often_is_a_429(client: TestClient, v1_prefix: str) -> N
     app.dependency_overrides.clear()
     assert response.status_code == 429
     assert response.json()["code"] == "429"
+
+
+def test_blasting_sms_codes_from_one_ip_is_a_429(
+    auth_client: TestClient, v1_prefix: str, sms_codes: FakeSmsCodeService
+) -> None:
+    """换着号码刷出来的是真金白银的短信账单，按号码的那道冷却拦不住。"""
+    for index in range(5):
+        number = f"1380013800{index}"
+        assert send_sms_code(auth_client, v1_prefix, phone=number).status_code == 200
+
+    response = send_sms_code(auth_client, v1_prefix, phone="13800138009")
+
+    assert response.status_code == 429
+    assert len(sms_codes.sent) == 5
 
 
 @pytest.mark.parametrize("phone", ["1380013800", "12800138000"])

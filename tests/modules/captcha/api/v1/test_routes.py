@@ -58,3 +58,20 @@ def test_a_disabled_captcha_only_reports_the_flag(
     assert response.status_code == 200
     assert data_of(response) == {"captcha_enabled": False, "uuid": None, "img": None}
     assert repository.saved == {}
+
+
+def test_asking_for_too_many_images_is_a_429(
+    captcha_client: TestClient, v1_prefix: str, generator: StubCaptchaGenerator
+) -> None:
+    """画图是 CPU 活，不限的话单个 IP 循环调用就是一条廉价的资源耗尽路径。
+
+    阈值改小可以，摘掉这条依赖不行。
+    """
+    for _ in range(10):
+        assert captcha_client.get(f"{v1_prefix}/auth/code").status_code == 200
+
+    response = captcha_client.get(f"{v1_prefix}/auth/code")
+
+    assert response.status_code == 429
+    # 被拦下的那次连图都不该画
+    assert generator.calls == 10

@@ -2,16 +2,19 @@ from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from fakeredis import FakeServer
 from fastapi.testclient import TestClient
 
 from app.config import get_settings
 from app.core.sensitive import set_guard
+from app.infra.redis import set_redis_client
 from app.main import app
 from app.modules.auth.dependencies import _sensitive_guard, get_current_session
 from app.modules.auth.session import AuthSession
 from app.modules.menu.constants import ALL_PERMISSIONS
 from app.modules.role.constants import SUPER_ADMIN_ROLE_KEY
 from tests.crypto_keys import KeyPair, app_key_pair
+from tests.infra.redis.conftest import PREFIX, FakePrefixedRedis
 
 
 def a_session(
@@ -61,6 +64,20 @@ def grant(*permissions: str, roles: Sequence[str] = (), user_id: int = 1) -> Non
         return session
 
     app.dependency_overrides[get_current_session] = resolve
+
+
+@pytest.fixture(autouse=True)
+def app_redis() -> Iterator[FakePrefixedRedis]:
+    """共用那个 app 的接口测试跑在 fakeredis 上，一个用例一台。
+
+    登录、发码、取图那几条路由挂了限流依赖，它走 `get_redis_client()` 拿全局客户端，
+    换不掉的话接口测试会去连本机 redis。每个用例一台新的，前一个用例攒下的限流计数带不过来
+    —— 共用一台的话，第 11 次登录是哪个用例发的取决于收集顺序。
+    """
+    fake = FakePrefixedRedis(server=FakeServer(), key_prefix=PREFIX, decode_responses=True)
+    set_redis_client(fake)
+    yield fake
+    set_redis_client(None)
 
 
 @pytest.fixture(scope="session")

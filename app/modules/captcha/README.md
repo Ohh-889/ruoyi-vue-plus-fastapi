@@ -52,6 +52,16 @@ service 和 repository，和契约版本无关，所以 `deps.py` 在 `api/` 根
 `verify` 只在**登录用例内部**被调用。单开一个 `POST /auth/code/verify` 等于送给攻击者一个
 不需要账号密码、可以无限试答案的靶子；而验证码的全部意义就是拦住这种自动化重试。
 
+## 限流
+
+`GET /auth/code` 上挂了 `rate_limit("captcha_code_ip", limit=10, window=1 分钟)`，阈值沿用
+RuoYi 的 `@RateLimiter(time=60, count=10, limitType=IP)`：画图是 CPU 活（约 1ms/张），不限的话
+单个 IP 循环调用就是一条廉价的资源耗尽路径。
+
+限的是 IP，NAT 后面的一整个办公网共用这 10 次，真撞上了调大 `limit`。
+
+限流写在路由声明上，不写进本模块：登录、发码也都要用，它属于横切设施（`app/api/ratelimit.py`）。
+
 ## 业务规则（全在 `service.py`）
 
 - 开关关闭时不出图、不写 redis，只告诉前端别显示输入框
@@ -69,17 +79,3 @@ service 和 repository，和契约版本无关，所以 `deps.py` 在 `api/` 根
 | `CAPTCHA_CHAR_LENGTH` | `4` | 字符验证码位数 |
 | `CAPTCHA_NUMBER_LENGTH` | `1` | 算术验证码每个操作数的位数，给人心算别调大 |
 | `CAPTCHA_EXPIRE_MINUTES` | `2` | 有效期，对齐 RuoYi 的 `CAPTCHA_EXPIRATION` |
-
-## 已知的缺口
-
-- **没有限流。** RuoYi 在这个接口上挂了 `@RateLimiter(time=60, count=10, limitType=IP)`：
-  画图是 CPU 活（约 1ms/张），不限流的话单个 IP 循环调用就是一条廉价的资源耗尽路径。
-  骨架还没有限流设施，接上之后（`app/infra/redis/ratelimit.py`）要给这个接口加上。
-  **限流不写进本模块**——登录、注册、发短信都要用，属于横切设施。
-- **没有场景绑定（scene）。** 现在同一张验证码理论上可以用在任何流程。做法是把场景拼进
-  key（`captcha:login:{uuid}`），错场景天然查不到。等 auth 模块落地、真的出现第二个使用
-  场景时再加。
-- **没有错误次数限制**，这是**有意的**：图形验证码答错即作废更安全，重出一张成本≈0。
-  "允许错 N 次"那条规则属于短信/邮件验证码——重发要花钱、有到达延迟，卡死用户的代价高。
-- **答案存在 redis 里**（`repository.py`），换存储只需要改那一个文件 + `api/deps.py`
-  里那一行装配。

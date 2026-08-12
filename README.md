@@ -799,7 +799,10 @@ async def login(...): ...
 ```
 
 超了抛 `RateLimited`，异常处理器转成 429 + `Retry-After`，接口里不用写任何判断。
-**骨架自己没有把它挂到任何接口上**，阈值要按部署环境定，配多少是使用者的决定。
+
+已经挂上的四条：`GET /auth/code` 1 分钟 10 次，`POST /auth/email/code` 和
+`POST /auth/sms/code` 各 1 分钟 5 次，`POST /auth/login` 5 分钟 10 次。别的接口按需要自己挂，
+阈值跟着部署环境定。
 
 限的维度是 IP，取自 `client_ip()`，信不信 `X-Forwarded-For` 由 `TRUST_PROXY` 一处决定——
 没挂可信代理却开着它，攻击者每次换一个伪造值就是一个"新 IP"，限流等于没开。
@@ -1263,8 +1266,9 @@ await next_value("quota:user:1", ttl=timedelta(days=1))  # 1, 2, 3… 也可以�
 接口等于给攻击者一个不用账号密码就能无限试答案的靶子。答案取出即作废（`GETDEL`），
 答错也一样，必须换一张新图。
 
-**这个接口还没有限流**，而 RuoYi 在它上面挂了 `@RateLimiter(60s / 10 次 / IP)`：画图是
-CPU 活（约 1ms/张），接上限流设施后要补。细节见 `app/modules/captcha/README.md`。
+接口上按 IP 限了 1 分钟 10 次，阈值沿用 RuoYi 的 `@RateLimiter(60s / 10 次 / IP)`：画图是
+CPU 活（约 1ms/张），不限的话单个 IP 循环调用就能把 worker 占满。细节见
+`app/modules/captcha/README.md`。
 
 ## 用户注册
 
@@ -1301,7 +1305,7 @@ CPU 活（约 1ms/张），接上限流设施后要补。细节见 `app/modules/
 算进去等于给了任何人一个锁死别人账号的开关。等不及的可以让超管调
 `DELETE /api/v1/auth/lockout/{identity}` 手工解，`identity` 传登录时填的那个串。
 
-还没有的：接口限流、按租户配置的注册开关。
+还没有的：按租户配置的注册开关。
 细节和缺口见 `app/modules/auth/README.md`。
 
 ## 登录页的租户下拉框

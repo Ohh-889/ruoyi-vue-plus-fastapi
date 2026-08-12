@@ -96,9 +96,9 @@ class RegistrationService:
                 # validateCaptcha 里）。文案就是发给用户的那一句，和登录时验证码错的那条
                 # 一模一样，表里看不出这行是注册来的还是登录来的。
                 #
-                # 只 catch 验证码自己的异常。放宽到 Exception 的话，verify 期间 redis 挂了
-                # 也会记一行，而那种异常没有映射，msg 走的是兜底的"登录失败"——一次注册尝试
-                # 记成这句，看着就是脏数据。登录那条路宽 catch 是因为它要记下所有失败。
+                # 别放宽成 Exception：redis 挂着时 verify 抛的是连接错误，记进去那行的意思
+                # 变成"有人来试验证码"，而实际上是服务不可用。登录那条路要记下所有失败，
+                # 这里只记验证码这一种。
                 await self._journal.record(
                     tenant_id=registration.tenant_id,
                     username=registration.username,

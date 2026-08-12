@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import pytest
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 from app.core.tenant import DEFAULT_TENANT_ID
 from app.modules.auth.exceptions import RegistrationDisabled
@@ -305,13 +306,13 @@ async def test_a_wrong_captcha_lands_in_the_login_journal(
 async def test_a_broken_captcha_store_is_not_journalled(
     users: FakeUserService, tenants: FakeTenantService, login_logs: FakeLoginInfoService
 ) -> None:
-    """verify 期间 redis 挂了不记：那种异常没有映射，记出来的 msg 是兜底的"登录失败"。"""
-    captcha = FakeCaptchaService(enabled=True, error=RuntimeError("redis down"))
+    """redis 挂着时 verify 抛的是连接错误，那不是"有人来试验证码"，不进这张表。"""
+    captcha = FakeCaptchaService(enabled=True, error=RedisConnectionError("redis down"))
     registration = make_registration_service(
         users, tenants, captcha, login_logs=login_logs, register_enabled=True
     )
 
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RedisConnectionError):
         await registration.register(a_request(captcha_answer="AB12", captcha_id="u-1"))
 
     assert login_logs.recorded == []

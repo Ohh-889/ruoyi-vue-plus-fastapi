@@ -69,21 +69,3 @@ HTTP 接口都在 `/api/v1/system/notice` 下，路径沿用 RuoYi 的写法，�
   就是两条公告。查字典要读 redis，所以它也在同一个 `try` 里。
 - 字典里没配这个类型码时推纯标题。RuoYi 的 `getDictLabel` 取不到回空串，拼出来是 `[] 标题`，
   那个空方括号在用户屏幕上看着像 bug。
-
-## 和 RuoYi 的其他差异
-
-- **列表支持按 `status` 筛。** RuoYi 收了这个参数但没往 where 里拼，传了等于没传。
-- **`notice_content` 是 LONGTEXT，RuoYi 是 longblob。** 内容本来就是文本，用 blob 存会让库里的
-  公告没法直接查看和检索，容量两者一样。
-- **正文长度上限 65535 字符**（`NOTICE_CONTENT_MAX_LENGTH`）。RuoYi 不校验，列又是 4GB 容量的
-  longblob，一次请求就能把内存和带宽吃满。
-
-## 已知缺口
-
-- **没有前台展示接口。** RuoYi 也没有，公告怎么给普通用户看是各家自己接的。加的时候记得只回
-  `status = 0` 的。
-- **没有导出接口**，和 RuoYi 一致（`SysNoticeController` 本来就没有 `/export`）。
-- **没有数据权限过滤。** 本项目的自动拼接只做了租户隔离，所以进得来的人看得见本租户全部公告。
-- **接口只回类型码，不回中文名。** 和 RuoYi 前端的行为一致：前端拿 `"1"` / `"2"` 去查字典
-  `sys_notice_type`（`GET /system/dict/data/type/sys_notice_type`）自己渲染。
-- 没有软删除列，和 RuoYi 一致：删公告就是真删。

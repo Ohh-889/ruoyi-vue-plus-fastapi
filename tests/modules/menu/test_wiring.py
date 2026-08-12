@@ -24,7 +24,8 @@ from app.infra.db import Base, session_scope
 from app.main import app
 from app.modules.auth.dependencies import get_current_session
 from app.modules.auth.session import AuthSession
-from app.modules.menu.constants import MenuType
+from app.modules.menu.constants import ALL_PERMISSIONS, MenuType
+from app.modules.role.constants import SUPER_ADMIN_ROLE_KEY
 from app.modules.menu.models import Menu
 from app.modules.role.models import Role, RoleMenu
 from app.modules.user.constants import SUPER_ADMIN_ID
@@ -82,7 +83,8 @@ def db_path(tmp_path: Path) -> Path:
     return path
 
 
-def as_user(user_id: int) -> AuthSession:
+def as_user(user_id: int, *permissions: str, roles: tuple[str, ...] = ()) -> AuthSession:
+    """一条会话。菜单接口权限码和角色两道都卡，两个都要给才进得去。"""
     now = datetime.now(UTC)
     return AuthSession(
         user_id=user_id,
@@ -92,6 +94,8 @@ def as_user(user_id: int) -> AuthSession:
         issued_at=now,
         expires_at=now + timedelta(minutes=30),
         refresh_digest="digest",
+        permissions=list(permissions),
+        roles=list(roles),
     )
 
 
@@ -105,7 +109,9 @@ def wired_client(client: TestClient, db_path: Path) -> Iterator[TestClient]:
             yield session
 
     app.dependency_overrides[session_scope] = override_session
-    app.dependency_overrides[get_current_session] = lambda: as_user(SUPER_ADMIN_ID)
+    app.dependency_overrides[get_current_session] = lambda: as_user(
+        SUPER_ADMIN_ID, ALL_PERMISSIONS, roles=(SUPER_ADMIN_ROLE_KEY,)
+    )
 
     yield client
 

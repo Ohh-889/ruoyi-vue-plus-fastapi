@@ -35,7 +35,7 @@ from app.api.deps import RedisDep
 from app.config import get_settings
 from app.core.clientip import client_ip
 from app.core.sensitive import SensitiveGuard, set_guard
-from app.core.tenant import set_current_tenant_id
+from app.core.tenant import require_current_tenant_id, set_current_tenant_id
 from app.infra.db.identity import Operator, set_current_operator
 from app.modules.auth.constants import GrantType
 from app.modules.auth.exceptions import AuthError, NotAuthenticated
@@ -321,7 +321,7 @@ async def caller_is_super_admin(session: OptionalUserDep, users: UserServiceDep)
     """这次请求是不是超管发出的。匿名、令牌不认、普通账号都是 False。
 
     和 `SuperAdminDep` 的区别是它不挡人：用在"超管能多看到一些"的接口上，那里没有"进不去"
-    这个结果。判定同样在 user 模块，同样是角色模块落地前的过渡。
+    这个结果。判定同样在 user 模块，只认 `id == 1`。
     """
     if session is None:
         return False
@@ -331,14 +331,28 @@ async def caller_is_super_admin(session: OptionalUserDep, users: UserServiceDep)
 async def get_super_admin(session: CurrentUserDep, users: UserServiceDep) -> AuthSession:
     """当前请求必须是超级管理员发出的，否则 403。
 
-    **这是角色模块落地前的过渡措施**，管别人会话的那几个接口先靠它挡着。判定本身在 user
-    模块（`ensure_super_admin`），只认 `id == 1`，表达不了"运维角色也能强退"。角色模块接上
-    之后，把这一个依赖换成权限校验就够了，端点一行不用动。
+    卡的是"你是不是平台方"这个身份，不是某个能配给角色的权限点，所以它和 `require_perm`
+    并列、不互相替代：租户管理那几条两个都挂，对齐 RuoYi 的 `@SaCheckRole(SUPER_ADMIN)` +
+    `@SaCheckPermission`。判定本身在 user 模块（`ensure_super_admin`），只认 `id == 1`。
 
     每次调用多一次主键点查。挂它的都是低频的管理接口，不进普通请求的路径。
     """
     await users.ensure_super_admin(session.user_id)
     return session
+
+
+async def get_effective_tenant_id(session: CurrentUserDep) -> str:
+    """这次请求落在哪个租户上：超管切过动态租户就是切到的那家，否则是会话里那家。
+
+    走 ORM 的查询不需要它，租户条件由 `infra/db/scoping.py` 的监听器自己从上下文补。**自己
+    往 key 里拼租户段的地方要取它**：会话索引、登录失败计数都在 `global:` 命名空间下，
+    redis 客户端不给这类 key 加租户段，租户是调用方传进去的那个参数。那里传
+    `session.tenant_id` 的话，超管切到别家之后读写的仍然是自己那家。
+
+    `session` 看着没用，它保证的是顺序：上下文在 `CurrentUserDep` 那条链的 `_enter_data_scope`
+    里设，声明它才轮得到本函数在设完之后跑。
+    """
+    return require_current_tenant_id()
 
 
 # 权限码贴在依赖函数上，给对账脚本用：遍历 app.routes 就能把全站声明过的码取出来，和
@@ -428,8 +442,12 @@ CurrentUserDep = Annotated[AuthSession, Depends(get_current_session)]
 # 匿名也能调、登录后多看到一点内容的接口。令牌过期一律当匿名，不抛 401
 OptionalUserDep = Annotated[AuthSession | None, Depends(get_optional_session)]
 
-# 只有超管能进的管理接口，不是就 403。角色模块落地后这些位置改挂 `require_perm`
+# 只有超管能进的接口，不是就 403。卡身份不卡权限点，和 `require_perm` 并列着挂，目前只有
+# 租户管理那两组路由用它
 SuperAdminDep = Annotated[AuthSession, Depends(get_super_admin)]
+
+# 自己往 redis key 里拼租户段时用它取租户，不要用 `session.tenant_id` —— 那个不跟着动态租户走
+EffectiveTenantDep = Annotated[str, Depends(get_effective_tenant_id)]
 
 # 只问是不是超管、不挡人。用在"超管能多看到一些"的接口上，目前只有登录页的租户下拉框
 SuperAdminFlagDep = Annotated[bool, Depends(caller_is_super_admin)]

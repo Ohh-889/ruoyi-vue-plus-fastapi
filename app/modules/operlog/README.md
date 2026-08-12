@@ -36,6 +36,9 @@ set_recorder(OperLogRecorder(DbSink(get_session_factory())))
 **没有新增和修改**：日志由 `@oper_log` 采集，能手工补一条或者改一条的审计记录不叫审计记录。
 `ISysOperLogService.insertOperlog` 那条在这里是 `DbSink.write()`，不对外。
 
+四条各卡一个权限码（`OperLogPerm`），取值逐字对齐 RuoYi 的
+`@SaCheckPermission("monitor:operlog:*")`；清空和批量删共用 `remove`，也跟着它。
+
 ## 业务类型和状态对外是数字
 
 查询和响应里的 `businessType` / `operatorType` / `status` 都是表里存的那个整数，不反查采集端

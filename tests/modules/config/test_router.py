@@ -8,12 +8,13 @@ from fastapi.testclient import TestClient
 
 from app.core.pagination import PageResult, PageWindow
 from app.main import app
-from app.modules.auth.dependencies import get_current_session, get_super_admin
-from app.modules.config.api.deps import get_config_service
+from app.modules.auth.dependencies import get_current_session
 from app.modules.config.constants import ConfigType
+from app.modules.config.dependencies import get_config_service
 from app.modules.config.exceptions import ConfigNotFound
 from app.modules.config.listing import ConfigCriteria
 from app.modules.config.service import ConfigDraft, ConfigView
+from tests.conftest import grant
 
 
 def a_view(config_id: int = 1, **overrides: object) -> ConfigView:
@@ -85,7 +86,7 @@ class Session:
 def configs() -> Iterator[FakeConfigService]:
     service = FakeConfigService()
     app.dependency_overrides[get_config_service] = lambda: service
-    app.dependency_overrides[get_super_admin] = Session
+    grant()
     app.dependency_overrides[get_current_session] = Session
 
     yield service

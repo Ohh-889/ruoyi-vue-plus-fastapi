@@ -36,9 +36,11 @@ HTTP 接口在 `/api/v1/system/dict` 下，路径沿用 RuoYi 的写法，前端
 `/data/type/{dictType}` 只要求登录（`CurrentUserDep`），所有用户都得用它渲染页面。**但登录这一层
 不能省**：租户条件靠当前会话补，不挂的话这个端点回的是所有租户的字典。
 
-其余接口在权限点模块接入前由超级管理员门禁（`SuperAdminDep`）代管，RuoYi 那边是
-`@SaCheckPermission("system:dict:*")`。`/type/optionselect` 也挂了超管，RuoYi 那条没挂任何权限
-——它是字典管理页选类型用的，和列表页在同一道门后面，两条口径不一样反而奇怪。
+其余接口各卡一个权限码（`DictPerm`），取值逐字对齐 RuoYi 的
+`@SaCheckPermission("system:dict:*")`；字典类型和字典数据共用同一批码，RuoYi 就是这么挂的。
+`/type/optionselect` 跟着 `list` 走，RuoYi 那条没挂任何权限——它是字典管理页选类型用的，和列表页
+在同一道门后面，两条口径不一样反而奇怪。`/type/refreshCache` 卡的是 `remove` 不是 `edit`，
+也跟着 RuoYi。
 
 ## 业务规则在哪
 

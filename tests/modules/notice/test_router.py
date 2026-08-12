@@ -8,12 +8,13 @@ from fastapi.testclient import TestClient
 
 from app.core.pagination import PageResult, PageWindow, SortDirection, SortItem
 from app.main import app
-from app.modules.auth.dependencies import get_super_admin
+from app.modules.auth.dependencies import get_current_session
 from app.modules.notice.api.deps import get_notice_service
 from app.modules.notice.constants import NoticeStatus, NoticeType
 from app.modules.notice.exceptions import NoticeNotFound
 from app.modules.notice.listing import NoticeCriteria
 from app.modules.notice.service import NoticeDraft, NoticeView
+from tests.conftest import grant
 
 
 def a_view(notice_id: int = 1, **overrides: object) -> NoticeView:
@@ -68,12 +69,12 @@ class FakeNoticeService:
 def notices() -> Iterator[FakeNoticeService]:
     service = FakeNoticeService()
     app.dependency_overrides[get_notice_service] = lambda: service
-    app.dependency_overrides[get_super_admin] = lambda: object()
+    grant()
 
     yield service
 
     app.dependency_overrides.pop(get_notice_service, None)
-    app.dependency_overrides.pop(get_super_admin, None)
+    app.dependency_overrides.pop(get_current_session, None)
 
 
 def test_the_list_returns_ruoyi_field_names(

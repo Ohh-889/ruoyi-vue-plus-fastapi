@@ -43,13 +43,22 @@ SUPER_ADMIN_ID = 1
 
 
 class UserPerm(StrEnum):
-    """本模块用到的权限标识。取值逐字对齐 RuoYi `SysUserController` 上的注解。
+    """本模块各接口要求的权限标识。取值逐字对齐 RuoYi `SysUserController` 上的注解。
 
-    目前只有脱敏豁免在用：管理端那几条路由挂的还是 `SuperAdminDep` 过渡措施，等它们换成
-    `require_perm` 时引的是同一份常量。
+    `EDIT` 还兼着脱敏豁免：能改别人资料的人看得到明文手机号，见 `api/v1/schemas`。
+
+    声明在自己模块里，不建全局权限码表：一张列着所有模块所有权限的表会变成谁都不敢删的
+    文件，还把各模块的发版绑死。
     """
 
+    LIST = "system:user:list"
+    QUERY = "system:user:query"
+    ADD = "system:user:add"
     EDIT = "system:user:edit"
+    REMOVE = "system:user:remove"
+    EXPORT = "system:user:export"
+    IMPORT = "system:user:import"
+    RESET_PWD = "system:user:resetPwd"
 
 
 class Sex(StrEnum):

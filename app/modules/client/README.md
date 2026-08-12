@@ -29,7 +29,8 @@ HTTP 接口在 `api/v1/routes.py`，路径和 RuoYi 的 `/system/client` 一一�
 | PUT | `/system/client/changeStatus` | 状态修改，按 clientId 定位 |
 | DELETE | `/system/client/{ids}` | 批量软删除 |
 
-权限点模块接入之前，这几条都由超级管理员门禁（`SuperAdminDep`）代管。
+每条卡一个权限码（`ClientPerm`），取值逐字对齐 RuoYi 的
+`@SaCheckPermission("system:client:*")`。
 
 ## client_id 是怎么来的
 

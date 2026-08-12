@@ -18,11 +18,11 @@
 | `GET /auth/online` | 我的在线设备，最近登录的在前，`isCurrent` 标出本机 |
 | `DELETE /auth/online/others` | 下线除本机外的所有设备，返回下线了几台 |
 | `DELETE /auth/online/{token_id}` | 下线指定设备，`token_id` 取自在线列表 |
-| `GET /auth/online/all` | 本租户全部在线会话，分页，可按 `ipaddr` / `userName` 筛，**要超管** |
-| `DELETE /auth/online/all/{token_id}` | 强退全站列表上的某一台设备，**要超管** |
-| `GET /auth/online/user/{user_id}` | 某个账号的在线设备，**要超管** |
-| `DELETE /auth/online/user/{user_id}` | 强退某个账号，返回下线了几台，**要超管** |
-| `DELETE /auth/lockout/{identity}` | 解锁连错锁住的账号，返回原来锁没锁着，**要超管** |
+| `GET /auth/online/all` | 本租户全部在线会话，分页，可按 `ipaddr` / `userName` 筛，要 `monitor:online:list` |
+| `DELETE /auth/online/all/{token_id}` | 强退全站列表上的某一台设备，要 `monitor:online:forceLogout` |
+| `GET /auth/online/user/{user_id}` | 某个账号的在线设备，要 `monitor:online:list` |
+| `DELETE /auth/online/user/{user_id}` | 强退某个账号，返回下线了几台，要 `monitor:online:batchLogout` |
+| `DELETE /auth/lockout/{identity}` | 解锁连错锁住的账号，返回原来锁没锁着，要 `monitor:logininfor:unlock` |
 | `POST /auth/register` | 自助注册，成功返回新账号的 `user_id` 和 `username` |
 
 模块内的用例入口有三个：
@@ -116,7 +116,7 @@ import，不要点到子模块。
 service 和 repository，和契约版本无关，所以它不在 `api/v1/` 里。
 
 装配整个摆在模块根的 `dependencies.py`，本模块没有 `api/deps.py`：十六个模块的路由要挂
-`CurrentUserDep` / `SuperAdminDep` / `require_perm`，而跨模块 import 对方的 `api/` 由 CI 拦着。
+`CurrentUserDep` / `require_perm` / `require_role`，而跨模块 import 对方的 `api/` 由 CI 拦着。
 本文件里也没有任何只有 api 层用得着的东西。
 
 **`api/v1/schemas/` 里的类型不出这个包。** 用例收发的是 `credentials/` / `registration.py` /
@@ -519,19 +519,28 @@ ZSET 下标分页：脏 sid 是读到设备为空时才发现的，只读一页�
 重置密码后清场都调它——**用户模块以后加"停用账号"时调一次，停用就是立刻生效的**，不用等一个
 访问令牌的有效期。
 
-用例本身不判调用方有没有资格，那是接口上那道依赖的事。目前挂的是 `SuperAdminDep`：
+用例本身不判调用方有没有资格，那是接口上那道守卫的事：
 
 ```python
-@router.delete("/online/user/{user_id}", response_model=R[int])
-async def kick_user(user_id: int, admin: SuperAdminDep, service: AuthServiceDep) -> R[int]: ...
+@router.delete(
+    "/online/user/{user_id}",
+    response_model=R[int],
+    dependencies=[require_perm(OnlinePerm.BATCH_LOGOUT)],
+)
+async def kick_user(
+    user_id: int, tenant_id: EffectiveTenantDep, service: OnlineServiceDep
+) -> R[int]: ...
 ```
 
-**这道门是角色模块落地前的过渡措施**，只认 `id == 1`（判定在 `UserService.ensure_super_admin`，
-那个事实归用户模块）。它表达不了"运维角色也能强退"，粗，但不会放错人。角色模块接上之后换掉
-这一个依赖就行，端点一行不用动。
+码是 `monitor:online:*`：RuoYi 把在线会话放在系统监控菜单下，端点这里跟着会话落在 auth 模块，
+码不跟着端点走——它同时写在 `sys_menu.perms` 和前端按钮上。踢一个账号用的是菜单里那条"批量
+强退"，和踢单台会话（`forceLogout`）分开，前端两个按钮本来就可以配给不同的人。
 
-租户不从请求里取，取的是调用者自己会话上的 `tenant_id`：让管理员传 `tenant_id` 等于给了他一个
-跨租户强退的入口。
+租户不从请求里取，取的是 `EffectiveTenantDep`：让管理员传 `tenant_id` 等于给了他一个跨租户强退
+的入口。取生效租户而不是会话上那个，是因为会话索引的 key 自己带租户段（`global:` 下的 key 客户端
+不加租户段），超管切了动态租户之后拿会话那个的话，用户列表已经是别家的、这张在线表还是自己家的，
+列表上每一行都踢不掉。解锁账号（`DELETE /auth/lockout/{identity}`）同理，那条更隐蔽：两家撞上
+同名账号时，抹掉的是自己家那条计数，目标账号还锁着，而接口回的是解锁成功。
 
 `AuthService.kick_session(tenant_id, sid)` 踢单台，对应 RuoYi 的 `forceLogout`：全站列表上点一行
 就下线那一台，不牵连这个账号的其它设备。用户 id 从设备记录里读，调用方手里只有一个 sid。租户
@@ -557,8 +566,11 @@ async def kick_user(user_id: int, admin: SuperAdminDep, service: AuthServiceDep)
 - **账号密码** —— `UserService.verify_credentials()`，返回用户 id。密码哈希不出 user 模块。
 - **账号状态** —— `UserService.get_active()`，密码验过之后单独走一步。合成一步的话停用会落进
   连错锁定的计数里，见下面"连错锁定"。auth 拿到的是 `AuthenticatedUser`。
-- **注册开关** —— `RegistrationService.register` 第一件事就是看 `REGISTER_ENABLED`，关着
-  直接抛 `RegistrationDisabled`，不查库也不验验证码。
+- **注册开关** —— `RegistrationService.register` 第一件事就是读参数表里的
+  `sys.account.registerUser`（`ConfigService.flag_of`，表里没这条才用 `REGISTER_ENABLED` 兜底），
+  关着直接抛 `RegistrationDisabled`，不查库也不验验证码。开关按租户配，而注册发生在拿到身份
+  之前，租户上下文还没设，所以这次读由用例自己 `tenant_scope(请求体里的租户号)` 圈出来——
+  不圈的话读到的是随便哪家的那一行。
 - **账号名唯一、密码哈希** —— `UserService.register()`。
 
 账号名和密码的格式约束在 `constants.py` + `api/v1/schemas/`。注意**登录不套注册那套格式规则**，
@@ -684,15 +696,11 @@ return await self._users.get_active(user_id)
 注册：开关 → 验证码 → 租户 → 账号名唯一 → 落库。
 
 ## 已知缺口
-- **`client_secret` 从来没被校验过。** 登录只认 `client_id`，任何人拿到它就能当那个端。
-- **全站在线列表是租户内的，不跨租户。** 租户取调用者自己会话上的那个，平台级的"看所有租户"
-  没做——那要先有平台管理员这个概念。
-- **强退的权限判定只认超管 id。** 见上面"管理端强退"，角色模块落地后换掉那一个依赖。
+- **全站在线列表一次只看得到一家租户。** 看的是当前生效的那家，超管切动态租户可以挨家看过去；
+  把所有租户合成一张表没做——索引是每租户一个 ZSET（`online:tenant:{tenant_id}`），要合并得先
+  枚举租户再逐个读，而现在这套读全量再在内存里筛的做法也撑不住那个量。
 - **登录路径上没有租户上下文。** 上下文由 `_enter_data_scope()` 在解析令牌那一步设，登录、
   注册、发码都发生在这之前，它们的查询一个租户条件都不会被自动补，租户要自己当参数传。
-- **锁账号只按身份计数，不按 IP。** 换 IP 太容易，按 IP 数等于没数；代价是知道别人账号名
-  的人可以把它锁掉（`AUTH_MAX_RETRY_COUNT` 别配太小）。按 IP 的那一侧由路由上的限流依赖
-  接住：`POST /auth/login` 5 分钟 10 次，两个发码接口各 1 分钟 5 次。
 - **限流拦不住分布式来源。** 一批 IP 轮着打、每个都不超阈值的话，应用这一层看不出来，
   那要靠网关和风控。
 - **邮箱登录的地址不作为账号唯一键。** `sys_user.email` 上没有唯一约束（RuoYi 的表结构就
@@ -712,8 +720,6 @@ return await self._users.get_active(user_id)
 - **手机验证码默认不真发**，`SMS_PROVIDER=log` 只把码写进日志。生产环境换成真实服务商前，
   这条登录路等于对任何能读日志的人开放。
 - **注册开关是全局的**，RuoYi 放在 `sys_config` 里可以按租户配。配置模块落地后再细化。
-- **注册不发令牌**，也不给新账号分配角色和部门。
-- **人数上限在并发下会超一两个**：两个请求拿到同一个当前人数一起通过。要严格卡住得锁租户行。
 - **只有登录加密了请求体，注册没有。** `/auth/login` 标了 `@api_encrypt()`，路由用同时继承
   `CryptoRoute` 和 `OperLogRoute` 的 `SecureRoute`（先解密再采集日志）。注册也传密码，要开的
   话在端点上加一行 `@api_encrypt()` 就够了，测试里用 `tests/encrypted_client.py` 的

@@ -5,6 +5,24 @@ from __future__ import annotations
 from collections.abc import Mapping
 from enum import StrEnum
 
+
+class RolePerm(StrEnum):
+    """本模块各接口要求的权限标识。取值逐字对齐 RuoYi `SysRoleController` 上的注解。
+
+    授权那几条（`authUser/*`）在 RuoYi 那边卡的是角色自己的 list / edit，不另开一组码。
+
+    声明在自己模块里，不建全局权限码表：一张列着所有模块所有权限的表会变成谁都不敢删的
+    文件，还把各模块的发版绑死。
+    """
+
+    LIST = "system:role:list"
+    QUERY = "system:role:query"
+    ADD = "system:role:add"
+    EDIT = "system:role:edit"
+    REMOVE = "system:role:remove"
+    EXPORT = "system:role:export"
+
+
 # 超级管理员角色。这一行不允许改也不允许删，删掉之后没人再进得了后台。
 SUPER_ADMIN_ROLE_ID = 1
 

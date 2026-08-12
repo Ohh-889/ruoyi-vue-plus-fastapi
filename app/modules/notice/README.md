@@ -19,7 +19,7 @@ HTTP 接口都在 `/api/v1/system/notice` 下，路径沿用 RuoYi 的写法，�
 | PUT | `` | 修改公告 |
 | DELETE | `/{noticeIds}` | 删除，逗号分隔可批量 |
 
-权限点模块接入前，这几个接口都由超级管理员门禁（`SuperAdminDep`）代管，RuoYi 那边是
+每条接口卡一个权限码（`NoticePerm`），取值逐字对齐 RuoYi 的
 `@SaCheckPermission("system:notice:*")`。菜单和按钮权限点（`107`、`1036`~`1039`）在初始菜单数据
 里已经有了。
 

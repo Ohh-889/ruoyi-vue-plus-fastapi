@@ -30,11 +30,12 @@ from app.modules.auth.repository import TokenRepository
 from app.modules.auth.service import AuthService
 from app.modules.client.exceptions import ClientDisabled, ClientNotFound
 from app.modules.emailcode.exceptions import EmailCodeTooFrequent
+from app.modules.menu.constants import ALL_PERMISSIONS
 from app.modules.smscode.exceptions import SmsCodeTooFrequent
 from app.modules.tenant.dependencies import get_tenant_service
 from app.modules.tenant.dto import TenantChoices, TenantOption
 from app.modules.user.dependencies import get_user_service
-from app.modules.user.exceptions import BadCredentials, NotSuperAdmin
+from app.modules.user.exceptions import BadCredentials
 from tests.encrypted_client import post_encrypted
 
 from .conftest import (
@@ -45,6 +46,7 @@ from .conftest import (
     FakeCaptchaService,
     FakeClientService,
     FakeEmailCodeService,
+    FakePermissionService,
     FakeSmsCodeService,
     FakeTenantService,
     FakeUserService,
@@ -729,6 +731,15 @@ def test_kicking_the_others_is_not_read_as_a_device_id(
 # --- 管理端强退 ---------------------------------------------------------------
 
 
+def as_operator() -> FakePermissionService:
+    """签发令牌时给一条通配符。
+
+    管理端那几条现在卡 `monitor:online:*`，授权是登录那一步算进会话的：不给的话请求停在
+    权限依赖上，被测的那段逻辑一行都跑不到。
+    """
+    return FakePermissionService([ALL_PERMISSIONS])
+
+
 def use_sessions(service: AuthService, tokens: TokenRepository) -> None:
     """把登录和在线会话两条路接到同一个令牌仓储上。
 
@@ -742,8 +753,8 @@ def use_sessions(service: AuthService, tokens: TokenRepository) -> None:
 def test_an_ordinary_account_cannot_manage_someone_elses_sessions(
     client: TestClient, v1_prefix: str, tokens: TokenRepository
 ) -> None:
-    """角色模块落地前这道门只认超管。放开它等于让任何登录用户把别人踢下线。"""
-    users = FakeUserService(super_admin_error=NotSuperAdmin(ALICE.id))
+    """登录了不等于管得了别人：没有 `monitor:online:batchLogout` 就是 403。"""
+    users = FakeUserService()
     service = make_service(users, FakeTenantService(), FakeCaptchaService(enabled=False), tokens)
     use_sessions(service, tokens)
     app.dependency_overrides[get_user_service] = lambda: users
@@ -761,7 +772,13 @@ def test_a_super_admin_can_force_an_account_offline(
     client: TestClient, v1_prefix: str, tokens: TokenRepository
 ) -> None:
     users = FakeUserService()
-    service = make_service(users, FakeTenantService(), FakeCaptchaService(enabled=False), tokens)
+    service = make_service(
+        users,
+        FakeTenantService(),
+        FakeCaptchaService(enabled=False),
+        tokens,
+        permissions=as_operator(),
+    )
     use_sessions(service, tokens)
     app.dependency_overrides[get_user_service] = lambda: users
     victim = login(client, v1_prefix).json()["data"]["token"]
@@ -783,7 +800,13 @@ def test_a_super_admin_can_force_a_single_session_offline(
 ) -> None:
     """对应 RuoYi 的 forceLogout：从全站列表上挑一行踢掉，其余会话不受影响。"""
     users = FakeUserService()
-    service = make_service(users, FakeTenantService(), FakeCaptchaService(enabled=False), tokens)
+    service = make_service(
+        users,
+        FakeTenantService(),
+        FakeCaptchaService(enabled=False),
+        tokens,
+        permissions=as_operator(),
+    )
     use_sessions(service, tokens)
     app.dependency_overrides[get_user_service] = lambda: users
     victim = login(client, v1_prefix).json()["data"]["token"]
@@ -806,7 +829,7 @@ def test_a_super_admin_can_force_a_single_session_offline(
 def test_an_ordinary_account_cannot_force_a_session_offline(
     client: TestClient, v1_prefix: str, tokens: TokenRepository
 ) -> None:
-    users = FakeUserService(super_admin_error=NotSuperAdmin(ALICE.id))
+    users = FakeUserService()
     service = make_service(users, FakeTenantService(), FakeCaptchaService(enabled=False), tokens)
     use_sessions(service, tokens)
     app.dependency_overrides[get_user_service] = lambda: users
@@ -825,7 +848,13 @@ def test_the_admin_device_list_is_not_read_as_a_device_id(
 ) -> None:
     """/online/user/{id} 要排在 /online/{token_id} 前面，否则 user 会被当成一个 sid。"""
     users = FakeUserService()
-    service = make_service(users, FakeTenantService(), FakeCaptchaService(enabled=False), tokens)
+    service = make_service(
+        users,
+        FakeTenantService(),
+        FakeCaptchaService(enabled=False),
+        tokens,
+        permissions=as_operator(),
+    )
     use_sessions(service, tokens)
     app.dependency_overrides[get_user_service] = lambda: users
     token = login(client, v1_prefix).json()["data"]["token"]
@@ -843,7 +872,13 @@ def test_the_tenant_online_list_comes_back_paged(
     client: TestClient, v1_prefix: str, tokens: TokenRepository
 ) -> None:
     users = FakeUserService()
-    service = make_service(users, FakeTenantService(), FakeCaptchaService(enabled=False), tokens)
+    service = make_service(
+        users,
+        FakeTenantService(),
+        FakeCaptchaService(enabled=False),
+        tokens,
+        permissions=as_operator(),
+    )
     use_sessions(service, tokens)
     app.dependency_overrides[get_user_service] = lambda: users
     login(client, v1_prefix)
@@ -861,10 +896,10 @@ def test_the_tenant_online_list_comes_back_paged(
     assert body["size"] == 1
 
 
-def test_the_tenant_online_list_needs_a_super_admin(
+def test_the_tenant_online_list_needs_the_online_list_permission(
     client: TestClient, v1_prefix: str, tokens: TokenRepository
 ) -> None:
-    users = FakeUserService(super_admin_error=NotSuperAdmin(ALICE.id))
+    users = FakeUserService()
     service = make_service(users, FakeTenantService(), FakeCaptchaService(enabled=False), tokens)
     use_sessions(service, tokens)
     app.dependency_overrides[get_user_service] = lambda: users
@@ -883,7 +918,13 @@ def test_the_tenant_online_list_never_leaks_a_usable_token(
 ) -> None:
     """RuoYi 的同一张列表把 token 明文当 tokenId 发出去，看得到列表就等于拿到所有人的登录态。"""
     users = FakeUserService()
-    service = make_service(users, FakeTenantService(), FakeCaptchaService(enabled=False), tokens)
+    service = make_service(
+        users,
+        FakeTenantService(),
+        FakeCaptchaService(enabled=False),
+        tokens,
+        permissions=as_operator(),
+    )
     use_sessions(service, tokens)
     app.dependency_overrides[get_user_service] = lambda: users
     victim = login(client, v1_prefix).json()["data"]["token"]
@@ -903,7 +944,13 @@ def test_the_tenant_online_list_filters_by_the_camel_case_names(
 ) -> None:
     """筛选参数叫 ipaddr / userName，跟 RuoYi 的在线用户列表一致。"""
     users = FakeUserService()
-    service = make_service(users, FakeTenantService(), FakeCaptchaService(enabled=False), tokens)
+    service = make_service(
+        users,
+        FakeTenantService(),
+        FakeCaptchaService(enabled=False),
+        tokens,
+        permissions=as_operator(),
+    )
     use_sessions(service, tokens)
     app.dependency_overrides[get_user_service] = lambda: users
     admin = login(client, v1_prefix).json()["data"]["token"]
@@ -1036,7 +1083,12 @@ def test_unlocking_clears_the_counter_of_the_identity_in_the_path(
     users = FakeUserService(credentials_error=BadCredentials(ALICE.username))
     lockout = a_lockout()
     service = make_service(
-        users, FakeTenantService(), FakeCaptchaService(enabled=False), tokens, lockout=lockout
+        users,
+        FakeTenantService(),
+        FakeCaptchaService(enabled=False),
+        tokens,
+        lockout=lockout,
+        permissions=as_operator(),
     )
     app.dependency_overrides[get_auth_service] = lambda: service
     app.dependency_overrides[get_user_service] = lambda: users
@@ -1062,7 +1114,7 @@ def test_unlocking_clears_the_counter_of_the_identity_in_the_path(
 def test_an_ordinary_account_cannot_unlock_anyone(
     client: TestClient, v1_prefix: str, tokens: TokenRepository
 ) -> None:
-    users = FakeUserService(super_admin_error=NotSuperAdmin(ALICE.id))
+    users = FakeUserService()
     service = make_service(users, FakeTenantService(), FakeCaptchaService(enabled=False), tokens)
     app.dependency_overrides[get_auth_service] = lambda: service
     app.dependency_overrides[get_user_service] = lambda: users

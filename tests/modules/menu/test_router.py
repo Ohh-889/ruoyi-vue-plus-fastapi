@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
-from app.modules.auth.dependencies import get_super_admin
+from app.modules.auth.dependencies import get_current_session
 from app.modules.menu.api.deps import MenuCaller, get_menu_caller
 from app.modules.menu.api.v1.schemas import RouterResponse
 from app.modules.menu.constants import CacheMode, FrameMode, MenuType, MenuVisibility
@@ -17,6 +17,7 @@ from app.modules.menu.listing import MenuCriteria
 from app.modules.menu.service import MenuDraft, MenuTreeSelection, MenuView
 from app.modules.menu.tree import MenuTreeNode, RouterMeta, RouterView
 from app.shared.enums import Status
+from tests.conftest import grant
 
 
 def a_view(menu_id: int = 100, **overrides: object) -> MenuView:
@@ -135,13 +136,13 @@ class FakeMenuService:
 def menus() -> Iterator[FakeMenuService]:
     service = FakeMenuService()
     app.dependency_overrides[get_menu_service] = lambda: service
-    app.dependency_overrides[get_super_admin] = lambda: object()
+    grant()
     app.dependency_overrides[get_menu_caller] = lambda: MenuCaller(user_id=7, is_super_admin=False)
 
     yield service
 
     app.dependency_overrides.pop(get_menu_service, None)
-    app.dependency_overrides.pop(get_super_admin, None)
+    app.dependency_overrides.pop(get_current_session, None)
     app.dependency_overrides.pop(get_menu_caller, None)
 
 

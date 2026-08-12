@@ -19,7 +19,7 @@ from app.core.excel import XLSX_MEDIA_TYPE, open_workbook, xlsx_response
 from app.core.operlog import BusinessType, OperLogRoute, oper_log
 from app.core.pagination import Page
 from app.core.response import R
-from app.modules.auth.dependencies import CurrentUserDep, SuperAdminDep
+from app.modules.auth.dependencies import CurrentUserDep, require_perm
 from app.modules.config.api.deps import ConfigLabelsDep
 from app.modules.config.api.v1.schemas import (
     ConfigExportRow,
@@ -30,7 +30,7 @@ from app.modules.config.api.v1.schemas import (
     ConfigUpdateRequest,
     ConfigValueUpdateRequest,
 )
-from app.modules.config.constants import CONFIG_KEY_MAX_LENGTH
+from app.modules.config.constants import CONFIG_KEY_MAX_LENGTH, ConfigPerm
 from app.modules.config.dependencies import ConfigServiceDep
 
 router = APIRouter(prefix="/system/config", tags=["system-config"], route_class=OperLogRoute)
@@ -45,13 +45,17 @@ def parse_config_ids(raw: str) -> list[int]:
 
 
 # 查询接口不标 @oper_log
-@router.get("/list", response_model=R[Page[ConfigResponse]], summary="获取参数配置列表")
+@router.get(
+    "/list",
+    response_model=R[Page[ConfigResponse]],
+    dependencies=[require_perm(ConfigPerm.LIST)],
+    summary="获取参数配置列表",
+)
 async def list_configs(
     query: Annotated[ConfigListQuery, Query()],
-    _admin: SuperAdminDep,
     service: ConfigServiceDep,
 ) -> R[Page[ConfigResponse]]:
-    """查询当前租户的参数；权限点模块接入前由超级管理员门禁代管。"""
+    """查询当前租户的参数。"""
     result = await service.list_configs(query.to_criteria(), query.to_window())
     return R.ok(Page.from_result(result.map(ConfigResponse.from_view), query=query))
 
@@ -60,12 +64,12 @@ async def list_configs(
     "/export",
     response_model=None,
     responses={HTTPStatus.OK: {"content": {XLSX_MEDIA_TYPE: {}}, "description": "xlsx 文件"}},
+    dependencies=[require_perm(ConfigPerm.EXPORT)],
     summary="导出参数配置列表",
 )
 @oper_log("参数管理", business_type=BusinessType.EXPORT)
 async def export_configs(
     query: Annotated[ConfigFilterQuery, Query()],
-    _admin: SuperAdminDep,
     service: ConfigServiceDep,
     labels: ConfigLabelsDep,
 ) -> Response:
@@ -80,7 +84,7 @@ async def export_configs(
 
     一页一页取、一页一页写，整张表不进内存。文件落在磁盘上，发完由响应的后台任务删掉。
 
-    文件里带着每个参数的键值，所以这条挂超管门禁，没有跟着 `/configKey` 降到普通登录。
+    文件里带着每个参数的键值，所以这条卡导出权限，没有跟着 `/configKey` 降到普通登录。
     """
     async with open_workbook(ConfigExportRow, sheet_name="参数数据") as writer:
         async for page in service.iter_export_pages(query.to_criteria()):
@@ -110,58 +114,81 @@ async def get_config_value(
 
 
 @router.post(
-    "", response_model=R[ConfigResponse], status_code=HTTPStatus.CREATED, summary="新增参数配置"
+    "",
+    response_model=R[ConfigResponse],
+    status_code=HTTPStatus.CREATED,
+    dependencies=[require_perm(ConfigPerm.ADD)],
+    summary="新增参数配置",
 )
 @oper_log("参数管理", business_type=BusinessType.INSERT)
-async def create_config(
-    body: ConfigSaveRequest, _admin: SuperAdminDep, service: ConfigServiceDep
-) -> R[ConfigResponse]:
+async def create_config(body: ConfigSaveRequest, service: ConfigServiceDep) -> R[ConfigResponse]:
     view = await service.create(body.to_draft())
     return R.ok(ConfigResponse.from_view(view), msg="新增成功")
 
 
-@router.put("", response_model=R[ConfigResponse], summary="修改参数配置")
+@router.put(
+    "",
+    response_model=R[ConfigResponse],
+    dependencies=[require_perm(ConfigPerm.EDIT)],
+    summary="修改参数配置",
+)
 @oper_log("参数管理", business_type=BusinessType.UPDATE)
-async def update_config(
-    body: ConfigUpdateRequest, _admin: SuperAdminDep, service: ConfigServiceDep
-) -> R[ConfigResponse]:
+async def update_config(body: ConfigUpdateRequest, service: ConfigServiceDep) -> R[ConfigResponse]:
     view = await service.update(body.config_id, body.to_draft())
     return R.ok(ConfigResponse.from_view(view), msg="修改成功")
 
 
-@router.put("/updateByKey", response_model=R[ConfigResponse], summary="根据参数键名修改参数配置")
+@router.put(
+    "/updateByKey",
+    response_model=R[ConfigResponse],
+    dependencies=[require_perm(ConfigPerm.EDIT)],
+    summary="根据参数键名修改参数配置",
+)
 @oper_log("参数管理", business_type=BusinessType.UPDATE)
 async def update_config_by_key(
-    body: ConfigValueUpdateRequest, _admin: SuperAdminDep, service: ConfigServiceDep
+    body: ConfigValueUpdateRequest, service: ConfigServiceDep
 ) -> R[ConfigResponse]:
     """只改键值，名称、是否内置和备注都不动，理由见 `ConfigValueUpdateRequest`。"""
     view = await service.update_value(body.config_key, body.config_value)
     return R.ok(ConfigResponse.from_view(view), msg="修改成功")
 
 
-@router.delete("/refreshCache", response_model=R[None], summary="刷新参数缓存")
+@router.delete(
+    "/refreshCache",
+    response_model=R[None],
+    # RuoYi 这条卡的就是 remove，不是 edit：清缓存和删参数一样属于"能把线上配置搞没"的操作
+    dependencies=[require_perm(ConfigPerm.REMOVE)],
+    summary="刷新参数缓存",
+)
 @oper_log("参数管理", business_type=BusinessType.CLEAN)
-async def refresh_config_cache(_admin: SuperAdminDep, service: ConfigServiceDep) -> R[None]:
+async def refresh_config_cache(service: ConfigServiceDep) -> R[None]:
     """清掉本租户的参数缓存。正常路径下用不到，是直接改库之后的兜底开关。"""
     await service.refresh_cache()
     return R.ok(msg="刷新成功")
 
 
-@router.delete("/{config_ids}", response_model=R[None], summary="删除参数配置")
+@router.delete(
+    "/{config_ids}",
+    response_model=R[None],
+    dependencies=[require_perm(ConfigPerm.REMOVE)],
+    summary="删除参数配置",
+)
 @oper_log("参数管理", business_type=BusinessType.DELETE)
-async def delete_configs(
-    config_ids: ConfigIdsPath, _admin: SuperAdminDep, service: ConfigServiceDep
-) -> R[None]:
+async def delete_configs(config_ids: ConfigIdsPath, service: ConfigServiceDep) -> R[None]:
     """删一批参数。有一条不在库里、或者是内置参数，就整批都不删。"""
     await service.delete(parse_config_ids(config_ids))
     return R.ok(msg="删除成功")
 
 
 # 查询接口不标 @oper_log。声明在最后：前面那些固定路径得先匹配上。
-@router.get("/{config_id}", response_model=R[ConfigResponse], summary="获取参数配置详细信息")
+@router.get(
+    "/{config_id}",
+    response_model=R[ConfigResponse],
+    dependencies=[require_perm(ConfigPerm.QUERY)],
+    summary="获取参数配置详细信息",
+)
 async def get_config(
     config_id: Annotated[int, Path(gt=0, description="参数主键")],
-    _admin: SuperAdminDep,
     service: ConfigServiceDep,
 ) -> R[ConfigResponse]:
     return R.ok(ConfigResponse.from_view(await service.get(config_id)))

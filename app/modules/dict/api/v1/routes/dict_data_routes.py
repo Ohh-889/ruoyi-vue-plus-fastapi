@@ -21,7 +21,7 @@ from app.core.excel import XLSX_MEDIA_TYPE, open_workbook, xlsx_response
 from app.core.operlog import BusinessType, OperLogRoute, oper_log
 from app.core.pagination import Page
 from app.core.response import R
-from app.modules.auth.dependencies import CurrentUserDep, SuperAdminDep
+from app.modules.auth.dependencies import CurrentUserDep, require_perm
 from app.modules.dict.api.deps import DictDataServiceDep, DictLabelsDep
 from app.modules.dict.api.v1.schemas import (
     DictDataExportRow,
@@ -31,7 +31,7 @@ from app.modules.dict.api.v1.schemas import (
     DictDataSaveRequest,
     DictDataUpdateRequest,
 )
-from app.modules.dict.constants import DICT_TYPE_MAX_LENGTH, DICT_TYPE_PATTERN
+from app.modules.dict.constants import DICT_TYPE_MAX_LENGTH, DICT_TYPE_PATTERN, DictPerm
 
 router = APIRouter(prefix="/system/dict/data", tags=["system-dict-data"], route_class=OperLogRoute)
 
@@ -44,13 +44,17 @@ def parse_dict_codes(raw: str) -> list[int]:
 
 
 # 查询接口不标 @oper_log
-@router.get("/list", response_model=R[Page[DictDataResponse]], summary="获取字典数据列表")
+@router.get(
+    "/list",
+    response_model=R[Page[DictDataResponse]],
+    dependencies=[require_perm(DictPerm.LIST)],
+    summary="获取字典数据列表",
+)
 async def list_dict_data(
     query: Annotated[DictDataListQuery, Query()],
-    _admin: SuperAdminDep,
     service: DictDataServiceDep,
 ) -> R[Page[DictDataResponse]]:
-    """字典管理页在用；权限点模块接入前由超级管理员门禁代管。"""
+    """字典管理页在用。"""
     result = await service.list_data(query.to_criteria(), query.to_window())
     return R.ok(Page.from_result(result.map(DictDataResponse.from_view), query=query))
 
@@ -84,12 +88,12 @@ async def list_dict_data_by_type(
     "/export",
     response_model=None,
     responses={HTTPStatus.OK: {"content": {XLSX_MEDIA_TYPE: {}}, "description": "xlsx 文件"}},
+    dependencies=[require_perm(DictPerm.EXPORT)],
     summary="导出字典数据列表",
 )
 @oper_log("字典数据", business_type=BusinessType.EXPORT)
 async def export_dict_data(
     query: Annotated[DictDataFilterQuery, Query()],
-    _admin: SuperAdminDep,
     service: DictDataServiceDep,
     labels: DictLabelsDep,
 ) -> Response:
@@ -114,40 +118,53 @@ async def export_dict_data(
     "",
     response_model=R[DictDataResponse],
     status_code=HTTPStatus.CREATED,
+    dependencies=[require_perm(DictPerm.ADD)],
     summary="新增字典数据",
 )
 @oper_log("字典数据", business_type=BusinessType.INSERT)
 async def create_dict_data(
-    body: DictDataSaveRequest, _admin: SuperAdminDep, service: DictDataServiceDep
+    body: DictDataSaveRequest, service: DictDataServiceDep
 ) -> R[DictDataResponse]:
     view = await service.create_data(body.to_draft())
     return R.ok(DictDataResponse.from_view(view), msg="新增成功")
 
 
-@router.put("", response_model=R[DictDataResponse], summary="修改字典数据")
+@router.put(
+    "",
+    response_model=R[DictDataResponse],
+    dependencies=[require_perm(DictPerm.EDIT)],
+    summary="修改字典数据",
+)
 @oper_log("字典数据", business_type=BusinessType.UPDATE)
 async def update_dict_data(
-    body: DictDataUpdateRequest, _admin: SuperAdminDep, service: DictDataServiceDep
+    body: DictDataUpdateRequest, service: DictDataServiceDep
 ) -> R[DictDataResponse]:
     view = await service.update_data(body.dict_code, body.to_draft())
     return R.ok(DictDataResponse.from_view(view), msg="修改成功")
 
 
-@router.delete("/{dict_codes}", response_model=R[None], summary="删除字典数据")
+@router.delete(
+    "/{dict_codes}",
+    response_model=R[None],
+    dependencies=[require_perm(DictPerm.REMOVE)],
+    summary="删除字典数据",
+)
 @oper_log("字典数据", business_type=BusinessType.DELETE)
-async def delete_dict_data(
-    dict_codes: DictCodesPath, _admin: SuperAdminDep, service: DictDataServiceDep
-) -> R[None]:
+async def delete_dict_data(dict_codes: DictCodesPath, service: DictDataServiceDep) -> R[None]:
     """删一批字典数据。有一条不在库里就整批都不删。"""
     await service.delete_data(parse_dict_codes(dict_codes))
     return R.ok(msg="删除成功")
 
 
 # 查询接口不标 @oper_log。声明在最后：前面那些固定路径得先匹配上。
-@router.get("/{dict_code}", response_model=R[DictDataResponse], summary="获取字典数据详细信息")
+@router.get(
+    "/{dict_code}",
+    response_model=R[DictDataResponse],
+    dependencies=[require_perm(DictPerm.QUERY)],
+    summary="获取字典数据详细信息",
+)
 async def get_dict_data(
     dict_code: Annotated[int, Path(gt=0, description="字典编码")],
-    _admin: SuperAdminDep,
     service: DictDataServiceDep,
 ) -> R[DictDataResponse]:
     return R.ok(DictDataResponse.from_view(await service.get_data(dict_code)))

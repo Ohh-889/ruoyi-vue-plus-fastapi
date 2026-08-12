@@ -47,7 +47,8 @@
 
 ## HTTP 接口
 
-全部挂在 `/api/v1/system/dept`，权限点模块接入前由超级管理员门禁代管：
+全部挂在 `/api/v1/system/dept`，每条卡一个权限码（`DeptPerm`），取值逐字对齐 RuoYi 的
+`@SaCheckPermission("system:dept:*")`：
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
@@ -99,8 +100,8 @@ RuoYi 查子树用 `find_in_set(dept_id, ancestors)`，结果一样但用不上�
 
 ## 已知缺口
 
-- **没有数据权限**，对应 RuoYi 的 `checkDeptDataScope`。现在靠超级管理员门禁挡着，接上权限
-  模块之后要在用例入口补一层"这个人能不能碰这个部门"。
+- **没有数据权限**，对应 RuoYi 的 `checkDeptDataScope`。权限码只回答"能不能改部门"，回答不了
+  "能不能改这个部门"，要在用例入口补一层。
 - **`parentName` 只有详情接口有值**，列表和下拉框里是 null，和 RuoYi 一致：前端手里已经有整棵
   树，自己对得出父节点名，为每一行多查一次是 N+1。
 - **同一父部门下部门名没有唯一约束**，和 RuoYi 一致（它靠 service 里查重）。并发创建能插进

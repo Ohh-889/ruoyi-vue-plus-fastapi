@@ -5,6 +5,22 @@ from __future__ import annotations
 from enum import StrEnum
 
 
+class LoginInfoPerm(StrEnum):
+    """本模块各接口要求的权限标识。取值逐字对齐 RuoYi `SysLogininforController` 上的注解。
+
+    `UNLOCK` 卡的那条接口不在本模块：解锁删的是登录失败计数，计数器归 auth，接口跟着落在
+    `/auth/lockout/{identity}`。码留在这里，它和 `sys_menu.perms` 里登录日志那一组是同一批。
+
+    声明在自己模块里，不建全局权限码表：一张列着所有模块所有权限的表会变成谁都不敢删的
+    文件，还把各模块的发版绑死。
+    """
+
+    LIST = "monitor:logininfor:list"
+    REMOVE = "monitor:logininfor:remove"
+    EXPORT = "monitor:logininfor:export"
+    UNLOCK = "monitor:logininfor:unlock"
+
+
 class LoginStatus(StrEnum):
     """这条记录是成功还是失败。取值和 models.py 里 status 列的注释一致。
 

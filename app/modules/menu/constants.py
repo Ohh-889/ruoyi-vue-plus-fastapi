@@ -4,6 +4,24 @@ from __future__ import annotations
 
 from enum import IntEnum, StrEnum
 
+
+class MenuPerm(StrEnum):
+    """本模块各接口要求的权限标识。取值逐字对齐 RuoYi `SysMenuController` 上的注解。
+
+    菜单接口在 RuoYi 那边是权限点和角色两道一起卡的：改菜单只有超管能做，看菜单再放开到
+    租户管理员。角色那一道见路由上的 `require_role`。
+
+    声明在自己模块里，不建全局权限码表：一张列着所有模块所有权限的表会变成谁都不敢删的
+    文件，还把各模块的发版绑死。
+    """
+
+    LIST = "system:menu:list"
+    QUERY = "system:menu:query"
+    ADD = "system:menu:add"
+    EDIT = "system:menu:edit"
+    REMOVE = "system:menu:remove"
+
+
 ROOT_MENU_ID = 0
 
 # 超管手里的权限标识。前端的 `hasPermi` 认这个通配符，和 RuoYi 一致。

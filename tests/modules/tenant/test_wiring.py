@@ -40,6 +40,7 @@ from app.modules.auth.session import AuthSession
 from app.modules.config.models import Config
 from app.modules.dept.models import Dept
 from app.modules.dict.models import DictData, DictType
+from app.modules.menu.constants import ALL_PERMISSIONS
 from app.modules.role.constants import TENANT_ADMIN_ROLE_KEY
 from app.modules.role.models import Role, RoleMenu
 from app.modules.tenant.api.v1.routes import router as tenant_router
@@ -110,7 +111,8 @@ def db_path(tmp_path: Path) -> Path:
     return path
 
 
-def as_user(user_id: int) -> AuthSession:
+def as_user(user_id: int, *permissions: str) -> AuthSession:
+    """一条会话。不给权限码就是个连列表都看不到的普通账号。"""
     now = datetime.now(UTC)
     return AuthSession(
         user_id=user_id,
@@ -120,6 +122,7 @@ def as_user(user_id: int) -> AuthSession:
         issued_at=now,
         expires_at=now + timedelta(minutes=30),
         refresh_digest="digest",
+        permissions=list(permissions),
     )
 
 
@@ -172,7 +175,9 @@ def tenant_app(db_path: Path, tenant_enabled: None) -> Iterator[FastAPI]:
     built.include_router(tenant_router, prefix=f"{get_settings().api_prefix}/v1")
     register_exception_handlers(built)
     built.dependency_overrides[session_scope] = override_session
-    built.dependency_overrides[get_current_session] = lambda: as_user(SUPER_ADMIN_ID)
+    built.dependency_overrides[get_current_session] = lambda: as_user(
+        SUPER_ADMIN_ID, ALL_PERMISSIONS
+    )
     built.dependency_overrides[get_redis_client] = lambda: redis
 
     install_tenant_scoping()
@@ -320,6 +325,35 @@ def test_a_normal_account_cannot_reach_the_management_endpoints(
     tenant_app: FastAPI, wired: TestClient, v1_prefix: str
 ) -> None:
     tenant_app.dependency_overrides[get_current_session] = lambda: as_user(NORMAL_USER_ID)
+
+    response = wired.get(f"{v1_prefix}/system/tenant/list")
+
+    assert response.status_code == 403
+
+
+def test_the_codes_alone_do_not_open_the_tenant_endpoints(
+    tenant_app: FastAPI, wired: TestClient, v1_prefix: str
+) -> None:
+    """租户管理卡的是"是不是平台方"这个身份，权限码配得再全也进不去。
+
+    这一条和下面那条一起，把两道门分开验：只验一道的话，另一道漏挂了测试仍然全绿。
+    """
+    tenant_app.dependency_overrides[get_current_session] = lambda: as_user(
+        NORMAL_USER_ID, ALL_PERMISSIONS
+    )
+
+    response = wired.get(f"{v1_prefix}/system/tenant/list")
+
+    assert response.status_code == 403
+
+
+def test_the_super_admin_still_needs_the_tenant_codes(
+    tenant_app: FastAPI, wired: TestClient, v1_prefix: str
+) -> None:
+    """反过来也一样：是超管但没配这组码，一样 403。RuoYi 那边两个注解也是各判各的。"""
+    tenant_app.dependency_overrides[get_current_session] = lambda: as_user(
+        SUPER_ADMIN_ID, "system:user:list"
+    )
 
     response = wired.get(f"{v1_prefix}/system/tenant/list")
 

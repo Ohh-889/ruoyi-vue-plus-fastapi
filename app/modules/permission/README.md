@@ -93,8 +93,8 @@ role / user 的写用例里，那边 import 本模块会成环（`role → permi
 
 `require_perm` / `require_role` 在 **`auth/dependencies.py`**，不在本模块。
 
-那里是 auth 给外部模块的入口（`CurrentUserDep` 和被它们替掉的 `SuperAdminDep` 都在那儿），
-而且本模块的 `dependencies.py` 不能 import auth——auth 要用它算权限，反过来会成环。
+那里是 auth 给外部模块的入口（`CurrentUserDep` 和只剩租户那几条在用的 `SuperAdminDep` 都在
+那儿），而且本模块的 `dependencies.py` 不能 import auth——auth 要用它算权限，反过来会成环。
 
 用法见 `app/modules/post/api/v1/routes.py`：
 

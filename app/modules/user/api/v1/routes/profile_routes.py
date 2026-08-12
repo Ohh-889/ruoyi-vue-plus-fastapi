@@ -2,7 +2,7 @@
 
 路径沿用 RuoYi 的 `/system/user/profile`，改密码那条是 `updatePwd`。
 
-**这三条挂 `CurrentUserDep` 而不是 `SuperAdminDep`**：改的是自己那一行，谁都该进得来。用户
+**这三条只挂 `CurrentUserDep`，一个权限码都不卡**：改的是自己那一行，谁都该进得来。用户
 id 只从会话取，请求体里没有这个字段。
 
 RuoYi 那边每条写接口还挂着 `DataPermissionHelper.ignore(...)`，因为"改自己"不该被数据权限

@@ -14,12 +14,13 @@ from python_calamine import load_workbook
 
 from app.core.excel import XLSX_MEDIA_TYPE
 from app.main import app
-from app.modules.auth.dependencies import get_super_admin
-from app.modules.config.api.deps import get_config_labels, get_config_service
+from app.modules.config.api.deps import get_config_labels
 from app.modules.config.api.labels import ConfigLabels
 from app.modules.config.constants import ConfigType
+from app.modules.config.dependencies import get_config_service
 from app.modules.config.listing import ConfigCriteria
 from app.modules.config.service import ConfigView
+from tests.conftest import grant
 
 EXPORT_HEADER = ["参数主键", "参数名称", "参数键名", "参数键值", "系统内置", "备注", "创建时间"]
 
@@ -58,7 +59,7 @@ class Session:
 
 def override(service: FakeConfigService) -> None:
     app.dependency_overrides[get_config_service] = lambda: service
-    app.dependency_overrides[get_super_admin] = Session
+    grant()
     app.dependency_overrides[get_config_labels] = lambda: ConfigLabels(
         yes_no={"Y": "是", "N": "否"}
     )

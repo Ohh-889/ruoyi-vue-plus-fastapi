@@ -8,6 +8,10 @@
 路径沿用 RuoYi 的驼峰写法（`changeStatus`、`syncTenantPackage`），改成别的写法要两个仓库一起
 发版。
 
+守卫比别的模块多一层：超管门禁加权限点两个都挂，对应 RuoYi 那边 `@SaCheckRole(SUPER_ADMIN)`
++ `@SaCheckPermission` 两个注解一起用。动态租户切换和两条同步（字典、参数）只有超管门禁，
+RuoYi 在那三条上也没挂权限点——它们卡的是身份，不是某个能配给角色的权限。
+
 带固定路径的几条都声明在 `/{record_id}` 前面，`/dynamic/clear` 又声明在 `/dynamic/{tenant_id}`
 前面。FastAPI 按声明顺序匹配，反过来的话 `clear` 会被当成租户编号传进去。
 
@@ -29,7 +33,7 @@ from app.core.excel import XLSX_MEDIA_TYPE, open_workbook, xlsx_response
 from app.core.operlog import BusinessType, oper_log
 from app.core.pagination import Page
 from app.core.response import R
-from app.modules.auth.dependencies import SuperAdminDep
+from app.modules.auth.dependencies import SuperAdminDep, require_perm
 from app.modules.tenant.api.deps import TenantAdminServiceDep, TenantLabelsDep
 from app.modules.tenant.api.v1.routes.secure_route import SecureRoute
 from app.modules.tenant.api.v1.schemas import (
@@ -42,7 +46,7 @@ from app.modules.tenant.api.v1.schemas import (
     TenantStatusRequest,
     TenantUpdateRequest,
 )
-from app.modules.tenant.constants import MAX_DELETE_IDS, TENANT_ID_LENGTH
+from app.modules.tenant.constants import MAX_DELETE_IDS, TENANT_ID_LENGTH, TenantPerm
 from app.modules.tenant.dependencies import DynamicTenantServiceDep, TenantServiceDep
 
 LOG_TITLE = "租户管理"
@@ -74,7 +78,12 @@ def parse_record_ids(raw: str) -> list[int]:
 
 
 # 查询接口不标 @oper_log
-@router.get("/list", response_model=R[Page[TenantResponse]], summary="查询租户列表")
+@router.get(
+    "/list",
+    response_model=R[Page[TenantResponse]],
+    dependencies=[require_perm(TenantPerm.LIST)],
+    summary="查询租户列表",
+)
 async def list_tenants(
     query: Annotated[TenantListQuery, Query()],
     _admin: SuperAdminDep,
@@ -93,6 +102,7 @@ async def list_tenants(
     "/export",
     response_model=None,
     responses={HTTPStatus.OK: {"content": {XLSX_MEDIA_TYPE: {}}, "description": "xlsx 文件"}},
+    dependencies=[require_perm(TenantPerm.EXPORT)],
     summary="导出租户列表",
 )
 @oper_log(LOG_TITLE, business_type=BusinessType.EXPORT)
@@ -122,7 +132,11 @@ async def export_tenants(
 
 
 @router.post(
-    "", response_model=R[TenantResponse], status_code=HTTPStatus.CREATED, summary="新增租户"
+    "",
+    response_model=R[TenantResponse],
+    status_code=HTTPStatus.CREATED,
+    dependencies=[require_perm(TenantPerm.ADD)],
+    summary="新增租户",
 )
 @api_encrypt()
 @oper_log(LOG_TITLE, business_type=BusinessType.INSERT, exclude_params=["password"])
@@ -138,7 +152,12 @@ async def create_tenant(
     return R.ok(TenantResponse.from_view(view), msg="新增成功")
 
 
-@router.put("", response_model=R[TenantResponse], summary="修改租户")
+@router.put(
+    "",
+    response_model=R[TenantResponse],
+    dependencies=[require_perm(TenantPerm.EDIT)],
+    summary="修改租户",
+)
 @oper_log(LOG_TITLE, business_type=BusinessType.UPDATE)
 async def update_tenant(
     body: TenantUpdateRequest, _admin: SuperAdminDep, service: TenantAdminServiceDep
@@ -148,7 +167,12 @@ async def update_tenant(
     return R.ok(TenantResponse.from_view(view), msg="修改成功")
 
 
-@router.put("/changeStatus", response_model=R[TenantResponse], summary="租户状态修改")
+@router.put(
+    "/changeStatus",
+    response_model=R[TenantResponse],
+    dependencies=[require_perm(TenantPerm.EDIT)],
+    summary="租户状态修改",
+)
 @oper_log(LOG_TITLE, business_type=BusinessType.UPDATE)
 async def change_status(
     body: TenantStatusRequest, _admin: SuperAdminDep, service: TenantAdminServiceDep
@@ -183,7 +207,12 @@ async def switch_dynamic_tenant(
     return R.ok(msg="操作成功")
 
 
-@router.get("/syncTenantPackage", response_model=R[None], summary="同步租户套餐")
+@router.get(
+    "/syncTenantPackage",
+    response_model=R[None],
+    dependencies=[require_perm(TenantPerm.EDIT)],
+    summary="同步租户套餐",
+)
 @oper_log(LOG_TITLE, business_type=BusinessType.UPDATE)
 async def sync_tenant_package(
     query: Annotated[SyncPackageQuery, Query()],
@@ -214,7 +243,12 @@ async def sync_tenant_config(_admin: SuperAdminDep, service: TenantAdminServiceD
     return R.ok(msg="同步租户参数配置成功")
 
 
-@router.delete("/{record_ids}", response_model=R[None], summary="删除租户")
+@router.delete(
+    "/{record_ids}",
+    response_model=R[None],
+    dependencies=[require_perm(TenantPerm.REMOVE)],
+    summary="删除租户",
+)
 @oper_log(LOG_TITLE, business_type=BusinessType.DELETE)
 async def delete_tenants(
     record_ids: TenantIdsPath, _admin: SuperAdminDep, service: TenantAdminServiceDep
@@ -228,7 +262,12 @@ async def delete_tenants(
 
 
 # 查询接口不标 @oper_log。声明在最后：前面那些固定路径都得先匹配上。
-@router.get("/{record_id}", response_model=R[TenantResponse], summary="获取租户详细信息")
+@router.get(
+    "/{record_id}",
+    response_model=R[TenantResponse],
+    dependencies=[require_perm(TenantPerm.QUERY)],
+    summary="获取租户详细信息",
+)
 async def get_tenant(
     record_id: RecordIdPath, _admin: SuperAdminDep, service: TenantServiceDep
 ) -> R[TenantResponse]:

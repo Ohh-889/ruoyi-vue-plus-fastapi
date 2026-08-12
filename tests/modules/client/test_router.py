@@ -10,12 +10,12 @@ from fastapi.testclient import TestClient
 
 from app.core.pagination import PageResult, PageWindow
 from app.main import app
-from app.modules.auth.dependencies import get_super_admin
 from app.modules.client.api.deps import get_client_admin_service, get_client_service
 from app.modules.client.exceptions import ClientRecordNotFound
 from app.modules.client.listing import ClientCriteria
 from app.modules.client.service import ClientDraft, ClientView
 from app.shared.enums import Status
+from tests.conftest import grant
 
 ADMIN_ID = 1
 
@@ -86,7 +86,7 @@ class FakeClientAdminService:
 def clients() -> Iterator[FakeClientService]:
     service = FakeClientService()
     app.dependency_overrides[get_client_service] = lambda: service
-    app.dependency_overrides[get_super_admin] = Session
+    grant()
 
     yield service
 
@@ -97,7 +97,7 @@ def clients() -> Iterator[FakeClientService]:
 def admin() -> Iterator[FakeClientAdminService]:
     service = FakeClientAdminService()
     app.dependency_overrides[get_client_admin_service] = lambda: service
-    app.dependency_overrides[get_super_admin] = Session
+    grant()
 
     yield service
 

@@ -279,10 +279,10 @@ class UserService:
         return await self._with_dept(user)
 
     async def ensure_super_admin(self, user_id: int) -> None:
-        """不是超管就抛。管理会话这类还没有权限点可挂的接口暂时靠它挡。
+        """不是超管就抛。租户管理那几条在权限点之外还要卡这个身份，用的就是它。
 
-        这是个**过渡措施**，角色模块落地后换成权限校验：它表达不了"运维角色也能强退"，
-        只能是"除了 1 号账号谁都不行"。粗，但不会放错人。
+        只认 `id == 1`，表达不了"运维角色也算平台方"。真要放开得先有平台管理员这个概念，
+        不是在这里加判断。
         """
         user = await self._repository.find_by_id(user_id)
         if user is None:

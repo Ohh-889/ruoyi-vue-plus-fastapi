@@ -8,12 +8,13 @@ from fastapi.testclient import TestClient
 
 from app.core.pagination import PageResult, PageWindow, SortDirection, SortItem
 from app.main import app
-from app.modules.auth.dependencies import get_super_admin
+from app.modules.auth.dependencies import get_current_session
 from app.modules.logininfor.api.deps import get_login_info_service
 from app.modules.logininfor.constants import LoginStatus
 from app.modules.logininfor.exceptions import LoginInfoNotFound
 from app.modules.logininfor.listing import LoginInfoCriteria
 from app.modules.logininfor.service import LoginInfoView
+from tests.conftest import grant
 
 
 def a_view(info_id: int = 1, **overrides: object) -> LoginInfoView:
@@ -61,12 +62,12 @@ class FakeLoginInfoService:
 def logs() -> Iterator[FakeLoginInfoService]:
     service = FakeLoginInfoService()
     app.dependency_overrides[get_login_info_service] = lambda: service
-    app.dependency_overrides[get_super_admin] = lambda: object()
+    grant()
 
     yield service
 
     app.dependency_overrides.pop(get_login_info_service, None)
-    app.dependency_overrides.pop(get_super_admin, None)
+    app.dependency_overrides.pop(get_current_session, None)
 
 
 def test_the_list_returns_ruoyi_field_names(

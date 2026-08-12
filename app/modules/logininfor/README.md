@@ -28,6 +28,11 @@
 
 **没有新增和修改**：这张表由认证流程写，能手工补一条或者改一条的审计记录不叫审计记录。
 
+四条各卡一个权限码（`LoginInfoPerm`），取值逐字对齐 RuoYi 的
+`@SaCheckPermission("monitor:logininfor:*")`；清空和批量删共用 `remove`，也跟着它。
+`LoginInfoPerm.UNLOCK` 卡的那条接口不在本模块：解锁删的是登录失败计数，计数器归 auth，
+接口跟着落在 `DELETE /auth/lockout/{identity}`。
+
 ## 导出
 
 `POST /export` 是本模块唯一不走 `R` 信封的接口，回的是 xlsx 文件流。

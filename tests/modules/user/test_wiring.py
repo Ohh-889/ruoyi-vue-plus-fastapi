@@ -27,6 +27,7 @@ from app.main import app
 from app.modules.auth.dependencies import get_current_session
 from app.modules.auth.session import AuthSession
 from app.modules.dept.models import Dept
+from app.modules.menu.constants import ALL_PERMISSIONS
 from app.modules.menu.models import Menu
 from app.modules.post.models import Post
 from app.modules.role.constants import SUPER_ADMIN_ROLE_ID
@@ -134,7 +135,7 @@ def wired_client(client: TestClient, db_path: Path) -> Iterator[TestClient]:
             yield session
 
     app.dependency_overrides[session_scope] = override_session
-    app.dependency_overrides[get_current_session] = lambda: as_user(SUPER_ADMIN_ID)
+    app.dependency_overrides[get_current_session] = lambda: as_user(SUPER_ADMIN_ID, ALL_PERMISSIONS)
 
     yield client
 

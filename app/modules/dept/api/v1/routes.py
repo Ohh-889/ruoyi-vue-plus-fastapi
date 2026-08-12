@@ -17,7 +17,7 @@ from pydantic import StringConstraints
 
 from app.core.operlog import BusinessType, OperLogRoute, oper_log
 from app.core.response import R
-from app.modules.auth.dependencies import SuperAdminDep
+from app.modules.auth.dependencies import require_perm
 from app.modules.dept.api.v1.schemas import (
     DeptQuery,
     DeptResponse,
@@ -25,6 +25,7 @@ from app.modules.dept.api.v1.schemas import (
     DeptTreeResponse,
     DeptUpdateRequest,
 )
+from app.modules.dept.constants import DeptPerm
 from app.modules.dept.dependencies import DeptAdminServiceDep, DeptServiceDep
 
 router = APIRouter(prefix="/system/dept", tags=["system-dept"], route_class=OperLogRoute)
@@ -49,13 +50,17 @@ def parse_dept_ids(raw: list[str] | None) -> list[int] | None:
 
 
 # 查询接口不标 @oper_log
-@router.get("/list", response_model=R[list[DeptResponse]], summary="获取部门列表")
+@router.get(
+    "/list",
+    response_model=R[list[DeptResponse]],
+    dependencies=[require_perm(DeptPerm.LIST)],
+    summary="获取部门列表",
+)
 async def list_depts(
     query: Annotated[DeptQuery, Query()],
-    _admin: SuperAdminDep,
     service: DeptServiceDep,
 ) -> R[list[DeptResponse]]:
-    """部门列表，平铺返回，前端按 parentId 组树；权限点模块接入前由超级管理员门禁代管。"""
+    """部门列表，平铺返回，前端按 parentId 组树。"""
     depts = await service.list_depts(query.to_criteria())
     return R.ok([DeptResponse.from_view(view) for view in depts])
 
@@ -64,11 +69,11 @@ async def list_depts(
 @router.get(
     "/list/exclude/{dept_id}",
     response_model=R[list[DeptResponse]],
+    dependencies=[require_perm(DeptPerm.LIST)],
     summary="查询部门列表（排除节点）",
 )
 async def list_depts_excluding(
     dept_id: DeptIdPath,
-    _admin: SuperAdminDep,
     service: DeptServiceDep,
 ) -> R[list[DeptResponse]]:
     """选上级部门的下拉框用它：去掉这个部门和它的子孙，选中它们就成环了。"""
@@ -81,11 +86,13 @@ async def list_depts_excluding(
     "/deptTree",
     response_model=R[list[DeptTreeResponse]],
     response_model_exclude_none=True,
+    # RuoYi 的部门树挂在用户管理那个 Controller 上，卡的是 system:user:list。这条是部门
+    # 管理页自己的树，跟着本模块的列表码走。
+    dependencies=[require_perm(DeptPerm.LIST)],
     summary="获取部门树列表",
 )
 async def dept_tree(
     query: Annotated[DeptQuery, Query()],
-    _admin: SuperAdminDep,
     service: DeptServiceDep,
 ) -> R[list[DeptTreeResponse]]:
     """当前租户的部门下拉树。"""
@@ -94,9 +101,13 @@ async def dept_tree(
 
 
 # 查询接口不标 @oper_log
-@router.get("/optionselect", response_model=R[list[DeptResponse]], summary="获取部门选择框列表")
+@router.get(
+    "/optionselect",
+    response_model=R[list[DeptResponse]],
+    dependencies=[require_perm(DeptPerm.QUERY)],
+    summary="获取部门选择框列表",
+)
 async def option_select(
-    _admin: SuperAdminDep,
     service: DeptServiceDep,
     dept_ids: DeptIdsQuery = None,
 ) -> R[list[DeptResponse]]:
@@ -105,36 +116,49 @@ async def option_select(
     return R.ok([DeptResponse.from_view(view) for view in depts])
 
 
-@router.post("", response_model=R[DeptResponse], status_code=HTTPStatus.CREATED, summary="新增部门")
+@router.post(
+    "",
+    response_model=R[DeptResponse],
+    status_code=HTTPStatus.CREATED,
+    dependencies=[require_perm(DeptPerm.ADD)],
+    summary="新增部门",
+)
 @oper_log("部门管理", business_type=BusinessType.INSERT)
-async def create_dept(
-    body: DeptSaveRequest, _admin: SuperAdminDep, service: DeptAdminServiceDep
-) -> R[DeptResponse]:
+async def create_dept(body: DeptSaveRequest, service: DeptAdminServiceDep) -> R[DeptResponse]:
     view = await service.create(body.to_draft())
     return R.ok(DeptResponse.from_view(view), msg="新增成功")
 
 
-@router.put("", response_model=R[DeptResponse], summary="修改部门")
+@router.put(
+    "",
+    response_model=R[DeptResponse],
+    dependencies=[require_perm(DeptPerm.EDIT)],
+    summary="修改部门",
+)
 @oper_log("部门管理", business_type=BusinessType.UPDATE)
-async def update_dept(
-    body: DeptUpdateRequest, _admin: SuperAdminDep, service: DeptAdminServiceDep
-) -> R[DeptResponse]:
+async def update_dept(body: DeptUpdateRequest, service: DeptAdminServiceDep) -> R[DeptResponse]:
     view = await service.update(body.dept_id, body.to_draft())
     return R.ok(DeptResponse.from_view(view), msg="修改成功")
 
 
-@router.delete("/{dept_id}", response_model=R[None], summary="删除部门")
+@router.delete(
+    "/{dept_id}",
+    response_model=R[None],
+    dependencies=[require_perm(DeptPerm.REMOVE)],
+    summary="删除部门",
+)
 @oper_log("部门管理", business_type=BusinessType.DELETE)
-async def delete_dept(
-    dept_id: DeptIdPath, _admin: SuperAdminDep, service: DeptAdminServiceDep
-) -> R[None]:
+async def delete_dept(dept_id: DeptIdPath, service: DeptAdminServiceDep) -> R[None]:
     await service.delete(dept_id)
     return R.ok(msg="删除成功")
 
 
 # 查询接口不标 @oper_log。声明在最后：前面那些固定路径都得先匹配上。
-@router.get("/{dept_id}", response_model=R[DeptResponse], summary="获取部门详细信息")
-async def get_dept(
-    dept_id: DeptIdPath, _admin: SuperAdminDep, service: DeptServiceDep
-) -> R[DeptResponse]:
+@router.get(
+    "/{dept_id}",
+    response_model=R[DeptResponse],
+    dependencies=[require_perm(DeptPerm.QUERY)],
+    summary="获取部门详细信息",
+)
+async def get_dept(dept_id: DeptIdPath, service: DeptServiceDep) -> R[DeptResponse]:
     return R.ok(DeptResponse.from_view(await service.get(dept_id)))

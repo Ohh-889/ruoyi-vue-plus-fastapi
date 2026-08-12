@@ -22,7 +22,7 @@ from app.core.excel import XLSX_MEDIA_TYPE, open_workbook, xlsx_response
 from app.core.operlog import BusinessType, OperLogRoute, oper_log
 from app.core.pagination import Page
 from app.core.response import R
-from app.modules.auth.dependencies import SuperAdminDep
+from app.modules.auth.dependencies import require_perm
 from app.modules.logininfor.api.deps import LoginInfoLabelsDep, LoginInfoServiceDep
 from app.modules.logininfor.api.v1.schemas import (
     LoginInfoExportRow,
@@ -30,6 +30,7 @@ from app.modules.logininfor.api.v1.schemas import (
     LoginInfoListQuery,
     LoginInfoResponse,
 )
+from app.modules.logininfor.constants import LoginInfoPerm
 
 router = APIRouter(
     prefix="/monitor/logininfor", tags=["monitor-logininfor"], route_class=OperLogRoute
@@ -45,13 +46,17 @@ def parse_info_ids(raw: str) -> list[int]:
 
 
 # 查询接口不标 @oper_log
-@router.get("/list", response_model=R[Page[LoginInfoResponse]], summary="获取系统访问记录列表")
+@router.get(
+    "/list",
+    response_model=R[Page[LoginInfoResponse]],
+    dependencies=[require_perm(LoginInfoPerm.LIST)],
+    summary="获取系统访问记录列表",
+)
 async def list_login_info(
     query: Annotated[LoginInfoListQuery, Query()],
-    _admin: SuperAdminDep,
     service: LoginInfoServiceDep,
 ) -> R[Page[LoginInfoResponse]]:
-    """查询当前租户的登录日志；权限点模块接入前由超级管理员门禁代管。"""
+    """查询当前租户的登录日志。"""
     result = await service.list_logins(query.to_criteria(), query.to_window())
     return R.ok(Page.from_result(result.map(LoginInfoResponse.from_view), query=query))
 
@@ -60,12 +65,12 @@ async def list_login_info(
     "/export",
     response_model=None,
     responses={HTTPStatus.OK: {"content": {XLSX_MEDIA_TYPE: {}}, "description": "xlsx 文件"}},
+    dependencies=[require_perm(LoginInfoPerm.EXPORT)],
     summary="导出系统访问记录列表",
 )
 @oper_log("登录日志", business_type=BusinessType.EXPORT)
 async def export_login_info(
     query: Annotated[LoginInfoFilterQuery, Query()],
-    _admin: SuperAdminDep,
     service: LoginInfoServiceDep,
     labels: LoginInfoLabelsDep,
 ) -> Response:
@@ -87,9 +92,14 @@ async def export_login_info(
 
 
 # 声明在 /{info_ids} 前面：那条虽然只收数字，但顺序反过来读代码的人得自己去推断为什么不冲突。
-@router.delete("/clean", response_model=R[None], summary="清理系统访问记录")
+@router.delete(
+    "/clean",
+    response_model=R[None],
+    dependencies=[require_perm(LoginInfoPerm.REMOVE)],
+    summary="清理系统访问记录",
+)
 @oper_log("登录日志", business_type=BusinessType.CLEAN)
-async def clean_login_info(_admin: SuperAdminDep, service: LoginInfoServiceDep) -> R[None]:
+async def clean_login_info(service: LoginInfoServiceDep) -> R[None]:
     """清空当前租户的登录日志。
 
     RuoYi 在这条接口上挂了分布式锁（`@Lock4j`），本项目还没有锁设施。并发点两次的后果是白删
@@ -99,11 +109,14 @@ async def clean_login_info(_admin: SuperAdminDep, service: LoginInfoServiceDep) 
     return R.ok(msg="清空成功")
 
 
-@router.delete("/{info_ids}", response_model=R[None], summary="批量删除登录日志")
+@router.delete(
+    "/{info_ids}",
+    response_model=R[None],
+    dependencies=[require_perm(LoginInfoPerm.REMOVE)],
+    summary="批量删除登录日志",
+)
 @oper_log("登录日志", business_type=BusinessType.DELETE)
-async def delete_login_info(
-    info_ids: InfoIdsPath, _admin: SuperAdminDep, service: LoginInfoServiceDep
-) -> R[None]:
+async def delete_login_info(info_ids: InfoIdsPath, service: LoginInfoServiceDep) -> R[None]:
     """删一批登录日志。有一条不在库里就整批都不删。"""
     await service.delete(parse_info_ids(info_ids))
     return R.ok(msg="删除成功")

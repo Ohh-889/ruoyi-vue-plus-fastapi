@@ -14,7 +14,6 @@ from python_calamine import load_workbook
 
 from app.core.excel import XLSX_MEDIA_TYPE
 from app.main import app
-from app.modules.auth.dependencies import get_super_admin
 from app.modules.dict.api.deps import (
     get_dict_data_service,
     get_dict_labels,
@@ -24,6 +23,7 @@ from app.modules.dict.api.labels import DictLabels
 from app.modules.dict.constants import YesNo
 from app.modules.dict.listing import DictDataCriteria, DictTypeCriteria
 from app.modules.dict.service import DictDataView, DictTypeView
+from tests.conftest import grant
 
 ADMIN_ID = 1
 TYPE_EXPORT_HEADER = ["字典主键", "字典名称", "字典类型", "备注", "创建时间"]
@@ -107,12 +107,12 @@ def labels() -> DictLabels:
 
 def override_types(service: FakeDictTypeService) -> None:
     app.dependency_overrides[get_dict_type_service] = lambda: service
-    app.dependency_overrides[get_super_admin] = Session
+    grant()
 
 
 def override_data(service: FakeDictDataService) -> None:
     app.dependency_overrides[get_dict_data_service] = lambda: service
-    app.dependency_overrides[get_super_admin] = Session
+    grant()
     app.dependency_overrides[get_dict_labels] = labels
 
 

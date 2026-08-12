@@ -7,7 +7,22 @@
 
 from __future__ import annotations
 
+from enum import StrEnum
+
 from app.core.operlog import BusinessType, OperatorType, OperStatus
+
+
+class OperLogPerm(StrEnum):
+    """本模块各接口要求的权限标识。取值逐字对齐 RuoYi `SysOperlogController` 上的注解。
+
+    声明在自己模块里，不建全局权限码表：一张列着所有模块所有权限的表会变成谁都不敢删的
+    文件，还把各模块的发版绑死。
+    """
+
+    LIST = "monitor:operlog:list"
+    REMOVE = "monitor:operlog:remove"
+    EXPORT = "monitor:operlog:export"
+
 
 # 对齐 RuoYi BusinessType 的 ordinal。少一项就会落成 0（其它），所以加枚举成员时这里要跟着加，
 # tests/modules/operlog/test_sink.py 会盯着两边一样全。

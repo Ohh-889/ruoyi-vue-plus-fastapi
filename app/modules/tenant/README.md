@@ -95,9 +95,12 @@ api/v1/routes 两个前缀各一个路由文件，`__init__.py` 合并成一个 
 
 三条同步是 GET 却会写数据，和 RuoYi 一致：前端已经这么调了，改成 POST 要两个仓库一起发版。
 
-租户那几条只挂 `SuperAdminDep`（RuoYi 是 `@SaCheckRole(SUPER_ADMIN)`），权限点模块接入前由
-超管门禁代管。套餐那几条超管门禁和权限点两道都挂，对齐 RuoYi 那边两个注解一起用的写法，
-权限码在 `constants.py` 的 `TenantPackagePerm`。
+租户和套餐两组接口都是超管门禁加权限点两道一起挂，对齐 RuoYi 那边
+`@SaCheckRole(SUPER_ADMIN)` + `@SaCheckPermission` 两个注解一起用的写法。权限码在
+`constants.py` 的 `TenantPerm` / `TenantPackagePerm`。
+
+**动态租户切换和两条同步（字典、参数）只有超管门禁，没有权限点**，RuoYi 在那三条上也没挂：
+它们卡的是"你是不是平台方"这个身份，不是一个能配给某个角色的权限。
 
 ### 和 RuoYi 有意不同的几处
 
@@ -184,6 +187,12 @@ api/v1/routes 两个前缀各一个路由文件，`__init__.py` 合并成一个 
 
 租户列表那条接口不受它影响：`sys_tenant` 不带隔离列，切过去之后看到的仍然是全部租户，否则
 超管切进去就再也切不回来。
+
+**redis 这边只有一半自动跟着切。** 不带 `global:` 前缀的 key 由客户端在发命令那一刻从上下文
+取租户段（参数缓存、字典缓存、OSS 配置缓存），跟数据库那边一致，不用管。`global:` 下的 key
+客户端不加租户段，租户是拼在 key 里的一个参数，跟不跟着切完全取决于调用方传了什么——会话索引
+和登录失败计数就是这一类，接口层得声明 `EffectiveTenantDep` 取租户，拿 `session.tenant_id` 的
+症状是同一个页面上两块数据分属两家租户。新加这类 key 时按同一条判断。
 
 单租户部署下这条功能整个是空操作，`effective_tenant_id` 直接返回会话里的租户，一次 redis
 都不查——它在每个已登录请求的路径上。

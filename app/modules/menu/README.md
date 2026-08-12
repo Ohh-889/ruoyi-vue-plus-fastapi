@@ -24,8 +24,10 @@ HTTP 接口都在 `/api/v1/system/menu` 下，路径沿用 RuoYi 的驼峰写法
 | DELETE | `/{menuId}` | 删除一条 |
 | DELETE | `/cascade/{menuIds}` | 批量删除，同时解除角色绑定 |
 
-`/getRouters` 只要求登录；其余接口在权限点模块接入前由超级管理员门禁（`SuperAdminDep`）
-代管，RuoYi 那边是 `@SaCheckPermission("system:menu:*")` 加超管/租管角色。
+`/getRouters` 只要求登录；其余接口两道门一起卡，和 RuoYi 一样：权限码（`MenuPerm`，
+`@SaCheckPermission("system:menu:*")`）加角色。改菜单那几条只认超管，看菜单那几条放开到
+租户管理员——菜单是全平台共用的那一份，改坏了所有租户一起进不了后台，而租管要照着菜单树给
+自己家的角色授权。
 
 `perms_of(user_id, unrestricted=)` 没有自己的接口，是给 user 模块的 `/system/user/getInfo`
 用的：这个人手里有哪些权限标识，前端按钮级的显隐按它算。`unrestricted` 是超管，直接给
@@ -76,11 +78,8 @@ HTTP 接口都在 `/api/v1/system/menu` 下，路径沿用 RuoYi 的驼峰写法
 
 ## 已知缺口
 
-- **权限校验是超管门禁代管的**，表达不了"运维角色也能改菜单"。权限点模块落地后把
-  `SuperAdminDep` 换成权限校验，端点一行不用动。
-- **`/list` 不按调用者的角色过滤。** RuoYi 那边非超管只看得到自己有权限的菜单，这里因为
-  只有超管进得来，过滤这一步没有意义。角色门禁接上之后要把 `menu_ids` 传进
-  `MenuRepository.find_all`。
+- **`/list` 不按调用者的角色过滤。** RuoYi 那边非超管只看得到自己有权限的菜单，这里回的
+  是全量。租户管理员现在也进得来这条，要把 `menu_ids` 传进 `MenuRepository.find_all` 才算补上。
 - **改父菜单不校验会不会成环。** 只拦了"上级是自己"，把 A 挂到自己的子孙 B 下面查不出来，
   组树时那一支会整个脱离。RuoYi 也一样。
 - **`perms` 没有唯一约束**，两条菜单可以配同一个权限标识，和 RuoYi 一致。

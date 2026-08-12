@@ -6,6 +6,25 @@ from datetime import timedelta
 from enum import StrEnum
 
 
+class DictPerm(StrEnum):
+    """字典类型和字典数据两组接口要求的权限标识。取值逐字对齐 RuoYi
+    `SysDictTypeController` / `SysDictDataController` 上的注解。
+
+    两组接口共用同一批码（RuoYi 就是这么挂的）：字典数据是字典类型的下级页面，管理它们的是
+    同一个人。
+
+    声明在自己模块里，不建全局权限码表：一张列着所有模块所有权限的表会变成谁都不敢删的
+    文件，还把各模块的发版绑死。
+    """
+
+    LIST = "system:dict:list"
+    QUERY = "system:dict:query"
+    ADD = "system:dict:add"
+    EDIT = "system:dict:edit"
+    REMOVE = "system:dict:remove"
+    EXPORT = "system:dict:export"
+
+
 class YesNo(StrEnum):
     """字典数据的"是否默认"。取值和前端字典 sys_yes_no 一致，改动要两边一起改。
 

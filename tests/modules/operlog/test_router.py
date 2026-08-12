@@ -8,11 +8,12 @@ from fastapi.testclient import TestClient
 
 from app.core.pagination import PageResult, PageWindow, SortDirection, SortItem
 from app.main import app
-from app.modules.auth.dependencies import get_super_admin
+from app.modules.auth.dependencies import get_current_session
 from app.modules.operlog.api.deps import get_oper_log_service
 from app.modules.operlog.exceptions import OperLogNotFound
 from app.modules.operlog.listing import OperLogCriteria
 from app.modules.operlog.service import OperLogView
+from tests.conftest import grant
 
 
 def a_view(oper_id: int = 1, **overrides: object) -> OperLogView:
@@ -67,12 +68,12 @@ class FakeOperLogService:
 def logs() -> Iterator[FakeOperLogService]:
     service = FakeOperLogService()
     app.dependency_overrides[get_oper_log_service] = lambda: service
-    app.dependency_overrides[get_super_admin] = lambda: object()
+    grant()
 
     yield service
 
     app.dependency_overrides.pop(get_oper_log_service, None)
-    app.dependency_overrides.pop(get_super_admin, None)
+    app.dependency_overrides.pop(get_current_session, None)
 
 
 def test_the_list_returns_ruoyi_field_names(

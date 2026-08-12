@@ -6,6 +6,24 @@ from datetime import timedelta
 from enum import StrEnum
 
 
+class ConfigPerm(StrEnum):
+    """本模块各接口要求的权限标识。取值逐字对齐 RuoYi `SysConfigController` 上的注解。
+
+    声明在自己模块里，不建全局权限码表：一张列着所有模块所有权限的表会变成谁都不敢删的
+    文件，还把各模块的发版绑死。
+
+    端点引常量不写字面量。同一个码同时存在于这里、`sys_menu.perms` 和前端三处，写字面量
+    意味着改一处另外两处静默失配，症状是按钮永远点不动而没有任何报错。
+    """
+
+    LIST = "system:config:list"
+    QUERY = "system:config:query"
+    ADD = "system:config:add"
+    EDIT = "system:config:edit"
+    REMOVE = "system:config:remove"
+    EXPORT = "system:config:export"
+
+
 class ConfigType(StrEnum):
     """系统内置标记。取值和字典 sys_yes_no 一致，导出时靠它翻译成"是 / 否"。
 

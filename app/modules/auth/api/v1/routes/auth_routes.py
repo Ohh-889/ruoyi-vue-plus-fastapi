@@ -33,16 +33,18 @@ from app.modules.auth.api.v1.schemas import (
 from app.modules.auth.dependencies import (
     AuthServiceDep,
     CallerDep,
+    EffectiveTenantDep,
     EmailLoginDep,
     LoginLockoutDep,
     OptionalBearerTokenDep,
     RegistrationServiceDep,
     RequestHostDep,
     SmsLoginDep,
-    SuperAdminDep,
     SuperAdminFlagDep,
     TenantServiceDep,
+    require_perm,
 )
+from app.modules.logininfor.constants import LoginInfoPerm
 
 # 登录、登出、注册**故意不标 @oper_log**：这三件事已经进了登录日志（sys_logininfor），那张表
 # 的字段就是为它们设计的——客户端、浏览器、操作系统、失败原因，操作日志一样都没有，而
@@ -138,11 +140,18 @@ async def refresh_token(
     return R.ok(LoginTokenResponse.from_tokens(await service.refresh(body.refresh_token)))
 
 
-@router.delete("/lockout/{identity}", response_model=R[bool], summary="解锁被锁定的账号")
+@router.delete(
+    "/lockout/{identity}",
+    response_model=R[bool],
+    # 码是登录日志那一组的：RuoYi 的解锁接口挂在 SysLogininforController 上，这里只是把
+    # 端点搬到了计数器所在的模块
+    dependencies=[require_perm(LoginInfoPerm.UNLOCK)],
+    summary="解锁被锁定的账号",
+)
 @oper_log("账户解锁", business_type=BusinessType.OTHER)
 async def unlock_account(
     identity: Annotated[str, Path(min_length=1, max_length=255, description="账号名/邮箱/手机号")],
-    admin: SuperAdminDep,
+    tenant_id: EffectiveTenantDep,
     lockout: LoginLockoutDep,
 ) -> R[bool]:
     """把连续输错攒下的失败计数抹掉，返回原来锁没锁着。
@@ -151,9 +160,12 @@ async def unlock_account(
     这里；用 DELETE 是因为它删的就是那个 key，GET 不该改状态。
 
     `identity` 是"登录时填的那个串"：密码登录是账号名，邮箱和短信登录分别是邮箱和手机号，
-    三种方式各按自己的身份计数。租户取自调用者自己的会话，传不了别家的。
+    三种方式各按自己的身份计数。租户不收参数，只解得开当前租户的锁。
+
+    租户取当前生效的那个而不是会话上的：计数器 key 自己带租户段，两家撞上同名账号（`admin`、
+    或者同一个手机号）时，拿会话那个会去抹自己家那条计数，而目标账号还锁着。
     """
-    return R.ok(await lockout.unlock(admin.tenant_id, identity), msg="解锁成功")
+    return R.ok(await lockout.unlock(tenant_id, identity), msg="解锁成功")
 
 
 @router.post(

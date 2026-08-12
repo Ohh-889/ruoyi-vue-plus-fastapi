@@ -51,8 +51,8 @@ HTTP 接口都在 `/api/v1/system/role` 下，路径沿用 RuoYi 的驼峰写法
 | DELETE | `/{roleIds}` | 删除，逗号分隔可批量 |
 | GET | `/{roleId}` | 角色详情 |
 
-权限点模块接入前，这些接口都由超级管理员门禁（`SuperAdminDep`）代管，RuoYi 那边是
-`@SaCheckPermission("system:role:*")`。
+每条接口卡一个权限码（`RolePerm`），取值逐字对齐 RuoYi 的 `@SaCheckPermission("system:role:*")`。
+授权那几条（`authUser/*`）跟着角色自己的 list / edit 走，不另开一组码。
 
 `authUser/cancelAll` 和 `authUser/selectAll` 的参数在**查询串**上而不是请求体里，因为 RuoYi
 这两条用的是 `@RequestParam` 而不是 `@RequestBody`。
@@ -139,7 +139,7 @@ SysRoleVo 上那几个 `@ExcelProperty`，两边导出的文件对得上；`flag
 
 - **`data_scope` 存得下、查得出，但还没有生效逻辑。** 数据权限过滤（本部门、本部门及以下、仅
   本人）没接进查询，`sys_role_dept` 目前只是被界面读写的一张表。
-- **`checkRoleDataScope` 没有对应实现。** RuoYi 用它挡住"改别人数据范围之外的角色"，这里所有
-  接口都由超管门禁代管，超管在 RuoYi 那边也是直接跳过这条检查的。权限点模块接进来时要一起补。
+- **`checkRoleDataScope` 没有对应实现。** RuoYi 用它挡住"改别人数据范围之外的角色"，这里只卡到
+  权限码这一层：拿着 `system:role:edit` 的人能改本租户任何一个角色。要补的话补在用例入口。
 - `menu_ids_of_user` 每次都查库，没有缓存。RuoYi 把权限串缓存在登录会话里，菜单一改要等换发令
   牌才生效；这里选了每次查，代价是每次 `/getRouters` 多两条小查询。

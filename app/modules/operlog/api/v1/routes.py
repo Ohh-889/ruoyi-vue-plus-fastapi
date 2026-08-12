@@ -20,7 +20,7 @@ from app.core.excel import XLSX_MEDIA_TYPE, open_workbook, xlsx_response
 from app.core.operlog import BusinessType, OperLogRoute, oper_log
 from app.core.pagination import Page
 from app.core.response import R
-from app.modules.auth.dependencies import SuperAdminDep
+from app.modules.auth.dependencies import require_perm
 from app.modules.operlog.api.deps import OperLogLabelsDep, OperLogServiceDep
 from app.modules.operlog.api.v1.schemas import (
     OperLogExportRow,
@@ -28,6 +28,7 @@ from app.modules.operlog.api.v1.schemas import (
     OperLogListQuery,
     OperLogResponse,
 )
+from app.modules.operlog.constants import OperLogPerm
 
 router = APIRouter(prefix="/monitor/operlog", tags=["monitor-operlog"], route_class=OperLogRoute)
 
@@ -41,13 +42,17 @@ def parse_oper_ids(raw: str) -> list[int]:
 
 
 # 查询接口不标 @oper_log
-@router.get("/list", response_model=R[Page[OperLogResponse]], summary="获取操作日志记录列表")
+@router.get(
+    "/list",
+    response_model=R[Page[OperLogResponse]],
+    dependencies=[require_perm(OperLogPerm.LIST)],
+    summary="获取操作日志记录列表",
+)
 async def list_oper_logs(
     query: Annotated[OperLogListQuery, Query()],
-    _admin: SuperAdminDep,
     service: OperLogServiceDep,
 ) -> R[Page[OperLogResponse]]:
-    """查询当前租户的操作日志；权限点模块接入前由超级管理员门禁代管。"""
+    """查询当前租户的操作日志。"""
     result = await service.list_oper_logs(query.to_criteria(), query.to_window())
     return R.ok(Page.from_result(result.map(OperLogResponse.from_view), query=query))
 
@@ -56,12 +61,12 @@ async def list_oper_logs(
     "/export",
     response_model=None,
     responses={HTTPStatus.OK: {"content": {XLSX_MEDIA_TYPE: {}}, "description": "xlsx 文件"}},
+    dependencies=[require_perm(OperLogPerm.EXPORT)],
     summary="导出操作日志记录列表",
 )
 @oper_log("操作日志", business_type=BusinessType.EXPORT)
 async def export_oper_logs(
     query: Annotated[OperLogFilterQuery, Query()],
-    _admin: SuperAdminDep,
     service: OperLogServiceDep,
     labels: OperLogLabelsDep,
 ) -> Response:
@@ -83,9 +88,14 @@ async def export_oper_logs(
 
 
 # 声明在 /{oper_ids} 前面：那条虽然只收数字，但顺序反过来读代码的人得自己去推断为什么不冲突。
-@router.delete("/clean", response_model=R[None], summary="清理操作日志记录")
+@router.delete(
+    "/clean",
+    response_model=R[None],
+    dependencies=[require_perm(OperLogPerm.REMOVE)],
+    summary="清理操作日志记录",
+)
 @oper_log("操作日志", business_type=BusinessType.CLEAN)
-async def clean_oper_logs(_admin: SuperAdminDep, service: OperLogServiceDep) -> R[None]:
+async def clean_oper_logs(service: OperLogServiceDep) -> R[None]:
     """清空当前租户的操作日志。
 
     清完表里立刻又有一条日志，就是这次清空自己的记录（RuoYi 也一样）。
@@ -97,11 +107,14 @@ async def clean_oper_logs(_admin: SuperAdminDep, service: OperLogServiceDep) -> 
     return R.ok(msg="清空成功")
 
 
-@router.delete("/{oper_ids}", response_model=R[None], summary="批量删除操作日志记录")
+@router.delete(
+    "/{oper_ids}",
+    response_model=R[None],
+    dependencies=[require_perm(OperLogPerm.REMOVE)],
+    summary="批量删除操作日志记录",
+)
 @oper_log("操作日志", business_type=BusinessType.DELETE)
-async def delete_oper_logs(
-    oper_ids: OperIdsPath, _admin: SuperAdminDep, service: OperLogServiceDep
-) -> R[None]:
+async def delete_oper_logs(oper_ids: OperIdsPath, service: OperLogServiceDep) -> R[None]:
     """删一批日志。有一条不在库里就整批都不删。"""
     await service.delete(parse_oper_ids(oper_ids))
     return R.ok(msg="删除成功")

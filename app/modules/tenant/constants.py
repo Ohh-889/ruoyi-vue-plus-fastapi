@@ -5,6 +5,24 @@ from __future__ import annotations
 from enum import StrEnum
 
 
+class TenantPerm(StrEnum):
+    """租户那几条接口要求的权限标识。取值逐字对齐 RuoYi `SysTenantController` 上的注解。
+
+    动态租户切换和两条同步（字典、参数）没有对应的码：RuoYi 在那三条上只挂了
+    `@SaCheckRole(SUPER_ADMIN)`，超管身份本身就是门禁。
+
+    声明在自己模块里，不建全局权限码表：一张列着所有模块所有权限的表会变成谁都不敢删的
+    文件，还把各模块的发版绑死。
+    """
+
+    LIST = "system:tenant:list"
+    QUERY = "system:tenant:query"
+    ADD = "system:tenant:add"
+    EDIT = "system:tenant:edit"
+    REMOVE = "system:tenant:remove"
+    EXPORT = "system:tenant:export"
+
+
 class TenantPackagePerm(StrEnum):
     """套餐那几条接口要求的权限标识。取值逐字对齐 RuoYi `SysTenantPackageController` 上的注解。
 
@@ -13,8 +31,6 @@ class TenantPackagePerm(StrEnum):
 
     端点引常量不写字面量。同一个码同时存在于这里、`sys_menu.perms` 和前端三处，写字面量
     意味着改一处另外两处静默失配，症状是按钮永远点不动而没有任何报错。
-
-    租户那几条接口没有对应的枚举：它们只挂了超管门禁，权限点还没接。
     """
 
     LIST = "system:tenantPackage:list"

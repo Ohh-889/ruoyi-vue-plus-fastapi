@@ -2,6 +2,27 @@
 
 from __future__ import annotations
 
+from enum import StrEnum
+
+
+class ClientPerm(StrEnum):
+    """本模块各接口要求的权限标识。取值逐字对齐 RuoYi `SysClientController` 上的注解。
+
+    声明在自己模块里，不建全局权限码表：一张列着所有模块所有权限的表会变成谁都不敢删的
+    文件，还把各模块的发版绑死。
+
+    端点引常量不写字面量。同一个码同时存在于这里、`sys_menu.perms` 和前端三处，写字面量
+    意味着改一处另外两处静默失配，症状是按钮永远点不动而没有任何报错。
+    """
+
+    LIST = "system:client:list"
+    QUERY = "system:client:query"
+    ADD = "system:client:add"
+    EDIT = "system:client:edit"
+    REMOVE = "system:client:remove"
+    EXPORT = "system:client:export"
+
+
 # 授权客户端的默认令牌时长。
 DEFAULT_ACTIVE_TIMEOUT_SECONDS = 30 * 60
 DEFAULT_TOKEN_TIMEOUT_SECONDS = 7 * 24 * 60 * 60

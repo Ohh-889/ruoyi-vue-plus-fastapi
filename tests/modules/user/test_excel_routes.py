@@ -16,7 +16,6 @@ from xlsxwriter import Workbook
 from app.config import Settings
 from app.core.excel import XLSX_MEDIA_TYPE
 from app.main import app
-from app.modules.auth.dependencies import get_super_admin
 from app.modules.user.api.deps import get_user_admin_service, get_user_labels
 from app.modules.user.api.labels import DictLabels, UserLabels
 from app.modules.user.api.v1.routes import user_routes as routes_module
@@ -24,6 +23,7 @@ from app.modules.user.dependencies import get_user_service
 from app.modules.user.listing import UserListFilter, UserListItem
 from app.modules.user.service import ImportFailure, ImportTally, UserImport
 from app.shared.enums import Status
+from tests.conftest import grant
 
 ADMIN_ID = 1
 EXPORT_HEADER = [
@@ -120,7 +120,7 @@ def labels() -> UserLabels:
 def users() -> Iterator[FakeUserService]:
     service = FakeUserService([[a_user_item()]])
     app.dependency_overrides[get_user_service] = lambda: service
-    app.dependency_overrides[get_super_admin] = Session
+    grant()
     app.dependency_overrides[get_user_labels] = labels
 
     yield service
@@ -132,7 +132,7 @@ def users() -> Iterator[FakeUserService]:
 def admin() -> Iterator[FakeUserAdminService]:
     service = FakeUserAdminService()
     app.dependency_overrides[get_user_admin_service] = lambda: service
-    app.dependency_overrides[get_super_admin] = Session
+    grant()
     app.dependency_overrides[get_user_labels] = labels
 
     yield service
@@ -209,7 +209,7 @@ def test_export_takes_the_same_filters_as_the_list(
 def test_export_walks_every_page(client: TestClient, v1_prefix: str) -> None:
     service = FakeUserService([[a_user_item(3)], [a_user_item(4, username="bob")]])
     app.dependency_overrides[get_user_service] = lambda: service
-    app.dependency_overrides[get_super_admin] = Session
+    grant()
     app.dependency_overrides[get_user_labels] = labels
 
     response = client.post(f"{v1_prefix}/system/user/export")
@@ -228,7 +228,7 @@ def test_paging_parameters_are_ignored_instead_of_refused(
     """
     service = FakeUserService([[a_user_item(3)], [a_user_item(4, username="bob")]])
     app.dependency_overrides[get_user_service] = lambda: service
-    app.dependency_overrides[get_super_admin] = Session
+    grant()
     app.dependency_overrides[get_user_labels] = labels
 
     response = client.post(f"{v1_prefix}/system/user/export", params={"current": 2, "size": 1})
@@ -314,7 +314,7 @@ def test_rows_the_service_refuses_land_in_the_same_failure_list(
 ) -> None:
     service = FakeUserAdminService(refusals={"bob"})
     app.dependency_overrides[get_user_admin_service] = lambda: service
-    app.dependency_overrides[get_super_admin] = Session
+    grant()
     app.dependency_overrides[get_user_labels] = labels
     content = an_import_file([["bob", "鲍勃", None, None, "男", "正常"]])
 

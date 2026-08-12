@@ -2,6 +2,26 @@
 
 from __future__ import annotations
 
+from enum import StrEnum
+
+
+class DeptPerm(StrEnum):
+    """本模块各接口要求的权限标识。取值逐字对齐 RuoYi `SysDeptController` 上的注解。
+
+    声明在自己模块里，不建全局权限码表：一张列着所有模块所有权限的表会变成谁都不敢删的
+    文件，还把各模块的发版绑死。
+
+    端点引常量不写字面量。同一个码同时存在于这里、`sys_menu.perms` 和前端三处，写字面量
+    意味着改一处另外两处静默失配，症状是按钮永远点不动而没有任何报错。
+    """
+
+    LIST = "system:dept:list"
+    QUERY = "system:dept:query"
+    ADD = "system:dept:add"
+    EDIT = "system:dept:edit"
+    REMOVE = "system:dept:remove"
+
+
 # 根部门的父 id。RuoYi 用 0 不用 NULL，ancestors 也是从 "0" 开始拼的。
 ROOT_DEPT_ID = 0
 

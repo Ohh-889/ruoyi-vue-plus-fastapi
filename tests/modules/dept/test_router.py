@@ -7,13 +7,14 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
-from app.modules.auth.dependencies import get_super_admin
+from app.modules.auth.dependencies import get_current_session
 from app.modules.dept.api.v1.schemas import DeptQuery
 from app.modules.dept.dependencies import get_dept_admin_service, get_dept_service
 from app.modules.dept.exceptions import DeptHasUsers, DeptNotFound
 from app.modules.dept.listing import DeptCriteria
 from app.modules.dept.service import DeptDraft, DeptTreeNode, DeptView
 from app.shared.enums import Status
+from tests.conftest import grant
 
 
 def a_view(dept_id: int = 101, **overrides: object) -> DeptView:
@@ -100,24 +101,24 @@ class FakeDeptAdminService:
 @pytest.fixture
 def depts() -> Iterator[FakeDeptService]:
     fake = FakeDeptService()
-    app.dependency_overrides[get_super_admin] = lambda: object()
+    grant()
     app.dependency_overrides[get_dept_service] = lambda: fake
 
     yield fake
 
-    app.dependency_overrides.pop(get_super_admin, None)
+    app.dependency_overrides.pop(get_current_session, None)
     app.dependency_overrides.pop(get_dept_service, None)
 
 
 @pytest.fixture
 def admin() -> Iterator[FakeDeptAdminService]:
     fake = FakeDeptAdminService()
-    app.dependency_overrides[get_super_admin] = lambda: object()
+    grant()
     app.dependency_overrides[get_dept_admin_service] = lambda: fake
 
     yield fake
 
-    app.dependency_overrides.pop(get_super_admin, None)
+    app.dependency_overrides.pop(get_current_session, None)
     app.dependency_overrides.pop(get_dept_admin_service, None)
 
 

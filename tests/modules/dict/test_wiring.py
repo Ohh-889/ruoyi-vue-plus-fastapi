@@ -29,6 +29,7 @@ from app.main import app
 from app.modules.auth.dependencies import get_current_session
 from app.modules.auth.session import AuthSession
 from app.modules.dict.models import DictData, DictType
+from app.modules.menu.constants import ALL_PERMISSIONS
 from app.modules.user.constants import SUPER_ADMIN_ID
 from app.modules.user.models import User
 from tests.infra.redis.conftest import PREFIX, FakePrefixedRedis
@@ -99,7 +100,8 @@ def db_path(tmp_path: Path) -> Path:
     return path
 
 
-def as_user(user_id: int) -> AuthSession:
+def as_user(user_id: int, *permissions: str) -> AuthSession:
+    """一条会话。不给权限码就是个什么管理接口都进不去的普通账号。"""
     now = datetime.now(UTC)
     return AuthSession(
         user_id=user_id,
@@ -109,6 +111,7 @@ def as_user(user_id: int) -> AuthSession:
         issued_at=now,
         expires_at=now + timedelta(minutes=30),
         refresh_digest="digest",
+        permissions=list(permissions),
     )
 
 
@@ -128,7 +131,7 @@ def wired_client(client: TestClient, db_path: Path) -> Iterator[TestClient]:
 
     app.dependency_overrides[session_scope] = override_session
     app.dependency_overrides[get_redis_client] = override_redis
-    app.dependency_overrides[get_current_session] = lambda: as_user(SUPER_ADMIN_ID)
+    app.dependency_overrides[get_current_session] = lambda: as_user(SUPER_ADMIN_ID, ALL_PERMISSIONS)
 
     yield client
 

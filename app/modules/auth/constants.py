@@ -8,6 +8,19 @@ from __future__ import annotations
 from enum import StrEnum
 
 
+class OnlinePerm(StrEnum):
+    """在线会话那几条管理端接口要求的权限标识。取值逐字对齐 RuoYi
+    `SysUserOnlineController` 上的注解，以及它菜单数据里的 `monitor:online:batchLogout`。
+
+    码是 `monitor:*`：RuoYi 把在线会话放在系统监控菜单下，而这里的端点跟着会话落在 auth
+    模块。码不跟着端点走——它同时写在 `sys_menu.perms` 和前端按钮上，改一个字三处要一起改。
+    """
+
+    LIST = "monitor:online:list"
+    FORCE_LOGOUT = "monitor:online:forceLogout"
+    BATCH_LOGOUT = "monitor:online:batchLogout"
+
+
 class GrantType(StrEnum):
     """本服务实现了哪几种登录方式。
 

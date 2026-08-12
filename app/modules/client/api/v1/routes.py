@@ -20,7 +20,7 @@ from app.core.excel import XLSX_MEDIA_TYPE, open_workbook, xlsx_response
 from app.core.operlog import BusinessType, OperLogRoute, oper_log
 from app.core.pagination import Page
 from app.core.response import R
-from app.modules.auth.dependencies import SuperAdminDep
+from app.modules.auth.dependencies import require_perm
 from app.modules.client.api.deps import (
     ClientAdminServiceDep,
     ClientLabelsDep,
@@ -35,6 +35,7 @@ from app.modules.client.api.v1.schemas import (
     ClientStatusRequest,
     ClientUpdateRequest,
 )
+from app.modules.client.constants import ClientPerm
 
 router = APIRouter(prefix="/system/client", tags=["system-client"], route_class=OperLogRoute)
 
@@ -50,13 +51,17 @@ def parse_record_ids(raw: str) -> list[int]:
 
 
 # 查询接口不标 @oper_log
-@router.get("/list", response_model=R[Page[ClientResponse]], summary="获取客户端列表")
+@router.get(
+    "/list",
+    response_model=R[Page[ClientResponse]],
+    dependencies=[require_perm(ClientPerm.LIST)],
+    summary="获取客户端列表",
+)
 async def list_clients(
     query: Annotated[ClientListQuery, Query()],
-    _admin: SuperAdminDep,
     service: ClientServiceDep,
 ) -> R[Page[ClientResponse]]:
-    """查询授权客户端；权限点模块接入前由超级管理员门禁代管。"""
+    """查询授权客户端。"""
     result = await service.list_clients(query.to_criteria(), query.to_window())
     return R.ok(Page.from_result(result.map(ClientResponse.from_view), query=query))
 
@@ -65,12 +70,12 @@ async def list_clients(
     "/export",
     response_model=None,
     responses={HTTPStatus.OK: {"content": {XLSX_MEDIA_TYPE: {}}, "description": "xlsx 文件"}},
+    dependencies=[require_perm(ClientPerm.EXPORT)],
     summary="导出客户端列表",
 )
 @oper_log("客户端管理", business_type=BusinessType.EXPORT)
 async def export_clients(
     query: Annotated[ClientFilterQuery, Query()],
-    _admin: SuperAdminDep,
     service: ClientServiceDep,
     labels: ClientLabelsDep,
 ) -> Response:
@@ -94,40 +99,57 @@ async def export_clients(
 
 
 @router.post(
-    "", response_model=R[ClientResponse], status_code=HTTPStatus.CREATED, summary="新增客户端"
+    "",
+    response_model=R[ClientResponse],
+    status_code=HTTPStatus.CREATED,
+    dependencies=[require_perm(ClientPerm.ADD)],
+    summary="新增客户端",
 )
 @oper_log("客户端管理", business_type=BusinessType.INSERT)
 async def create_client(
-    body: ClientSaveRequest, _admin: SuperAdminDep, service: ClientAdminServiceDep
+    body: ClientSaveRequest, service: ClientAdminServiceDep
 ) -> R[ClientResponse]:
     view = await service.create(body.to_draft())
     return R.ok(ClientResponse.from_view(view), msg="新增成功")
 
 
-@router.put("", response_model=R[ClientResponse], summary="修改客户端")
+@router.put(
+    "",
+    response_model=R[ClientResponse],
+    dependencies=[require_perm(ClientPerm.EDIT)],
+    summary="修改客户端",
+)
 @oper_log("客户端管理", business_type=BusinessType.UPDATE)
 async def update_client(
-    body: ClientUpdateRequest, _admin: SuperAdminDep, service: ClientAdminServiceDep
+    body: ClientUpdateRequest, service: ClientAdminServiceDep
 ) -> R[ClientResponse]:
     """改 key 和秘钥不会重算 client_id，已经装出去的端不受影响。"""
     view = await service.update(body.id, body.to_draft())
     return R.ok(ClientResponse.from_view(view), msg="修改成功")
 
 
-@router.put("/changeStatus", response_model=R[ClientResponse], summary="客户端状态修改")
+@router.put(
+    "/changeStatus",
+    response_model=R[ClientResponse],
+    dependencies=[require_perm(ClientPerm.EDIT)],
+    summary="客户端状态修改",
+)
 @oper_log("客户端管理", business_type=BusinessType.UPDATE)
 async def change_status(
-    body: ClientStatusRequest, _admin: SuperAdminDep, service: ClientAdminServiceDep
+    body: ClientStatusRequest, service: ClientAdminServiceDep
 ) -> R[ClientResponse]:
     view = await service.change_status(body.client_id, body.status)
     return R.ok(ClientResponse.from_view(view), msg="修改成功")
 
 
-@router.delete("/{record_ids}", response_model=R[None], summary="删除客户端")
+@router.delete(
+    "/{record_ids}",
+    response_model=R[None],
+    dependencies=[require_perm(ClientPerm.REMOVE)],
+    summary="删除客户端",
+)
 @oper_log("客户端管理", business_type=BusinessType.DELETE)
-async def delete_clients(
-    record_ids: ClientIdsPath, _admin: SuperAdminDep, service: ClientAdminServiceDep
-) -> R[None]:
+async def delete_clients(record_ids: ClientIdsPath, service: ClientAdminServiceDep) -> R[None]:
     """删一批客户端。有一条不在库里整批都不删。
 
     删掉之后从这个端来的登录一律被拒，但已经登进来的人不会立刻掉线，见
@@ -138,8 +160,11 @@ async def delete_clients(
 
 
 # 查询接口不标 @oper_log。声明在最后：前面那些固定路径都得先匹配上。
-@router.get("/{record_id}", response_model=R[ClientResponse], summary="获取客户端详细信息")
-async def get_client(
-    record_id: RecordIdPath, _admin: SuperAdminDep, service: ClientServiceDep
-) -> R[ClientResponse]:
+@router.get(
+    "/{record_id}",
+    response_model=R[ClientResponse],
+    dependencies=[require_perm(ClientPerm.QUERY)],
+    summary="获取客户端详细信息",
+)
+async def get_client(record_id: RecordIdPath, service: ClientServiceDep) -> R[ClientResponse]:
     return R.ok(ClientResponse.from_view(await service.get(record_id)))

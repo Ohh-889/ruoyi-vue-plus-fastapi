@@ -14,11 +14,11 @@ from python_calamine import load_workbook
 
 from app.core.excel import XLSX_MEDIA_TYPE
 from app.main import app
-from app.modules.auth.dependencies import get_super_admin
 from app.modules.operlog.api.deps import get_oper_log_labels, get_oper_log_service
 from app.modules.operlog.api.labels import OperLogLabels
 from app.modules.operlog.listing import OperLogCriteria
 from app.modules.operlog.service import OperLogView
+from tests.conftest import grant
 
 EXPORT_HEADER = [
     "日志主键",
@@ -95,7 +95,7 @@ def labels() -> OperLogLabels:
 
 def override(service: FakeOperLogService) -> None:
     app.dependency_overrides[get_oper_log_service] = lambda: service
-    app.dependency_overrides[get_super_admin] = Session
+    grant()
     app.dependency_overrides[get_oper_log_labels] = labels
 
 

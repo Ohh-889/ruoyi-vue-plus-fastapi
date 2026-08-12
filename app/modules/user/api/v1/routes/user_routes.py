@@ -28,7 +28,7 @@ from app.core.excel import (
 from app.core.operlog import BusinessType, OperLogRoute, oper_log
 from app.core.pagination import Page
 from app.core.response import R
-from app.modules.auth.dependencies import CurrentUserDep, SuperAdminDep
+from app.modules.auth.dependencies import CurrentUserDep, require_perm
 from app.modules.post.dependencies import PostServiceDep
 from app.modules.role.dependencies import RoleServiceDep
 from app.modules.user.api.deps import (
@@ -53,6 +53,7 @@ from app.modules.user.api.v1.schemas import (
     UserStatusRequest,
     UserUpdateRequest,
 )
+from app.modules.user.constants import UserPerm
 from app.modules.user.dependencies import UserServiceDep
 from app.modules.user.service import ImportTally, UserImport
 
@@ -70,14 +71,18 @@ def parse_user_ids(raw: str) -> list[int]:
 
 
 # 查询接口不标 @oper_log
-@router.get("/list", response_model=R[Page[UserResponse]], summary="获取用户列表")
+@router.get(
+    "/list",
+    response_model=R[Page[UserResponse]],
+    dependencies=[require_perm(UserPerm.LIST)],
+    summary="获取用户列表",
+)
 async def list_users(
     query: Annotated[UserListQuery, Query()],
-    _admin: SuperAdminDep,
     service: UserServiceDep,
     loader: UserBindingLoaderDep,
 ) -> R[Page[UserResponse]]:
-    """查询当前租户的用户；权限点模块接入前由超级管理员门禁代管。"""
+    """查询当前租户的用户。"""
     result = await service.list_users(query.to_filter(), query.to_window())
     bindings = await loader.load(result.records)
     return R.ok(
@@ -114,10 +119,14 @@ async def get_current_user_info(
 
 
 # 查询接口不标 @oper_log
-@router.get("/optionselect", response_model=R[list[UserResponse]], summary="获取用户选择框列表")
+@router.get(
+    "/optionselect",
+    response_model=R[list[UserResponse]],
+    dependencies=[require_perm(UserPerm.QUERY)],
+    summary="获取用户选择框列表",
+)
 async def option_select(
     query: Annotated[UserOptionQuery, Query()],
-    _admin: SuperAdminDep,
     service: UserServiceDep,
     loader: UserBindingLoaderDep,
 ) -> R[list[UserResponse]]:
@@ -129,11 +138,13 @@ async def option_select(
 
 # 查询接口不标 @oper_log
 @router.get(
-    "/list/dept/{dept_id}", response_model=R[list[UserResponse]], summary="获取部门下的所有用户"
+    "/list/dept/{dept_id}",
+    response_model=R[list[UserResponse]],
+    dependencies=[require_perm(UserPerm.LIST)],
+    summary="获取部门下的所有用户",
 )
 async def list_by_dept(
     dept_id: Annotated[int, Path(gt=0, description="部门ID")],
-    _admin: SuperAdminDep,
     service: UserServiceDep,
     loader: UserBindingLoaderDep,
 ) -> R[list[UserResponse]]:
@@ -144,10 +155,14 @@ async def list_by_dept(
 
 
 # 查询接口不标 @oper_log
-@router.get("/authRole/{user_id}", response_model=R[UserDetailResponse], summary="获取用户授权角色")
+@router.get(
+    "/authRole/{user_id}",
+    response_model=R[UserDetailResponse],
+    dependencies=[require_perm(UserPerm.QUERY)],
+    summary="获取用户授权角色",
+)
 async def get_auth_role(
     user_id: UserIdPath,
-    _admin: SuperAdminDep,
     users: UserServiceDep,
     roles: RoleServiceDep,
     loader: UserBindingLoaderDep,
@@ -166,11 +181,15 @@ async def get_auth_role(
     )
 
 
-@router.put("/authRole", response_model=R[None], summary="用户授权角色")
+@router.put(
+    "/authRole",
+    response_model=R[None],
+    dependencies=[require_perm(UserPerm.EDIT)],
+    summary="用户授权角色",
+)
 @oper_log("用户管理", business_type=BusinessType.GRANT)
 async def update_auth_role(
     query: Annotated[UserAuthRoleQuery, Query()],
-    _admin: SuperAdminDep,
     service: UserAdminServiceDep,
 ) -> R[None]:
     """把这个人的角色整体换成勾中的这批。一个都不传就是全摘掉。"""
@@ -178,42 +197,58 @@ async def update_auth_role(
     return R.ok(msg="授权成功")
 
 
-@router.put("/resetPwd", response_model=R[None], summary="重置密码")
+@router.put(
+    "/resetPwd",
+    response_model=R[None],
+    dependencies=[require_perm(UserPerm.RESET_PWD)],
+    summary="重置密码",
+)
 @oper_log("用户管理", business_type=BusinessType.UPDATE)
-async def reset_password(
-    body: UserPasswordRequest, _admin: SuperAdminDep, service: UserAdminServiceDep
-) -> R[None]:
+async def reset_password(body: UserPasswordRequest, service: UserAdminServiceDep) -> R[None]:
     await service.reset_password(body.user_id, body.password)
     return R.ok(msg="重置成功")
 
 
-@router.put("/changeStatus", response_model=R[None], summary="用户状态修改")
+@router.put(
+    "/changeStatus",
+    response_model=R[None],
+    dependencies=[require_perm(UserPerm.EDIT)],
+    summary="用户状态修改",
+)
 @oper_log("用户管理", business_type=BusinessType.UPDATE)
-async def change_status(
-    body: UserStatusRequest, _admin: SuperAdminDep, service: UserAdminServiceDep
-) -> R[None]:
+async def change_status(body: UserStatusRequest, service: UserAdminServiceDep) -> R[None]:
     await service.change_status(body.user_id, body.status)
     return R.ok(msg="修改成功")
 
 
-@router.post("", response_model=R[UserResponse], status_code=HTTPStatus.CREATED, summary="新增用户")
+@router.post(
+    "",
+    response_model=R[UserResponse],
+    status_code=HTTPStatus.CREATED,
+    dependencies=[require_perm(UserPerm.ADD)],
+    summary="新增用户",
+)
 @oper_log("用户管理", business_type=BusinessType.INSERT, exclude_params=["password"])
 async def create_user(
     body: UserSaveRequest,
-    admin: SuperAdminDep,
+    session: CurrentUserDep,
     service: UserAdminServiceDep,
     loader: UserBindingLoaderDep,
 ) -> R[UserResponse]:
     """在当前租户下建号。租户人数上限由用例去问 tenant 模块。"""
-    item = await service.create(admin.tenant_id, body.to_draft())
+    item = await service.create(session.tenant_id, body.to_draft())
     return R.ok(UserResponse.from_item(item, await loader.of(item)), msg="新增成功")
 
 
-@router.put("", response_model=R[UserResponse], summary="修改用户")
+@router.put(
+    "",
+    response_model=R[UserResponse],
+    dependencies=[require_perm(UserPerm.EDIT)],
+    summary="修改用户",
+)
 @oper_log("用户管理", business_type=BusinessType.UPDATE, exclude_params=["password"])
 async def update_user(
     body: UserUpdateRequest,
-    _admin: SuperAdminDep,
     service: UserAdminServiceDep,
     loader: UserBindingLoaderDep,
 ) -> R[UserResponse]:
@@ -222,13 +257,18 @@ async def update_user(
     return R.ok(UserResponse.from_item(item, await loader.of(item)), msg="修改成功")
 
 
-@router.delete("/{user_ids}", response_model=R[None], summary="删除用户")
+@router.delete(
+    "/{user_ids}",
+    response_model=R[None],
+    dependencies=[require_perm(UserPerm.REMOVE)],
+    summary="删除用户",
+)
 @oper_log("用户管理", business_type=BusinessType.DELETE)
 async def delete_users(
-    user_ids: UserIdsPath, admin: SuperAdminDep, service: UserAdminServiceDep
+    user_ids: UserIdsPath, session: CurrentUserDep, service: UserAdminServiceDep
 ) -> R[None]:
     """删一批用户。超管账号和自己都不让删，一条过不了整批都不删。"""
-    await service.delete(parse_user_ids(user_ids), operator_id=admin.user_id)
+    await service.delete(parse_user_ids(user_ids), operator_id=session.user_id)
     return R.ok(msg="删除成功")
 
 
@@ -236,12 +276,12 @@ async def delete_users(
     "/export",
     response_model=None,
     responses={HTTPStatus.OK: {"content": {XLSX_MEDIA_TYPE: {}}, "description": "xlsx 文件"}},
+    dependencies=[require_perm(UserPerm.EXPORT)],
     summary="导出用户列表",
 )
 @oper_log("用户管理", business_type=BusinessType.EXPORT)
 async def export_users(
     query: Annotated[UserFilterQuery, Query()],
-    _admin: SuperAdminDep,
     service: UserServiceDep,
     labels: UserLabelsDep,
 ) -> Response:
@@ -262,11 +302,16 @@ async def export_users(
     return xlsx_response(writer.path, "用户数据.xlsx")
 
 
-@router.post("/importData", response_model=R[UserImportResponse], summary="导入用户数据")
+@router.post(
+    "/importData",
+    response_model=R[UserImportResponse],
+    dependencies=[require_perm(UserPerm.IMPORT)],
+    summary="导入用户数据",
+)
 @oper_log("用户管理", business_type=BusinessType.IMPORT)
 async def import_users(
     file: Annotated[UploadFile, File(description="按模板填好的 xlsx / xls 文件")],
-    admin: SuperAdminDep,
+    session: CurrentUserDep,
     service: UserAdminServiceDep,
     labels: UserLabelsDep,
     update_support: Annotated[
@@ -286,7 +331,7 @@ async def import_users(
         rows = [UserImport(row.number, row.data.to_draft()) for row in batch.rows]
         tally = tally.merge(ImportTally.of_parse_errors(batch.errors))
         tally = tally.merge(
-            await service.import_users(admin.tenant_id, rows, update_support=update_support)
+            await service.import_users(session.tenant_id, rows, update_support=update_support)
         )
 
     return R.ok(UserImportResponse.from_tally(tally), msg="导入完成")
@@ -297,9 +342,12 @@ async def import_users(
     "/importTemplate",
     response_model=None,
     responses={HTTPStatus.OK: {"content": {XLSX_MEDIA_TYPE: {}}, "description": "xlsx 文件"}},
+    # RuoYi 这条一个注解都没挂，等于所有登录用户都下得到模板。这里跟着导入码走：模板只有
+    # 要导入的人才用得上，放开对前端没有任何好处。
+    dependencies=[require_perm(UserPerm.IMPORT)],
     summary="下载用户导入模板",
 )
-async def import_template(_admin: SuperAdminDep) -> Response:
+async def import_template() -> Response:
     """只有表头的空表格。表头就是导入时匹配列的依据，所以模板和导入行模型是同一份声明。"""
     async with open_workbook(UserImportRow, sheet_name="用户数据") as writer:
         pass
@@ -321,8 +369,13 @@ def _ensure_within_size_limit(file: UploadFile) -> None:
 
 
 # 查询接口不标 @oper_log
-@router.get("/", response_model=R[UserDetailResponse], summary="获取新增用户表单的候选项")
-async def get_blank_form(_admin: SuperAdminDep, roles: RoleServiceDep) -> R[UserDetailResponse]:
+@router.get(
+    "/",
+    response_model=R[UserDetailResponse],
+    dependencies=[require_perm(UserPerm.QUERY)],
+    summary="获取新增用户表单的候选项",
+)
+async def get_blank_form(roles: RoleServiceDep) -> R[UserDetailResponse]:
     """新增用户的表单。没有具体的人，所以只有角色候选，其余字段一律 null。
 
     岗位候选不在这里：它是按部门取的，而部门要等操作者在表单里选完才知道。前端选中部门后
@@ -339,10 +392,14 @@ async def get_blank_form(_admin: SuperAdminDep, roles: RoleServiceDep) -> R[User
 
 
 # 查询接口不标 @oper_log。声明在最后：前面那些固定路径都得先匹配上。
-@router.get("/{user_id}", response_model=R[UserDetailResponse], summary="获取用户详细信息")
+@router.get(
+    "/{user_id}",
+    response_model=R[UserDetailResponse],
+    dependencies=[require_perm(UserPerm.QUERY)],
+    summary="获取用户详细信息",
+)
 async def get_user(
     user_id: UserIdPath,
-    _admin: SuperAdminDep,
     users: UserServiceDep,
     roles: RoleServiceDep,
     posts: PostServiceDep,

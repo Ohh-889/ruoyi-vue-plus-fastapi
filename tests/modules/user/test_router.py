@@ -11,10 +11,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.core.pagination import PageResult, PageWindow
-from app.core.sensitive import set_guard
 from app.main import app
-from app.modules.auth.dependencies import _sensitive_guard, get_super_admin
-from app.modules.auth.session import AuthSession
+from app.modules.auth.dependencies import get_current_session
 from app.modules.menu.dependencies import get_menu_service
 from app.modules.post.api.deps import get_post_service
 from app.modules.post.service import PostView
@@ -30,7 +28,7 @@ from app.modules.user.exceptions import UserNotFound
 from app.modules.user.listing import UserListFilter, UserListItem
 from app.modules.user.service import UserBindings, UserDetail, UserDraft
 from app.shared.enums import Status
-from tests.conftest import a_session, grant
+from tests.conftest import grant
 
 ADMIN_ID = 1
 TARGET_ID = 3
@@ -255,24 +253,24 @@ class Session:
 def users() -> Iterator[FakeUserService]:
     service = FakeUserService()
     app.dependency_overrides[get_user_service] = lambda: service
-    app.dependency_overrides[get_super_admin] = Session
+    grant()
 
     yield service
 
     app.dependency_overrides.pop(get_user_service, None)
-    app.dependency_overrides.pop(get_super_admin, None)
+    app.dependency_overrides.pop(get_current_session, None)
 
 
 @pytest.fixture
 def admin() -> Iterator[FakeUserAdminService]:
     service = FakeUserAdminService()
     app.dependency_overrides[get_user_admin_service] = lambda: service
-    app.dependency_overrides[get_super_admin] = Session
+    grant()
 
     yield service
 
     app.dependency_overrides.pop(get_user_admin_service, None)
-    app.dependency_overrides.pop(get_super_admin, None)
+    app.dependency_overrides.pop(get_current_session, None)
 
 
 @pytest.fixture
@@ -698,22 +696,6 @@ def test_granting_with_an_empty_parameter_strips_every_binding(
     assert admin.assigned == [(TARGET_ID, ())]
 
 
-def as_caller(*permissions: str) -> None:
-    """让接下来的请求以这个授权进来，并补上请求入口对脱敏做的那一步。
-
-    不能用 `grant()`：这几条接口的门禁是 `SuperAdminDep`，测试把它整个换成了 `Session`
-    替身，`get_current_session` 因此一次都不执行，`grant()` 设的判定函数也就没机会生效。
-    """
-    session = a_session(permissions=permissions, roles=["common"])
-
-    # async 不能改成 def：同步依赖跑在线程池里，那里 set 的 ContextVar 传不回主协程。
-    async def resolve() -> AuthSession:
-        set_guard(_sensitive_guard(session))
-        return session
-
-    app.dependency_overrides[get_super_admin] = resolve
-
-
 def test_the_list_masks_the_phone_and_email_without_the_edit_perm(
     client: TestClient,
     v1_prefix: str,
@@ -727,7 +709,7 @@ def test_the_list_masks_the_phone_and_email_without_the_edit_perm(
     它还在。
     """
     users.item = a_user_item(email="bob@example.com", phone="13800000000")
-    as_caller("system:user:list")
+    grant(UserPerm.LIST)
 
     body = client.get(f"{v1_prefix}/system/user/list").json()
 
@@ -743,7 +725,7 @@ def test_the_list_shows_them_in_full_with_the_edit_perm(
     posts: FakePostService,
 ) -> None:
     users.item = a_user_item(email="bob@example.com", phone="13800000000")
-    as_caller(UserPerm.EDIT)
+    grant(UserPerm.LIST, UserPerm.EDIT)
 
     body = client.get(f"{v1_prefix}/system/user/list").json()
 

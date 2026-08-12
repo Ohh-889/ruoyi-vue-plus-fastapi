@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from app.core.pagination import PageResult, PageWindow, SortDirection, SortItem
 from app.main import app
-from app.modules.auth.dependencies import get_super_admin
+from app.modules.auth.dependencies import get_current_session
 from app.modules.dept.service import DeptTreeNode
 from app.modules.role.api.deps import get_role_admin_service, get_role_service
 from app.modules.role.constants import DataScope
@@ -21,6 +21,7 @@ from app.modules.role.service import DataScopeDraft, RoleDeptTree, RoleDraft, Ro
 from app.modules.user.dependencies import get_user_service
 from app.modules.user.listing import UserListFilter, UserListItem
 from app.shared.enums import Status
+from tests.conftest import grant
 
 ADMIN_ID = 1
 
@@ -166,36 +167,36 @@ class Session:
 def roles() -> Iterator[FakeRoleService]:
     service = FakeRoleService()
     app.dependency_overrides[get_role_service] = lambda: service
-    app.dependency_overrides[get_super_admin] = Session
+    grant()
 
     yield service
 
     app.dependency_overrides.pop(get_role_service, None)
-    app.dependency_overrides.pop(get_super_admin, None)
+    app.dependency_overrides.pop(get_current_session, None)
 
 
 @pytest.fixture
 def admin() -> Iterator[FakeRoleAdminService]:
     service = FakeRoleAdminService()
     app.dependency_overrides[get_role_admin_service] = lambda: service
-    app.dependency_overrides[get_super_admin] = Session
+    grant()
 
     yield service
 
     app.dependency_overrides.pop(get_role_admin_service, None)
-    app.dependency_overrides.pop(get_super_admin, None)
+    app.dependency_overrides.pop(get_current_session, None)
 
 
 @pytest.fixture
 def users() -> Iterator[FakeUserService]:
     service = FakeUserService()
     app.dependency_overrides[get_user_service] = lambda: service
-    app.dependency_overrides[get_super_admin] = Session
+    grant()
 
     yield service
 
     app.dependency_overrides.pop(get_user_service, None)
-    app.dependency_overrides.pop(get_super_admin, None)
+    app.dependency_overrides.pop(get_current_session, None)
 
 
 def test_the_list_returns_ruoyi_field_names(

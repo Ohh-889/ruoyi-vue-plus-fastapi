@@ -14,13 +14,13 @@ from python_calamine import load_workbook
 
 from app.core.excel import XLSX_MEDIA_TYPE
 from app.main import app
-from app.modules.auth.dependencies import get_super_admin
 from app.modules.role.api.deps import get_role_labels, get_role_service
 from app.modules.role.api.labels import RoleLabels
 from app.modules.role.constants import DATA_SCOPE_LABELS, DataScope
 from app.modules.role.listing import RoleCriteria
 from app.modules.role.service import RoleView
 from app.shared.enums import Status
+from tests.conftest import grant
 
 ADMIN_ID = 1
 EXPORT_HEADER = [
@@ -78,7 +78,7 @@ def labels() -> RoleLabels:
 
 def override(service: FakeRoleService) -> None:
     app.dependency_overrides[get_role_service] = lambda: service
-    app.dependency_overrides[get_super_admin] = Session
+    grant()
     app.dependency_overrides[get_role_labels] = labels
 
 

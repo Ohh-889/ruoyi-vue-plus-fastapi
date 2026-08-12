@@ -21,7 +21,7 @@ from app.modules.auth.registration import Registration
 
 
 class RegisterRequest(BaseModel):
-    """POST /auth/register 的请求体。"""
+    """整个请求体走 `@api_encrypt`，密码不会以明文出现在网络上。"""
 
     tenant_id: str = Field(
         DEFAULT_TENANT_ID,

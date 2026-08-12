@@ -120,7 +120,7 @@ async def solved_captcha(client: TestClient, v1_prefix: str, server: FakeServer)
 
 
 def post_register(client: TestClient, v1_prefix: str, **body: object) -> Response:
-    return client.post(f"{v1_prefix}/auth/register", json=body)
+    return post_encrypted(client, f"{v1_prefix}/auth/register", body)
 
 
 async def test_the_real_chain_writes_a_user_with_a_hashed_password(

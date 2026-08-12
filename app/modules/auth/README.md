@@ -65,6 +65,16 @@ async def create_order(body: CreateOrderRequest, me: CurrentUserDep) -> R[OrderR
 和 `SuperAdminFlagDep`（是不是超管，只回真假，不挡人）。租户下拉框是目前唯一的用例。
 需要身份的接口不要用它们，那会把"令牌过期"悄悄变成"当匿名处理"。
 
+## 哪两条接口只收密文
+
+`POST /auth/login` 和 `POST /auth/register` 标了 `@api_encrypt()`：两条都在提交密码明文，
+发明文过去是 400。整个 `api/v1/routes` 用的 `SecureRoute` 同时继承 `CryptoRoute` 和
+`OperLogRoute`，先解密再采集日志，反过来存进操作日志的就是一串密文。
+
+代价是 `API_CRYPTO_PRIVATE_KEY` 成了每个环境的必填项，缺了应用直接起不来（密钥在路由构造
+时载入）。客户端要发密封过的请求体，只改一边的话这两条接口全线 400；测试里用
+`tests/encrypted_client.py` 的 `post_encrypted`。
+
 ## 解析令牌顺手做的三件事
 
 `_enter_data_scope` 在确定"这次请求是谁"之后，把身份放进三个 ContextVar：租户（查询自动补
@@ -711,8 +721,3 @@ return await self._users.get_active(user_id)
   "N 秒内只写一次"的窗口，代价是这一列的精度，以及闲置超时判定跟着变粗到同样的窗口。
 - **手机验证码默认不真发**，`SMS_PROVIDER=log` 只把码写进日志。生产环境换成真实服务商前，
   这条登录路等于对任何能读日志的人开放。
-- **只有登录加密了请求体，注册没有。** `/auth/login` 标了 `@api_encrypt()`，路由用同时继承
-  `CryptoRoute` 和 `OperLogRoute` 的 `SecureRoute`（先解密再采集日志）。注册也传密码，要开的
-  话在端点上加一行 `@api_encrypt()` 就够了，测试里用 `tests/encrypted_client.py` 的
-  `post_encrypted` 发请求。
-  代价是 `API_CRYPTO_PRIVATE_KEY` 成了每个环境的必填项，缺了应用直接起不来。

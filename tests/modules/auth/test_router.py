@@ -60,8 +60,9 @@ from .conftest import (
 VALID = {"username": "alice", "password": "s3cret"}
 
 
+# 注册接口标了 @api_encrypt，发明文过去只会拿到 400
 def post_register(client: TestClient, v1_prefix: str, **body: Any) -> Any:
-    return client.post(f"{v1_prefix}/auth/register", json={**VALID, **body})
+    return post_encrypted(client, f"{v1_prefix}/auth/register", {**VALID, **body})
 
 
 def test_every_auth_route_keeps_the_secure_route_class() -> None:
@@ -111,6 +112,14 @@ def test_the_password_never_comes_back(auth_client: TestClient, v1_prefix: str) 
     response = post_register(auth_client, v1_prefix)
 
     assert "s3cret" not in response.text
+
+
+def test_a_plaintext_registration_is_refused(auth_client: TestClient, v1_prefix: str) -> None:
+    """理由同登录：明文也收的话，抓包的人挑不加密那条发就行了。"""
+    response = auth_client.post(f"{v1_prefix}/auth/register", json=VALID)
+
+    assert response.status_code == 400
+    assert response.json()["msg"] == "该接口要求加密传输"
 
 
 def test_a_closed_registration_is_a_403(client: TestClient, v1_prefix: str) -> None:

@@ -174,6 +174,8 @@ async def unlock_account(
     status_code=HTTPStatus.CREATED,
     summary="用户注册",
 )
+# 理由同登录：这里提交的也是密码明文。客户端要同时改成发密文，只改一边的话注册全线 400。
+@api_encrypt()
 async def register(
     body: RegisterRequest, caller: CallerDep, service: RegistrationServiceDep
 ) -> R[RegisterResponse]:

@@ -722,7 +722,3 @@ return await self._users.get_active(user_id)
 字段格式（含 `grantType` 的取值、每种方式各要哪些字段）在这一串之前，由 schema 拦。
 
 注册：开关 → 验证码 → 租户 → 账号名唯一 → 落库。
-
-## 已知缺口
-- **手机验证码默认不真发**，`SMS_PROVIDER=log` 只把码写进日志。生产环境换成真实服务商前，
-  这条登录路等于对任何能读日志的人开放。

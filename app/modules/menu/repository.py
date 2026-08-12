@@ -28,13 +28,23 @@ class MenuRepository:
         """按主键取整行，找不到返回 None。"""
         return await self._session.get(Menu, menu_id)
 
-    async def find_all(self, criteria: MenuCriteria) -> list[Menu]:
+    async def find_all(
+        self, criteria: MenuCriteria, *, menu_ids: Collection[int] | None = None
+    ) -> list[Menu]:
         """按管理端条件查菜单，平铺返回。
 
         菜单名是模糊匹配，空串当成没填（和 RuoYi 的 `isNotBlank` 一致）；其余几项是等值
         匹配，空串是合法取值，所以判的是 None。
+
+        `menu_ids` 为 None 表示不限制，那是超管；给了空集合就是一条都没有。和
+        `find_routable` 同一套约定。
         """
+        if menu_ids is not None and not menu_ids:
+            return []
+
         stmt = select(Menu)
+        if menu_ids is not None:
+            stmt = stmt.where(Menu.id.in_(menu_ids))
         if criteria.menu_name:
             stmt = stmt.where(Menu.menu_name.contains(criteria.menu_name, autoescape=True))
         if criteria.visible is not None:

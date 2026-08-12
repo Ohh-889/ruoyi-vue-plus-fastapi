@@ -75,12 +75,18 @@ class FakeMenuService:
             )
         ]
 
-    async def list_menus(self, criteria: MenuCriteria) -> list[MenuView]:
+    async def list_menus(
+        self, criteria: MenuCriteria, *, user_id: int, unrestricted: bool
+    ) -> list[MenuView]:
         self.criteria.append(criteria)
+        self.callers.append((user_id, unrestricted))
         return [a_view()]
 
-    async def tree_select(self, criteria: MenuCriteria) -> list[MenuTreeNode]:
+    async def tree_select(
+        self, criteria: MenuCriteria, *, user_id: int, unrestricted: bool
+    ) -> list[MenuTreeNode]:
         self.criteria.append(criteria)
+        self.callers.append((user_id, unrestricted))
         return [
             MenuTreeNode(
                 id=1,
@@ -111,11 +117,15 @@ class FakeMenuService:
             raise MenuNotFound(menu_id)
         return a_view(menu_id)
 
-    async def role_menu_tree(self, role_id: int) -> MenuTreeSelection:
-        return MenuTreeSelection(checked_keys=[100], menus=await self.tree_select(MenuCriteria()))
+    async def role_menu_tree(
+        self, role_id: int, *, user_id: int, unrestricted: bool
+    ) -> MenuTreeSelection:
+        menus = await self.tree_select(MenuCriteria(), user_id=user_id, unrestricted=unrestricted)
+        return MenuTreeSelection(checked_keys=[100], menus=menus)
 
     async def package_menu_tree(self, package_id: int) -> MenuTreeSelection:
-        return MenuTreeSelection(checked_keys=[], menus=await self.tree_select(MenuCriteria()))
+        menus = await self.tree_select(MenuCriteria(), user_id=0, unrestricted=True)
+        return MenuTreeSelection(checked_keys=[], menus=menus)
 
     async def create(self, draft: MenuDraft) -> MenuView:
         self.created.append(draft)
@@ -207,6 +217,8 @@ def test_the_list_returns_ruoyi_field_names(
             parent_id=1,
         )
     ]
+    # 漏了这个的症状是租户管理员在列表里看到全平台的菜单，而模块自己的测试全绿
+    assert menus.callers == [(7, False)]
     assert response.json()["data"] == [
         {
             "menuId": 100,
@@ -239,6 +251,7 @@ def test_the_dropdown_tree_carries_the_extra_keys_the_menu_form_needs(
     response = client.get(f"{v1_prefix}/system/menu/treeselect")
 
     assert response.status_code == 200
+    assert menus.callers == [(7, False)]
     assert response.json()["data"] == [
         {
             "id": 1,
@@ -271,6 +284,7 @@ def test_the_role_tree_comes_with_the_checked_nodes(
     response = client.get(f"{v1_prefix}/system/menu/roleMenuTreeselect/2")
 
     assert response.status_code == 200
+    assert menus.callers == [(7, False)]
     assert response.json()["data"]["checkedKeys"] == [100]
     assert [node["id"] for node in response.json()["data"]["menus"]] == [1]
 

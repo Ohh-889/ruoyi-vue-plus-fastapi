@@ -67,10 +67,13 @@ async def get_routers(caller: MenuCallerDep, service: MenuServiceDep) -> R[list[
 )
 async def list_menus(
     query: Annotated[MenuListQuery, Query()],
+    caller: MenuCallerDep,
     service: MenuServiceDep,
 ) -> R[list[MenuResponse]]:
-    """菜单列表，平铺返回，前端按 parentId 组树。"""
-    menus = await service.list_menus(query.to_criteria())
+    """菜单列表，平铺返回，前端按 parentId 组树。超管拿全量，其余人按角色授权过滤。"""
+    menus = await service.list_menus(
+        query.to_criteria(), user_id=caller.user_id, unrestricted=caller.is_super_admin
+    )
     return R.ok([MenuResponse.from_view(view) for view in menus])
 
 
@@ -84,9 +87,12 @@ async def list_menus(
 )
 async def tree_select(
     query: Annotated[MenuListQuery, Query()],
+    caller: MenuCallerDep,
     service: MenuServiceDep,
 ) -> R[list[MenuTreeResponse]]:
-    nodes = await service.tree_select(query.to_criteria())
+    nodes = await service.tree_select(
+        query.to_criteria(), user_id=caller.user_id, unrestricted=caller.is_super_admin
+    )
     return R.ok([MenuTreeResponse.from_node(node) for node in nodes])
 
 
@@ -100,10 +106,13 @@ async def tree_select(
 )
 async def role_menu_tree_select(
     role_id: Annotated[int, Path(gt=0, description="角色ID")],
+    caller: MenuCallerDep,
     service: MenuServiceDep,
 ) -> R[MenuTreeSelectResponse]:
-    """整棵菜单树，外加这个角色已经勾中的节点。"""
-    selection = await service.role_menu_tree(role_id)
+    """菜单树，外加这个角色已经勾中的节点。树按调用者的授权过滤，勾中的不过滤。"""
+    selection = await service.role_menu_tree(
+        role_id, user_id=caller.user_id, unrestricted=caller.is_super_admin
+    )
     return R.ok(MenuTreeSelectResponse.from_selection(selection))
 
 

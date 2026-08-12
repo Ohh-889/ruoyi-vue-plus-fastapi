@@ -29,6 +29,21 @@ HTTP 接口都在 `/api/v1/system/menu` 下，路径沿用 RuoYi 的驼峰写法
 租户管理员——菜单是全平台共用的那一份，改坏了所有租户一起进不了后台，而租管要照着菜单树给
 自己家的角色授权。
 
+## 查询接口按调用者的授权裁剪
+
+`/getRouters`、`/list`、`/treeselect`、`/roleMenuTreeselect` 四条回的都不是全量：超管拿全部，
+其余人只看得见 `sys_role_menu` 授权给他的那些（`MenuService._granted_menu_ids`）。对齐 RuoYi
+`SysMenuServiceImpl.selectMenuList(bo, userId)` 里那句 `inSql(buildMenuByUserSql)`。租管进得来
+这几条，不裁的话他看得见全平台的菜单配置。
+
+两处刻意不跟着裁：
+
+- **`/roleMenuTreeselect` 的 `checkedKeys`。** 那是这个角色现在的授权事实，不是可见性问题。
+  少回一个的话界面上显示成没勾，租管一保存就把它连带撤掉了。所以树上没有、却勾着的节点是
+  正常现象。
+- **`/tenantPackageMenuTreeselect` 整条。** 接口只有超管进得来，而套餐圈的是"这家租户能用
+  什么"，跟配置的人自己被授权了什么无关。
+
 `perms_of(user_id, unrestricted=)` 没有自己的接口，是给 user 模块的 `/system/user/getInfo`
 用的：这个人手里有哪些权限标识，前端按钮级的显隐按它算。`unrestricted` 是超管，直接给
 `*:*:*`——按角色算的话，装完系统第一个人进去满屏按钮都是灰的。目录那种没有权限标识的节点
@@ -78,8 +93,6 @@ HTTP 接口都在 `/api/v1/system/menu` 下，路径沿用 RuoYi 的驼峰写法
 
 ## 已知缺口
 
-- **`/list` 不按调用者的角色过滤。** RuoYi 那边非超管只看得到自己有权限的菜单，这里回的
-  是全量。租户管理员现在也进得来这条，要把 `menu_ids` 传进 `MenuRepository.find_all` 才算补上。
 - **改父菜单不校验会不会成环。** 只拦了"上级是自己"，把 A 挂到自己的子孙 B 下面查不出来，
   组树时那一支会整个脱离。RuoYi 也一样。
 - **`perms` 没有唯一约束**，两条菜单可以配同一个权限标识，和 RuoYi 一致。

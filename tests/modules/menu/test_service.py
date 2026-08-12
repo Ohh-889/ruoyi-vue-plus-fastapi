@@ -46,15 +46,67 @@ async def test_the_list_filters_on_every_condition(
         a_menu(101, parent_id=1, name="角色管理", path="role", status=Status.DISABLED),
     )
 
-    menus = await service.list_menus(MenuCriteria(menu_name="管理", parent_id=1))
+    menus = await service.list_menus(
+        MenuCriteria(menu_name="管理", parent_id=1), user_id=1, unrestricted=True
+    )
 
     assert [menu.id for menu in menus] == [100, 101]
-    assert [menu.id for menu in await service.list_menus(MenuCriteria(status=Status.DISABLED))] == [
-        101
-    ]
     assert [
-        menu.id for menu in await service.list_menus(MenuCriteria(menu_type=MenuType.DIRECTORY))
+        menu.id
+        for menu in await service.list_menus(
+            MenuCriteria(status=Status.DISABLED), user_id=1, unrestricted=True
+        )
+    ] == [101]
+    assert [
+        menu.id
+        for menu in await service.list_menus(
+            MenuCriteria(menu_type=MenuType.DIRECTORY), user_id=1, unrestricted=True
+        )
     ] == [1]
+
+
+async def test_the_list_only_shows_the_menus_the_caller_is_granted(
+    service: MenuService, session: AsyncSession
+) -> None:
+    """租户管理员也进得来这条，不裁的话他看得见全平台的菜单配置。"""
+    await store(
+        session,
+        a_menu(1, name="系统管理", menu_type=MenuType.DIRECTORY, path="system"),
+        a_menu(100, parent_id=1, name="用户管理", path="user"),
+        a_menu(101, parent_id=1, name="角色管理", path="role"),
+    )
+    await a_role(session, 2, menu_ids=[1, 100])
+    await assign_role(session, user_id=7, role_id=2)
+
+    menus = await service.list_menus(MenuCriteria(), user_id=7, unrestricted=False)
+
+    assert [menu.id for menu in menus] == [1, 100]
+
+
+async def test_a_caller_without_any_grant_gets_an_empty_list(
+    service: MenuService, session: AsyncSession
+) -> None:
+    """一条都没授权是空集合，不是"不限制"——两者在仓储那一层只差一个 `is not None`。"""
+    await store(session, a_menu(1, menu_type=MenuType.DIRECTORY, path="system"))
+
+    assert await service.list_menus(MenuCriteria(), user_id=7, unrestricted=False) == []
+
+
+async def test_the_dropdown_tree_only_shows_the_menus_the_caller_is_granted(
+    service: MenuService, session: AsyncSession
+) -> None:
+    await store(
+        session,
+        a_menu(1, name="系统管理", menu_type=MenuType.DIRECTORY, path="system"),
+        a_menu(100, parent_id=1, name="用户管理", path="user"),
+        a_menu(101, parent_id=1, name="角色管理", path="role"),
+    )
+    await a_role(session, 2, menu_ids=[1, 100])
+    await assign_role(session, user_id=7, role_id=2)
+
+    nodes = await service.tree_select(MenuCriteria(), user_id=7, unrestricted=False)
+
+    assert [child.id for child in nodes[0].children] == [100]
 
 
 async def test_an_unknown_menu_cannot_be_read(service: MenuService) -> None:
@@ -117,7 +169,7 @@ async def test_the_role_tree_only_checks_the_leaves_when_the_role_links_them(
     )
     await a_role(session, 2, menu_ids=[1, 100], check_strictly=True)
 
-    selection = await service.role_menu_tree(2)
+    selection = await service.role_menu_tree(2, user_id=1, unrestricted=True)
 
     assert selection.checked_keys == [100]
     assert [node.id for node in selection.menus] == [1]
@@ -133,14 +185,50 @@ async def test_the_role_tree_checks_everything_when_the_role_does_not_link_them(
     )
     await a_role(session, 2, menu_ids=[1, 100], check_strictly=False)
 
-    selection = await service.role_menu_tree(2)
+    selection = await service.role_menu_tree(2, user_id=1, unrestricted=True)
 
     assert selection.checked_keys == [1, 100]
 
 
+async def test_the_role_tree_keeps_the_checked_nodes_the_caller_cannot_see(
+    service: MenuService, session: AsyncSession
+) -> None:
+    """勾中的节点不跟着树一起裁：那是这个角色现在的授权事实，少回一个会被下一次保存撤掉。"""
+    await store(
+        session,
+        a_menu(1, menu_type=MenuType.DIRECTORY, path="system"),
+        a_menu(100, parent_id=1, path="user"),
+        a_menu(101, parent_id=1, path="role"),
+    )
+    await a_role(session, 2, menu_ids=[1, 100, 101])
+    await a_role(session, 3, menu_ids=[1, 100])
+    await assign_role(session, user_id=7, role_id=3)
+
+    selection = await service.role_menu_tree(2, user_id=7, unrestricted=False)
+
+    assert selection.checked_keys == [100, 101]
+    assert [child.id for child in selection.menus[0].children] == [100]
+
+
+async def test_the_package_tree_is_not_trimmed_to_the_caller(
+    service: MenuService, session: AsyncSession
+) -> None:
+    """套餐圈的是"这家租户能用什么"，跟配置的人自己被授权了什么无关。"""
+    await store(
+        session,
+        a_menu(1, menu_type=MenuType.DIRECTORY, path="system"),
+        a_menu(100, parent_id=1, path="user"),
+        a_menu(101, parent_id=1, path="role"),
+    )
+
+    selection = await service.package_menu_tree(0)
+
+    assert [child.id for child in selection.menus[0].children] == [100, 101]
+
+
 async def test_an_unknown_role_has_no_menu_tree(service: MenuService) -> None:
     with pytest.raises(RoleNotFound):
-        await service.role_menu_tree(404)
+        await service.role_menu_tree(404, user_id=1, unrestricted=True)
 
 
 async def test_the_package_tree_drops_the_tenant_management_branch(

@@ -152,13 +152,20 @@ class MenuService:
         self._roles = roles
         self._tenants = tenants
 
+    async def _granted_menu_ids(self, user_id: int, *, unrestricted: bool) -> list[int] | None:
+        """这个人够得着哪些菜单，返回 None 表示不限制。
+
+        `unrestricted` 是超管：他不挂角色也要看得到全部菜单，否则装完系统没人进得去。其余
+        人按 `sys_role_menu` 的授权算，停用的角色不算数（由 `menu_ids_of_user` 保证）。
+        """
+        return None if unrestricted else await self._roles.menu_ids_of_user(user_id)
+
     async def routers_of(self, user_id: int, *, unrestricted: bool) -> list[RouterView]:
         """这个人登录后能看到的前端路由表。
 
-        `unrestricted` 是超管：他不挂角色也要看得到全部菜单，否则装完系统没人进得去。
-        其余人按角色授权过滤，一条菜单都没授权就是一张空路由表。
+        一条菜单都没授权就是一张空路由表。
         """
-        menu_ids = None if unrestricted else await self._roles.menu_ids_of_user(user_id)
+        menu_ids = await self._granted_menu_ids(user_id, unrestricted=unrestricted)
         menus = await self._repository.find_routable(menu_ids=menu_ids)
         return build_routers(build_forest(menus))
 
@@ -172,31 +179,52 @@ class MenuService:
             return [ALL_PERMISSIONS]
         return await self._repository.find_perms(await self._roles.menu_ids_of_user(user_id))
 
-    async def list_menus(self, criteria: MenuCriteria) -> list[MenuView]:
-        """按条件查菜单，平铺返回。前端按 parentId 自己组树。"""
-        return [_view(menu) for menu in await self._repository.find_all(criteria)]
+    async def list_menus(
+        self, criteria: MenuCriteria, *, user_id: int, unrestricted: bool
+    ) -> list[MenuView]:
+        """按条件查菜单，平铺返回。前端按 parentId 自己组树。
 
-    async def tree_select(self, criteria: MenuCriteria) -> list[MenuTreeNode]:
-        """菜单下拉树。"""
-        return build_tree_select(await self._repository.find_all(criteria))
+        管理端这几条查询和路由表一样按调用者的授权裁剪：租户管理员也进得来，不裁的话他看得
+        见全平台的菜单配置，还能拿到自己用不上的权限标识。
+        """
+        menu_ids = await self._granted_menu_ids(user_id, unrestricted=unrestricted)
+        menus = await self._repository.find_all(criteria, menu_ids=menu_ids)
+        return [_view(menu) for menu in menus]
+
+    async def tree_select(
+        self, criteria: MenuCriteria, *, user_id: int, unrestricted: bool
+    ) -> list[MenuTreeNode]:
+        """菜单下拉树，同样按调用者的授权裁剪。"""
+        menu_ids = await self._granted_menu_ids(user_id, unrestricted=unrestricted)
+        return build_tree_select(await self._repository.find_all(criteria, menu_ids=menu_ids))
 
     async def get(self, menu_id: int) -> MenuView:
         """按 id 取一条菜单，没有就抛 `MenuNotFound`。"""
         return _view(await self._require(menu_id))
 
-    async def role_menu_tree(self, role_id: int) -> MenuTreeSelection:
-        """分配角色菜单权限的界面要的两样：整棵菜单树 + 这个角色已经勾中的节点。"""
+    async def role_menu_tree(
+        self, role_id: int, *, user_id: int, unrestricted: bool
+    ) -> MenuTreeSelection:
+        """分配角色菜单权限的界面要的两样：菜单树 + 这个角色已经勾中的节点。
+
+        树按调用者的授权裁剪，勾中的节点不裁：那是这个角色现在的授权事实。少回一个的话界面
+        上显示成没勾，租管一保存就把它连带撤掉了。
+        """
         selection = await self._roles.menu_selection(role_id)
         checked = await self._repository.find_checked_ids(
             selection.menu_ids, leaf_only=selection.check_strictly
         )
-        return MenuTreeSelection(checked_keys=checked, menus=await self.tree_select(MenuCriteria()))
+        menus = await self.tree_select(MenuCriteria(), user_id=user_id, unrestricted=unrestricted)
+        return MenuTreeSelection(checked_keys=checked, menus=menus)
 
     async def package_menu_tree(self, package_id: int) -> MenuTreeSelection:
         """配租户套餐的界面要的两样。套餐 id 传 0 表示还没保存过的新套餐，只要树。
 
         树里去掉租户管理那一支：套餐是用来限定租户能用什么的，把它放进去等于让租户自己
         能改自己的套餐。
+
+        这棵树不按调用者裁剪，和另外几条查询不一样：接口只有超管进得来，而套餐圈的是"这家
+        租户能用什么"，跟配置的人自己被授权了什么无关。
         """
         checked: list[int] = []
         if package_id > 0:
@@ -207,7 +235,7 @@ class MenuService:
 
         menus = [
             node
-            for node in await self.tree_select(MenuCriteria())
+            for node in build_tree_select(await self._repository.find_all(MenuCriteria()))
             if node.id != TENANT_MANAGEMENT_MENU_ID
         ]
         return MenuTreeSelection(checked_keys=checked, menus=menus)

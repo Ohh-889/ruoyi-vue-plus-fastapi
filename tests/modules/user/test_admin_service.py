@@ -13,11 +13,18 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from app.core.excel import RowError
 from app.core.security import verify_password
+from app.modules.config.constants import INIT_PASSWORD_KEY
 from app.modules.dept.exceptions import DeptNotFound
 from app.modules.dept.models import Dept
+from app.modules.dept.repository import DeptRepository
+from app.modules.dept.service import DeptService
 from app.modules.role.exceptions import SuperAdminRoleNotAssignable
 from app.modules.tenant.exceptions import TenantAccountLimitReached
+from app.modules.tenant.models import Tenant
+from app.modules.tenant.repository import TenantPackageRepository, TenantRepository
+from app.modules.tenant.service import TenantService
 from app.modules.user.constants import SUPER_ADMIN_ID, Sex
+from app.modules.user.directory import UserDirectory
 from app.modules.user.exceptions import (
     EmailTaken,
     PhoneTaken,
@@ -37,6 +44,7 @@ from app.modules.user.service import (
     UserService,
 )
 from app.shared.enums import Status
+from tests.modules.config.conftest import FakeConfigService
 
 from .conftest import (
     IMPORT_PASSWORD,
@@ -540,6 +548,47 @@ async def test_the_whole_batch_costs_a_handful_of_queries(
 
     assert seen.count("SELECT") <= 5
     assert seen.count("INSERT") == 20
+
+
+async def test_the_tenant_row_is_read_once_for_the_whole_batch(
+    async_session: AsyncSession,
+    async_engine: AsyncEngine,
+    repository: UserRepository,
+    roles: StubRoleCatalog,
+    posts: StubPostCatalog,
+) -> None:
+    """上面那条用的是替身，量不到租户那一路。这条接真的 `TenantService`。
+
+    名额判定曾经放在每行的循环里，而它按 `tenant_id` 列查、不是主键点查，identity map 拦不住,
+    一行就是一条 SQL。
+    """
+    async_session.add(Tenant(tenant_id="000000", contact_user_name="张三", company_name="示例"))
+    await async_session.commit()
+    service = UserAdminService(
+        async_session,
+        repository,
+        DeptService(DeptRepository(async_session), UserDirectory(UserRepository(async_session))),
+        TenantService(
+            TenantRepository(async_session), TenantPackageRepository(async_session), enabled=True
+        ),
+        roles,
+        posts,
+        FakeConfigService({INIT_PASSWORD_KEY: IMPORT_PASSWORD}),
+        import_password_default="",
+    )
+    tenant_reads = 0
+
+    @event.listens_for(async_engine.sync_engine, "before_cursor_execute")
+    def _record(conn, cursor, statement, parameters, context, executemany):  # noqa: ANN001
+        nonlocal tenant_reads
+        if statement.startswith("SELECT") and "sys_tenant" in statement:
+            tenant_reads += 1
+
+    rows = [_import(index + 2, f"u{index}") for index in range(20)]
+
+    await service.import_users("000000", rows, update_support=False)
+
+    assert tenant_reads == 1
 
 
 async def test_a_duplicate_inside_the_file_is_caught_before_it_reaches_the_database(

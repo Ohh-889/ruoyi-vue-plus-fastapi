@@ -671,13 +671,10 @@ class UserAdminService:
                     raise EmailTaken(draft.email or "")
                 if not phones.free(draft.phone, existing_id):
                     raise PhoneTaken(draft.phone or "")
-                if existing_id is None:
-                    # 名额按这一批已经新增的个数往前推，不用每行重查一次全表 count
-                    await self._tenants.ensure_can_accept_new_user(tenant_id, used + len(creating))
-                elif update_support:
+                if existing_id is not None:
+                    if not update_support:
+                        raise UsernameTaken(draft.username)
                     _ensure_not_super_admin(existing_id)
-                else:
-                    raise UsernameTaken(draft.username)
             except UserError as exc:
                 failures.append(ImportFailure(row.number, _failure_message(exc)))
                 continue
@@ -690,6 +687,13 @@ class UserAdminService:
                 creating.append(_new_user(tenant_id, draft, password))
             else:
                 updating.append((existing_id, draft))
+
+        # 名额判定是单调的（人越多越容易超），所以整批攒完之后按最后一个要建的那个判一次就够。
+        # 放在循环里是一行一条 sys_tenant 查询：那个查询走的是 tenant_id 列不是主键，identity
+        # map 拦不住，八百行的文件就是八百条。判定本身仍然按批内已新增的个数往前推，不重查
+        # 全表 count。租户停用、过期也在这一步一起报，整批中断。
+        if creating:
+            await self._tenants.ensure_can_accept_new_user(tenant_id, used + len(creating) - 1)
 
         await self._apply_updates(updating)
         await self._repository.add_all(creating)

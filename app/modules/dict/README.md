@@ -11,7 +11,8 @@
 ## 对外入口
 
 `service.py` 的 `DictTypeService` 和 `DictDataService`，外部模块只调它们，不碰 `models.py` /
-`repository.py` / `cache.py`。目前还没有别的模块调它们。
+`repository.py` / `cache.py`。目前只有 notice 模块调 `DictDataService.label_of`，把公告类型码换成
+推送文案里的中文名。
 
 HTTP 接口在 `/api/v1/system/dict` 下，路径沿用 RuoYi 的写法，前端不用改：
 
@@ -128,7 +129,3 @@ HTTP 接口在 `/api/v1/system/dict` 下，路径沿用 RuoYi 的写法，前端
 - **没有数据权限过滤。** 本项目的自动拼接只做了租户隔离，所以进得来的人看得见本租户全部字典。
 - **改字典类型名不是幂等的。** 中途失败会回滚，但两张表的改动落在一个事务里靠的是同一个会话——
   换成分库分表之后要重新想。
-- **`getDictLabel` / `getDictValue` 那套翻译方法没迁。** RuoYi 用它在导出 Excel 时把码翻成中文，
-  本项目还没有导出。要的时候加在 `DictDataService` 上，`data_of_type` 已经是它需要的全部。
-- 公告推送里的类型名仍写死在 `modules/notice/constants.py`，没改成查字典：为一句推送文案让公告的
-  写入路径挂上字典模块和一次 redis 读，不划算。

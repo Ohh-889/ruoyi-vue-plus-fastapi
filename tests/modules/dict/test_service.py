@@ -194,6 +194,30 @@ async def test_reading_a_type_twice_only_hits_the_database_once(
     assert await raw.keys("*dict:sys_normal_disable") != []
 
 
+async def test_a_label_can_be_looked_up_by_its_value(
+    data: DictDataService, session: AsyncSession
+) -> None:
+    """后端要把类型码显示成中文时走这条，比如公告推送里的 `[通知] 标题`。"""
+    await store(
+        session,
+        a_type(1),
+        a_data(10, dict_label="正常", dict_value="0"),
+        a_data(11, dict_label="停用", dict_value="1"),
+    )
+
+    assert await data.label_of("sys_normal_disable", "1") == "停用"
+
+
+async def test_a_value_that_is_not_in_the_dict_has_no_label(
+    data: DictDataService, session: AsyncSession
+) -> None:
+    """查不到回 None，让调用方自己决定降级成什么，而不是拿一个空串去拼文案。"""
+    await store(session, a_type(1), a_data(10, dict_label="正常", dict_value="0"))
+
+    assert await data.label_of("sys_normal_disable", "9") is None
+    assert await data.label_of("sys_never_configured", "0") is None
+
+
 async def test_an_unknown_type_is_cached_as_an_empty_list(
     data: DictDataService, raw: FakeAsyncRedis
 ) -> None:

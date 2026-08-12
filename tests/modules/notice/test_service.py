@@ -10,12 +10,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.pagination import PageWindow, SortDirection, SortItem
 from app.core.tenant import tenant_scope
 from app.infra.realtime import ConnectionRegistry, set_registry
+from app.modules.dict.service import DictDataService
 from app.modules.notice.constants import NoticeStatus, NoticeType
 from app.modules.notice.exceptions import NoticeNotFound
 from app.modules.notice.listing import NoticeCriteria
 from app.modules.notice.models import Notice
 from app.modules.notice.service import NoticeDraft, NoticeService
-from tests.modules.notice.conftest import a_notice, a_user, store
+from tests.modules.notice.conftest import a_notice, a_user, notice_type_labels, store
 
 FIRST_PAGE = PageWindow(current=1, size=10)
 
@@ -166,15 +167,56 @@ def pushed() -> Iterator[RecordingRegistry]:
 
 
 async def test_a_new_notice_is_pushed_to_the_online_users_of_its_tenant(
-    service: NoticeService, pushed: RecordingRegistry
+    service: NoticeService, session: AsyncSession, pushed: RecordingRegistry
 ) -> None:
     """带错租户号就会把这个租户的公告标题推到别人的屏幕上。"""
     with tenant_scope("000001"):
+        await store(session, *notice_type_labels(tenant_id="000001"))
+
         await service.create(a_draft(notice_title="系统凌晨维护"))
 
     tenant_id, message = pushed.broadcasts[0]
     assert tenant_id == "000001"
     assert json.loads(message)["data"] == "[通知] 系统凌晨维护"
+
+
+async def test_the_pushed_type_name_follows_the_dict(
+    service: NoticeService, session: AsyncSession, pushed: RecordingRegistry
+) -> None:
+    """类型名是字典数据，运维在后台改了 label，推送文案要跟着变。"""
+    await store(session, *notice_type_labels(notification="站内通知"))
+
+    await service.create(a_draft(notice_title="系统凌晨维护"))
+
+    assert json.loads(pushed.broadcasts[0][1])["data"] == "[站内通知] 系统凌晨维护"
+
+
+async def test_a_type_missing_from_the_dict_is_pushed_without_the_prefix(
+    service: NoticeService, pushed: RecordingRegistry
+) -> None:
+    """字典里没配这个取值时推纯标题：拼出来的 "[] 标题" 在用户屏幕上看着像 bug。"""
+    await service.create(a_draft(notice_title="系统凌晨维护"))
+
+    assert json.loads(pushed.broadcasts[0][1])["data"] == "系统凌晨维护"
+
+
+async def test_a_failed_dict_lookup_does_not_undo_the_notice(
+    service: NoticeService,
+    session: AsyncSession,
+    dicts: DictDataService,
+    pushed: RecordingRegistry,
+) -> None:
+    """查字典要读 redis，读不到也只是少一句推送，公告已经提交了。"""
+
+    async def explode(dict_type: str, dict_value: str) -> str | None:
+        raise RuntimeError("redis 挂了")
+
+    dicts.label_of = explode  # type: ignore[method-assign]
+
+    view = await service.create(a_draft())
+
+    assert (await session.scalar(select(Notice.id))) == view.id
+    assert pushed.broadcasts == []
 
 
 async def test_a_notice_created_closed_is_not_pushed(

@@ -3,7 +3,8 @@
 创建人的账号名在 user 上下文里，走它的用例入口（`UserService`）：列表要把审计列上的
 `create_by` 显示成人名，按创建人筛选又要反过来把人名换成 id。
 
-新增公告会顺带推一条实时消息给本租户的在线用户，见 `_announce`。
+新增公告会顺带推一条实时消息给本租户的在线用户，见 `_announce`。那句话里的中文类型名走 dict
+上下文的用例入口（`DictDataService.label_of`），它是可以在后台改的数据。
 """
 
 from __future__ import annotations
@@ -18,9 +19,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.pagination import PageResult, PageWindow
 from app.core.tenant import get_current_tenant_id
 from app.infra.realtime import send_to_all
+from app.modules.dict.service import DictDataService
 from app.modules.notice.constants import (
     NOTICE_PUBLISHED,
-    NOTICE_TYPE_LABELS,
+    NOTICE_TYPE_DICT,
     NoticeStatus,
     NoticeType,
 )
@@ -85,11 +87,16 @@ def _view(notice: Notice, create_by_name: str) -> NoticeView:
 
 class NoticeService:
     def __init__(
-        self, session: AsyncSession, repository: NoticeRepository, users: UserService
+        self,
+        session: AsyncSession,
+        repository: NoticeRepository,
+        users: UserService,
+        dicts: DictDataService,
     ) -> None:
         self._session = session
         self._repository = repository
         self._users = users
+        self._dicts = dicts
 
     async def list_notices(
         self, criteria: NoticeCriteria, page: PageWindow
@@ -155,19 +162,22 @@ class NoticeService:
         建的时候就是关闭状态的不推：关闭意味着不对外展示，推出去等于绕开了这个状态。
 
         推送失败只记日志。公告已经提交了，为一条推不出去的消息回 500，操作者会以为没建成功，
-        再点一次就是两条公告。
+        再点一次就是两条公告。查字典也在 try 里面：它要读 redis，读不到照样得让这次新增成功。
         """
         if draft.status is not NoticeStatus.NORMAL:
             return
-        text = f"[{NOTICE_TYPE_LABELS[draft.notice_type]}] {draft.notice_title}"
         try:
+            label = await self._dicts.label_of(NOTICE_TYPE_DICT, draft.notice_type)
+            # 字典里没配这个取值时推纯标题。RuoYi 取不到 label 回空串，拼出来是 "[] 标题"，
+            # 那个方括号在用户屏幕上看着像 bug。
+            text = f"[{label}] {draft.notice_title}" if label else draft.notice_title
             await send_to_all(
                 text,
                 message_type=NOTICE_PUBLISHED,
                 tenant_id=get_current_tenant_id(),
             )
         except Exception:
-            logger.exception("公告推送失败", text=text)
+            logger.exception("公告推送失败", notice_title=draft.notice_title)
 
     async def _require(self, notice_id: int) -> Notice:
         notice = await self._repository.find_by_id(notice_id)

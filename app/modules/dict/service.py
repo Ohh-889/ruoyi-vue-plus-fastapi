@@ -3,7 +3,8 @@
 分两个类是因为对外确实是两组接口（字典类型、字典数据），但它们共享同一份缓存，写入路径都要
 负责失效——所以两个类都拿着 `DictCache`。
 
-`DictDataService.data_of_type` 是前端最常打的那个读，走缓存；其余都是字典管理页在用，直接查库。
+`DictDataService.data_of_type` 是前端最常打的那个读，走缓存；`label_of` 蹭同一份缓存，给需要在
+后端拿到中文名的调用方用。其余都是字典管理页在用，直接查库。
 """
 
 from __future__ import annotations
@@ -313,6 +314,17 @@ class DictDataService:
         views = [_data_view(row) for row in await self._data.find_by_type(dict_type)]
         await self._cache.put(dict_type, [_encode(view) for view in views])
         return views
+
+    async def label_of(self, dict_type: str, dict_value: str) -> str | None:
+        """按取值拿字典标签，查不到回 None。和 `data_of_type` 共用那份缓存。
+
+        只认单个取值。RuoYi 的 `getDictLabel` 还会按逗号把取值拆开逐个翻译再拼回去，那是给多选
+        字段用的，本项目还没有这种字段。
+        """
+        for view in await self.data_of_type(dict_type):
+            if view.dict_value == dict_value:
+                return view.dict_label
+        return None
 
     async def get_data(self, dict_code: int) -> DictDataView:
         """按 id 取一条字典数据，没有就抛 `DictDataNotFound`。"""

@@ -29,13 +29,9 @@ class NoticeType(StrEnum):
     ANNOUNCEMENT = "2"
 
 
-# 新增公告时推给在线用户的那句话里用的类型名。RuoYi 是查字典表 sys_notice_type 拿的，这里写死：
-# 为一句推送文案去查一次字典，等于让公告的写入路径挂上字典模块和一次 redis 读。真要改文案的人
-# 会先找到这里。接口回给前端的仍然只有类型码。
-NOTICE_TYPE_LABELS = {
-    NoticeType.NOTIFICATION: "通知",
-    NoticeType.ANNOUNCEMENT: "公告",
-}
+# 公告类型对应的字典类型。推送文案里的中文类型名从这里查，不在代码里留第二份：后台改了字典
+# label，列表页跟着变而推送不变的话，两边不一致且不报错。
+NOTICE_TYPE_DICT = "sys_notice_type"
 
 # 新公告推送在实时协议上的类型，前端按它决定渲染成什么。跨仓库契约，改一个字两边要一起发版。
 NOTICE_PUBLISHED = "notice.announcement.published"

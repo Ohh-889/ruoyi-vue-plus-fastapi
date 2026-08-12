@@ -279,9 +279,16 @@ class Settings(BaseSettings):
     # 默认关：多数后台系统允许一个人开两个浏览器窗口，开着它会让第二个窗口把第一个顶掉。
     auth_exclusive_device_type: bool = False
     # 在线设备列表要不要显示"最近活跃时间"。
-    # **开了之后每个通过鉴权的请求都会多写一次 redis**，这是整套会话机制里唯一按请求量计费
-    # 的地方（踢人和列表都只在写和查的时候花钱）。不看这一列就关掉。
+    # 开了之后通过鉴权的请求会往 redis 写一次，这是整套会话机制里唯一按请求量计费的地方
+    # （踢人和列表都只在写和查的时候花钱）。写入次数由下面那个窗口压过一道，压不掉的话
+    # 不看这一列就整个关掉。
     auth_track_last_seen: bool = True
+    # 同一台设备多少秒内不重复写活跃时间。0 表示每个请求都写。
+    # 默认 10 秒：在线列表上"最近活跃"这一列精确到十秒完全够看，而写入次数从"每请求一次"
+    # 降成"每台设备每十秒一次"，不再随请求量涨。
+    # 判定在进程内存里做（`modules/auth/last_seen.py`），所以每个进程各写一次，实际写入率
+    # 上界是"进程数 / 窗口"。
+    auth_last_seen_throttle_seconds: int = Field(default=10, ge=0)
     # 闲置多少分钟算下线。0 表示不判，会话一直有效到刷新令牌过期为止。
     # 开了之后，超过这个时长没发过请求的会话在下一次用到（校验令牌、续签、列在线设备）时
     # 当场作废，用户要重新登录。对应 sa-token 的 activeTimeout。
@@ -389,6 +396,21 @@ class Settings(BaseSettings):
         """
         if self.auth_idle_timeout_minutes > 0 and not self.auth_track_last_seen:
             raise ValueError("AUTH_IDLE_TIMEOUT_MINUTES 要求同时开启 AUTH_TRACK_LAST_SEEN")
+        return self
+
+    @model_validator(mode="after")
+    def _throttle_window_stays_under_idle_timeout(self) -> Settings:
+        """节流窗口内的请求不判闲置，窗口够不到阈值以下的话就再也踢不掉闲置会话了。
+
+        窗口 >= 阈值时，每隔不到一个窗口来一次的会话每次都落在窗口里，判定一次都不会执行。
+        闲置超时于是静默失效，而在线列表看上去一切正常。
+        """
+        if self.auth_idle_timeout_minutes > 0 and (
+            self.auth_last_seen_throttle_seconds >= self.auth_idle_timeout_minutes * 60
+        ):
+            raise ValueError(
+                "AUTH_LAST_SEEN_THROTTLE_SECONDS 必须小于 AUTH_IDLE_TIMEOUT_MINUTES 换算的秒数"
+            )
         return self
 
     @model_validator(mode="after")

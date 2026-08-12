@@ -326,7 +326,8 @@ class AuthService:
         if session.is_expired(datetime.now(UTC)):
             raise AccessTokenExpired("访问令牌已过期")
 
-        # 整套会话机制里唯一按请求量花钱的一步，所以给了开关。放在校验通过之后：拿着废令牌
+        # 整套会话机制里唯一按请求量花钱的一步，所以给了开关，而且真正的写入还要过一道节流
+        # 窗口（`last_seen.py`）。放在校验通过之后：拿着废令牌
         # 来的请求不该把任何东西写进 redis。闲置超时也在这一步判——判定要的"上次什么时候来
         # 过"正是这次要覆盖掉的值，分开读会多跑一次往返。
         if self._track_last_seen and session.sid and not await self._tokens.keep_alive(session.sid):

@@ -22,6 +22,26 @@ def test_turning_off_last_seen_alone_is_fine() -> None:
     assert settings.auth_idle_timeout_minutes == 0
 
 
+def test_a_throttle_window_that_swallows_the_idle_timeout_is_refused() -> None:
+    """窗口内的请求不判闲置。窗口够到阈值时，每隔不到一个窗口来一次的会话一次都判不到，
+    闲置超时静默失效，而在线列表看上去一切正常。"""
+    with pytest.raises(ValueError, match="AUTH_LAST_SEEN_THROTTLE_SECONDS"):
+        Settings(auth_idle_timeout_minutes=1, auth_last_seen_throttle_seconds=60)
+
+
+def test_a_throttle_window_well_under_the_idle_timeout_is_fine() -> None:
+    settings = Settings(auth_idle_timeout_minutes=30, auth_last_seen_throttle_seconds=10)
+
+    assert settings.auth_last_seen_throttle_seconds == 10
+
+
+def test_the_throttle_window_is_unconstrained_when_nothing_judges_idleness() -> None:
+    """不判闲置时窗口只影响在线列表那一列的精度，配多大都是部署方自己的取舍。"""
+    settings = Settings(auth_idle_timeout_minutes=0, auth_last_seen_throttle_seconds=3600)
+
+    assert settings.auth_last_seen_throttle_seconds == 3600
+
+
 def test_a_size_is_read_with_its_unit() -> None:
     """大小类配置带单位写，使用点直接当字节数用。"""
     settings = Settings(max_request_body_size="64MiB")

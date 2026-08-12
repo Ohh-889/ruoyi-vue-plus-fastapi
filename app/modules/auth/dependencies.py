@@ -41,6 +41,7 @@ from app.infra.db.identity import Operator, set_current_operator
 from app.modules.auth.constants import GrantType
 from app.modules.auth.exceptions import AuthError, NotAuthenticated
 from app.modules.auth.journal import Caller, LoginJournal
+from app.modules.auth.last_seen import get_last_seen_throttle
 from app.modules.auth.lockout import LoginLockout
 from app.modules.auth.online import OnlineService
 from app.modules.auth.registration import RegistrationService
@@ -108,6 +109,9 @@ def get_token_repository(redis: RedisDep) -> TokenRepository:
             if settings.auth_idle_timeout_minutes > 0
             else None
         ),
+        # 节流器是进程级的，不能跟着仓储每个请求新建一个——那样它记下的东西活不过这次请求，
+        # 每个请求还是照写。
+        last_seen_throttle=get_last_seen_throttle(),
     )
 
 

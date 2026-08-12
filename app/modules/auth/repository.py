@@ -19,9 +19,11 @@
 撑起管理端的全站列表。合成一份不行——全站列表要么得扫 key（`KEYS auth:online:*` 会阻塞
 redis），要么得先拿到全租户的用户 id。
 
-`auth:seen:<sid>` 只在开了 `AUTH_TRACK_LAST_SEEN` 时才更新，是唯一一处会给每个请求增加
-开销的地方。它单独一个 key，不进设备记录：那样每个请求都要把整条记录读出来再写回去，而且
-写回去的瞬间可能正好把刚被踢掉的设备复活。
+`auth:seen:<sid>` 只在开了 `AUTH_TRACK_LAST_SEEN` 时才更新，是唯一一处会给请求增加开销的
+地方。它单独一个 key，不进设备记录：那样每个请求都要把整条记录读出来再写回去，而且写回去
+的瞬间可能正好把刚被踢掉的设备复活。
+
+写入由 `last_seen.py` 的节流器按窗口挡一道，一台设备每个窗口最多写一次，不再随请求量涨。
 
 它同时是闲置超时（`AUTH_IDLE_TIMEOUT_MINUTES`）的判定依据 —— 判定统一在这一层，读列表、
 校验令牌、续签三条路各自都能碰到闲置会话，阈值散到用例里迟早配出两套规则。
@@ -35,6 +37,7 @@ from datetime import UTC, datetime, timedelta
 from app.infra.redis import PrefixedRedis
 from app.infra.redis.decoding import as_str, as_str_list
 from app.modules.auth.constants import KEY_NAMESPACE
+from app.modules.auth.last_seen import LastSeenThrottle
 from app.modules.auth.session import AuthSession, DeviceSession, OnlineDevice, RefreshRecord
 
 # 签发一对令牌：六个 key 一起写，要么全写要么一个都不写。
@@ -96,11 +99,15 @@ class TokenRepository:
         refresh_ttl: timedelta,
         access_ttl: timedelta,
         idle_timeout: timedelta | None = None,
+        # 传 None 就是每个请求都写活跃时间。默认 None 而不是默认节流，是为了让直接构造
+        # 仓储的测试拿到"每次都写"这个最容易断言的行为。
+        last_seen_throttle: LastSeenThrottle | None = None,
     ) -> None:
         self._redis = redis
         self._refresh_ttl = refresh_ttl
         self._access_ttl = access_ttl
         self._idle_timeout = idle_timeout
+        self._last_seen_throttle = last_seen_throttle
 
     @property
     def refresh_ttl(self) -> timedelta:
@@ -249,6 +256,12 @@ class TokenRepository:
         闲置阈值是全局的（`AUTH_IDLE_TIMEOUT_MINUTES`），不按端配：`sys_client` 上那两列配
         的是两张令牌各自的有效期，不是闲置超时，见 `Client.access_ttl` 的 docstring。
         """
+        if self._last_seen_throttle is not None and not self._last_seen_throttle.should_write(sid):
+            # 窗口内刚写过，这次连往返都不跑。跳过写也就跳过了闲置判定，而这是安全的：能落在
+            # 窗口内说明这台设备几秒前才活跃过，判定必然通过。窗口必须小于闲置阈值，否则会出
+            # 现"每次都刚好在窗口里"的会话再也判不到闲置，由 config.py 的校验器卡住。
+            return True
+
         previous = as_str(
             await self._redis.set(
                 self._seen_key(sid), datetime.now(UTC).isoformat(), xx=True, keepttl=True, get=True
@@ -401,6 +414,8 @@ class TokenRepository:
         owners: dict[tuple[str, int], list[str]] = defaultdict(list)
         async with self._redis.pipeline() as pipe:
             for online in devices:
+                if self._last_seen_throttle is not None:
+                    self._last_seen_throttle.forget(online.sid)
                 pipe.delete(
                     self._access_key(online.device.access_digest),
                     self._refresh_key(online.device.refresh_digest),

@@ -11,7 +11,6 @@ from fastapi.testclient import TestClient
 from app.core.operlog import OperLogRoute
 from app.core.pagination import PageResult, PageWindow, SortDirection, SortItem
 from app.main import app
-from app.modules.auth.dependencies import get_current_session
 from app.modules.dict.api.deps import get_dict_data_service, get_dict_type_service
 from app.modules.dict.api.v1.routes import router as dict_router
 from app.modules.dict.constants import YesNo
@@ -144,8 +143,9 @@ def dict_types() -> Iterator[FakeDictTypeService]:
 def dict_data() -> Iterator[FakeDictDataService]:
     service = FakeDictDataService()
     app.dependency_overrides[get_dict_data_service] = lambda: service
+    # 会话只由 grant() 摆，和上面那个 fixture 一样。再覆盖一次 get_current_session 的话，
+    # 自己搭的桩少一个 permissions 就是 500——这些接口挂着 require_perm。
     grant()
-    app.dependency_overrides[get_current_session] = lambda: object()
 
     yield service
 

@@ -8,7 +8,6 @@ from fastapi.testclient import TestClient
 
 from app.core.pagination import PageResult, PageWindow
 from app.main import app
-from app.modules.auth.dependencies import get_current_session
 from app.modules.config.constants import ConfigType
 from app.modules.config.dependencies import get_config_service
 from app.modules.config.exceptions import ConfigNotFound
@@ -77,17 +76,14 @@ class FakeConfigService:
         self.refreshed += 1
 
 
-class Session:
-    user_id = 1
-    tenant_id = "000000"
-
-
 @pytest.fixture
 def configs() -> Iterator[FakeConfigService]:
     service = FakeConfigService()
     app.dependency_overrides[get_config_service] = lambda: service
+    # 会话只由 grant() 摆，别在它后面再覆盖一次 get_current_session：这里的接口挂着
+    # require_perm，自己搭的桩少一个 permissions 就是 500，而且 grant() 里那个 set_guard
+    # 也会跟着被跳过，脱敏字段会读到上一个用例留下的判定函数。
     grant()
-    app.dependency_overrides[get_current_session] = Session
 
     yield service
 

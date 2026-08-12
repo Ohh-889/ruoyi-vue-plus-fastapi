@@ -84,8 +84,18 @@ def _render_chain(use_json: bool) -> list[Processor]:
             # ensure_ascii=False 让中文原样输出，不然满屏 \uXXXX。
             structlog.processors.JSONRenderer(default=str, ensure_ascii=False),
         ]
-    # ConsoleRenderer 自己会把 exc_info 渲染成带颜色的堆栈，不要在它前面加 format_exc_info
-    return [structlog.dev.ConsoleRenderer(colors=True)]
+    # ConsoleRenderer 自己会把 exc_info 渲染成堆栈，不要在它前面加 format_exc_info。
+    #
+    # 堆栈格式化器钉死成 plain_traceback，别让 structlog 自己挑。装了 rich 它会挑
+    # RichTracebackFormatter，那个默认 show_locals=True，而一条 500 的堆栈上躺着 FastAPI 的
+    # app、整张路由表、SQLAlchemy 的 metadata。实测一条异常就能让进程转好几分钟、吃掉几个 G。
+    # rich 又只是 import-linter 的传递依赖（dev 组），生产 `uv sync --no-dev` 之后没有它。
+    # 不钉的话同一条异常在开发机上卡死，在线上一切正常。
+    return [
+        structlog.dev.ConsoleRenderer(
+            colors=True, exception_formatter=structlog.dev.plain_traceback
+        )
+    ]
 
 
 def _log_config(settings: Settings) -> dict[str, Any]:

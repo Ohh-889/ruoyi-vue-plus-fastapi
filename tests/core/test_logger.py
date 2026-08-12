@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
 
 import pytest
 import structlog
@@ -35,6 +36,15 @@ def levels_at(log_level: str, *, database_echo: bool = False) -> dict[str, str]:
     settings = Settings(log_level=log_level, database_echo=database_echo)
     loggers = _log_config(settings)["loggers"]
     return {name: conf.get("level") for name, conf in loggers.items()}
+
+
+# 一眼认得出来的局部变量值，用来判断渲染器有没有把帧里的东西一起印出来
+BULKY_LOCAL = "这个值不该出现在日志里"
+
+
+def _raise_carrying_a_local(doomed: str = BULKY_LOCAL) -> None:
+    """抛一个堆栈帧上挂着局部变量的异常。参数也算局部变量，show_locals 会把它印出来。"""
+    raise RuntimeError("炸了")
 
 
 def make_record(*, exc_info: object = None) -> logging.LogRecord:
@@ -79,6 +89,23 @@ def test_json_keeps_the_traceback() -> None:
 
     assert "Traceback (most recent call last)" in rendered["exception"]
     assert "RuntimeError: 炸了" in rendered["exception"]
+
+
+def test_the_console_traceback_leaves_the_frame_locals_out() -> None:
+    """回归：装了 rich 时 structlog 默认挑 show_locals=True 的渲染器。
+
+    一条 500 的堆栈上躺着 FastAPI 的 app、整张路由表、SQLAlchemy 的 metadata，逐个
+    pretty-print 要转好几分钟、吃掉几个 G，整个进程就停在那条日志上。
+    """
+    try:
+        _raise_carrying_a_local()
+    except RuntimeError:
+        record = make_record(exc_info=sys.exc_info())
+
+    rendered = make_formatter(use_json=False).format(record)
+
+    assert "RuntimeError: 炸了" in rendered
+    assert BULKY_LOCAL not in rendered
 
 
 def test_uvicorns_duplicate_colored_message_is_dropped() -> None:

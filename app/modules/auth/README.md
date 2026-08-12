@@ -618,6 +618,11 @@ except Exception as exc:
 **失败时记的是用户填的那个串**（`credentials.identity`：密码登录是账号名，邮箱登录是邮箱），
 成功时记库里的账号名 —— 失败时根本没有账号可查，而那正是这张表要留下的东西。
 
+**注册只记成功和验证码失败这两种**，注册开关关着、租户人数满、账号名被占都不进表，跟 RuoYi
+`SysRegisterService` 一致：它那两处 `recordLogininfor` 也只在 `validateCaptcha` 里，账号名
+被占那句 `throw` 走不到方法最后一行。验证码失败那条和登录时填错验证码记出来的完全一样
+（`FAIL` + 同一句文案），表里看不出它是从哪个接口来的。
+
 写日志失败只 `logger.exception`，不影响这次登录的结果。
 
 ## 连错锁定

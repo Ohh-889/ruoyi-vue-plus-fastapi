@@ -16,7 +16,9 @@ from app.modules.auth.journal import (
     UNKNOWN_CALLER,
     Caller,
     LoginJournal,
+    failure_message,
 )
+from app.modules.captcha.exceptions import CaptchaError
 from app.modules.captcha.service import CaptchaService
 from app.modules.config.constants import REGISTER_USER_KEY
 from app.modules.config.service import ConfigService
@@ -83,10 +85,28 @@ class RegistrationService:
             raise RegistrationDisabled()
 
         if self._captcha.enabled:
-            # 开着验证码却没传，落到 verify 里就是查不到答案，报"验证码已失效"
-            await self._captcha.verify(
-                registration.captcha_id or "", registration.captcha_answer or ""
-            )
+            try:
+                # 开着验证码却没传，落到 verify 里就是查不到答案，报"验证码已失效"
+                await self._captcha.verify(
+                    registration.captcha_id or "", registration.captcha_answer or ""
+                )
+            except CaptchaError as exc:
+                # 只有验证码这一种失败进登录日志，注册关着、配额满、账号名被占都不记，跟
+                # RuoYi 的 SysRegisterService 一致（它那两处 recordLogininfor 也只在
+                # validateCaptcha 里）。文案就是发给用户的那一句，和登录时验证码错的那条
+                # 一模一样，表里看不出这行是注册来的还是登录来的。
+                #
+                # 只 catch 验证码自己的异常。放宽到 Exception 的话，verify 期间 redis 挂了
+                # 也会记一行，而那种异常没有映射，msg 走的是兜底的"登录失败"——一次注册尝试
+                # 记成这句，看着就是脏数据。登录那条路宽 catch 是因为它要记下所有失败。
+                await self._journal.record(
+                    tenant_id=registration.tenant_id,
+                    username=registration.username,
+                    status=LoginStatus.FAIL,
+                    message=failure_message(exc),
+                    caller=caller,
+                )
+                raise
 
         used = await self._users.count_in_tenant(registration.tenant_id)
         await self._tenants.ensure_can_accept_new_user(registration.tenant_id, used)
@@ -96,9 +116,6 @@ class RegistrationService:
             username=registration.username,
             password=registration.password,
         )
-        # 只记成功的注册。失败的注册（账号名被占、验证码错）不进这张表：它记的是"谁在什么
-        # 时候从哪儿进了系统"，一次没建成账号的尝试没有"谁"可记。RuoYi 那边记了，代价是
-        # 表里混进一批 user_name 指向不存在账号的失败行。
         await self._journal.record(
             tenant_id=registration.tenant_id,
             username=registration.username,

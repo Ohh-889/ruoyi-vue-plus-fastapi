@@ -9,15 +9,18 @@ import pytest
 
 from app.core.tenant import DEFAULT_TENANT_ID
 from app.modules.auth.exceptions import RegistrationDisabled
+from app.modules.auth.journal import Caller
 from app.modules.auth.registration import Registration, RegistrationService
 from app.modules.captcha.exceptions import CaptchaMismatch
 from app.modules.config.constants import REGISTER_USER_KEY
+from app.modules.logininfor.constants import LoginStatus
 from app.modules.tenant.exceptions import TenantAccountLimitReached
 from app.modules.user.exceptions import UsernameTaken
 from tests.modules.config.conftest import FakeConfigService
 
 from .conftest import (
     FakeCaptchaService,
+    FakeLoginInfoService,
     FakeTenantService,
     FakeUserService,
     make_registration_service,
@@ -98,11 +101,13 @@ async def test_a_closed_registration_is_refused(
 
 
 async def test_a_closed_registration_touches_nothing(
-    users: FakeUserService, tenants: FakeTenantService
+    users: FakeUserService, tenants: FakeTenantService, login_logs: FakeLoginInfoService
 ) -> None:
     """关着注册的部署不该为匿名请求跑 SQL，也不该消耗验证码。"""
     captcha = FakeCaptchaService(enabled=True)
-    registration = make_registration_service(users, tenants, captcha, register_enabled=False)
+    registration = make_registration_service(
+        users, tenants, captcha, login_logs=login_logs, register_enabled=False
+    )
 
     with pytest.raises(RegistrationDisabled):
         await registration.register(a_request(captcha_answer="AB12", captcha_id="u-1"))
@@ -111,6 +116,7 @@ async def test_a_closed_registration_touches_nothing(
     assert users.counted == []
     assert tenants.calls == []
     assert users.created == []
+    assert login_logs.recorded == []
 
 
 async def test_the_switch_comes_from_the_config_table_not_the_environment(
@@ -235,17 +241,92 @@ async def test_a_full_tenant_stops_the_registration(users: FakeUserService) -> N
 
 
 async def test_a_taken_account_name_comes_back_as_is(
-    tenants: FakeTenantService, captcha: FakeCaptchaService
+    tenants: FakeTenantService, captcha: FakeCaptchaService, login_logs: FakeLoginInfoService
 ) -> None:
-    """user 模块的异常原样上抛，auth 不翻译成自己的异常，那只会多一层映射要维护。"""
+    """user 模块的异常原样上抛，auth 不翻译成自己的异常，那只会多一层映射要维护。
+
+    这一种不进登录日志，和 RuoYi 一样：它的 recordLogininfor 在 register 最后一行，
+    账号名被占那句 throw 走不到。
+    """
 
     class RefusingUserService(FakeUserService):
         async def register(self, *, tenant_id: str, username: str, password: str) -> int:
             raise UsernameTaken(username)
 
     registration = make_registration_service(
-        RefusingUserService(), tenants, captcha, register_enabled=True
+        RefusingUserService(), tenants, captcha, login_logs=login_logs, register_enabled=True
     )
 
     with pytest.raises(UsernameTaken):
         await registration.register(a_request())
+
+    assert login_logs.recorded == []
+
+
+# --- 登录日志 ---------------------------------------------------------------
+
+
+async def test_a_successful_registration_lands_in_the_login_journal(
+    registration: RegistrationService, login_logs: FakeLoginInfoService
+) -> None:
+    await registration.register(a_request(), caller=Caller(ip="203.0.113.7", user_agent="curl"))
+
+    assert len(login_logs.recorded) == 1
+    recorded = login_logs.recorded[0]
+    assert recorded.tenant_id == "000000"
+    assert recorded.username == "alice"
+    assert recorded.status is LoginStatus.SUCCESS
+    assert recorded.message == "注册成功"
+    assert recorded.ip == "203.0.113.7"
+
+
+async def test_a_wrong_captcha_lands_in_the_login_journal(
+    users: FakeUserService, tenants: FakeTenantService, login_logs: FakeLoginInfoService
+) -> None:
+    """记的是发给用户的那一句，管理员在登录日志里看到的和用户当时看到的对得上。"""
+    captcha = FakeCaptchaService(enabled=True, error=CaptchaMismatch("u-1"))
+    registration = make_registration_service(
+        users, tenants, captcha, login_logs=login_logs, register_enabled=True
+    )
+
+    with pytest.raises(CaptchaMismatch):
+        await registration.register(
+            a_request(captcha_answer="nope", captcha_id="u-1"), caller=Caller(ip="203.0.113.7")
+        )
+
+    assert len(login_logs.recorded) == 1
+    recorded = login_logs.recorded[0]
+    assert recorded.username == "alice"
+    assert recorded.status is LoginStatus.FAIL
+    assert recorded.message == "验证码错误，请重新获取"
+    assert recorded.ip == "203.0.113.7"
+
+
+async def test_a_broken_captcha_store_is_not_journalled(
+    users: FakeUserService, tenants: FakeTenantService, login_logs: FakeLoginInfoService
+) -> None:
+    """verify 期间 redis 挂了不记：那种异常没有映射，记出来的 msg 是兜底的"登录失败"。"""
+    captcha = FakeCaptchaService(enabled=True, error=RuntimeError("redis down"))
+    registration = make_registration_service(
+        users, tenants, captcha, login_logs=login_logs, register_enabled=True
+    )
+
+    with pytest.raises(RuntimeError):
+        await registration.register(a_request(captcha_answer="AB12", captcha_id="u-1"))
+
+    assert login_logs.recorded == []
+
+
+async def test_a_full_tenant_is_not_journalled(
+    users: FakeUserService, captcha: FakeCaptchaService, login_logs: FakeLoginInfoService
+) -> None:
+    """配额满同样不记，RuoYi 那边连这一步都没有。"""
+    tenants = FakeTenantService(error=TenantAccountLimitReached("000000", 2))
+    registration = make_registration_service(
+        users, tenants, captcha, login_logs=login_logs, register_enabled=True
+    )
+
+    with pytest.raises(TenantAccountLimitReached):
+        await registration.register(a_request())
+
+    assert login_logs.recorded == []

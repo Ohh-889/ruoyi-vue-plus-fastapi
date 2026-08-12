@@ -57,6 +57,77 @@ def test_the_account_name_is_free_again_after_a_soft_delete(session: Session) ->
     ]
 
 
+def test_two_tenants_can_use_the_same_email(session: Session) -> None:
+    session.add_all(
+        [
+            make_user(tenant_id="000000", email="alice@example.com"),
+            make_user(tenant_id="000001", email="alice@example.com"),
+        ]
+    )
+    session.commit()
+
+    assert len(session.scalars(select(User)).all()) == 2
+
+
+def test_one_tenant_cannot_use_an_email_twice(session: Session) -> None:
+    """邮箱是一条登录方式，重复了就没法确定验证码放谁进来。"""
+    session.add(make_user(username="alice", email="shared@example.com"))
+    session.commit()
+
+    session.add(make_user(username="bob", email="shared@example.com"))
+    with pytest.raises(IntegrityError):
+        session.commit()
+
+
+def test_any_number_of_accounts_may_leave_the_email_empty(session: Session) -> None:
+    """没绑邮箱的存 NULL，多行 NULL 在唯一性上互不冲突——绝大多数账号都在这一档。"""
+    session.add_all([make_user(username="alice"), make_user(username="bob")])
+    session.commit()
+
+    assert len(session.scalars(select(User)).all()) == 2
+
+
+def test_the_email_is_free_again_after_a_soft_delete(session: Session) -> None:
+    """不归档的话被删账号的邮箱永久占着索引，那个人重新入职就再也建不出来。"""
+    original = make_user(username="alice", email="alice@example.com")
+    session.add(original)
+    session.commit()
+    original.mark_deleted()
+    session.commit()
+
+    session.add(make_user(username="alice2", email="alice@example.com"))
+    session.commit()
+
+    assert sorted(user.email for user in session.scalars(select(User))) == [
+        "alice@example.com",
+        f"alice@example.com#{original.id}",
+    ]
+
+
+def test_deleting_an_account_without_an_email_leaves_it_null(session: Session) -> None:
+    """归档的是"占着位置的值"，NULL 本来就不占位置，给它编一个 `#42` 只是脏数据。"""
+    user = make_user()
+    session.add(user)
+    session.commit()
+
+    user.mark_deleted()
+    session.commit()
+
+    assert user.email is None
+
+
+def test_the_archived_email_stays_within_the_column(session: Session) -> None:
+    """截断发生在原值那头，后缀必须完整保留，否则归档值可能重复。"""
+    user = make_user(email="a" * 38 + "@example.com")
+    session.add(user)
+    session.commit()
+
+    user.mark_deleted()
+
+    assert len(user.email or "") == 50
+    assert (user.email or "").endswith(f"#{user.id}")
+
+
 def test_a_soft_deleted_row_is_still_there(session: Session) -> None:
     user = make_user()
     session.add(user)

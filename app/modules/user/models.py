@@ -16,6 +16,7 @@ from app.infra.db import Base, TenantBase
 from app.infra.db.mixins import SoftDeleteMixin
 from app.modules.user.constants import (
     ARCHIVED_NAME_SEPARATOR,
+    EMAIL_MAX_LENGTH,
     SUPER_ADMIN_ID,
     USER_TYPE_SYSTEM,
     USERNAME_MAX_LENGTH,
@@ -34,6 +35,9 @@ class User(SoftDeleteMixin, TenantBase):
     # dict 形式的表级参数必须是元组的最后一个元素。
     __table_args__ = (
         UniqueConstraint("tenant_id", "username", name="uq_sys_user_tenant_id_username"),
+        # 邮箱是一条登录方式，重复了就没法确定登进哪个账号。没绑邮箱的存 NULL，多行 NULL 在
+        # 唯一性上互不冲突，所以这个约束只约束真填了的那些行。
+        UniqueConstraint("tenant_id", "email", name="uq_sys_user_tenant_id_email"),
         # 列表查询的固定条件就是这两个。del_flag 单独建索引没用（只有两个值），挂在
         # tenant_id 后面才有意义；最左前缀顺带覆盖了"只按租户查"。
         Index("ix_sys_user_tenant_id_del_flag", "tenant_id", "del_flag"),
@@ -62,9 +66,9 @@ class User(SoftDeleteMixin, TenantBase):
         server_default=USER_TYPE_SYSTEM,
         comment="用户类型（sys_user系统用户）",
     )
-    # 没填留 NULL，不是 RuoYi DDL 里的空串。空串和 NULL 混着存，查"没填手机号的用户"
-    # 要写两个条件，漏一个就少一批人。
-    email: Mapped[str | None] = mapped_column(String(50), comment="用户邮箱")
+    # 没填留 NULL，不是 RuoYi DDL 里的空串。除了"查没填的用户要写两个条件"，空串还会撞上
+    # 唯一约束：两个人都没填邮箱，第二行就插不进去。落库前的归一在 core/emailaddr.py。
+    email: Mapped[str | None] = mapped_column(String(EMAIL_MAX_LENGTH), comment="用户邮箱")
     phonenumber: Mapped[str | None] = mapped_column(String(11), comment="手机号码")
     # 默认"未知"，RuoYi DDL 里默认的是"男"。没填过就算成男性会一路错进统计报表。
     sex: Mapped[str] = mapped_column(
@@ -109,16 +113,21 @@ class User(SoftDeleteMixin, TenantBase):
             raise UserDisabled(self.username)
 
     def mark_deleted(self) -> None:
-        """标记删除，同时把账号名归档成 `原名#<id>`。调用前这一行必须已经落库。
+        """标记删除，同时把账号名和邮箱归档成 `原值#<id>`。调用前这一行必须已经落库。
 
-        不改名的话账号名永久占着 (tenant_id, username) 唯一索引，删掉 alice 之后再建一个
-        alice 会撞 1062，而冲突的那行业务查询看不见。MySQL 没有部分唯一索引，绕不过去。
+        不归档的话这两个值永久占着各自的唯一索引，删掉 alice 之后再建一个 alice 会撞 1062，
+        而冲突的那行业务查询看不见。MySQL 没有部分唯一索引，绕不过去。
 
-        归档名靠 id 保证不重复，前提是注册时禁掉了 ARCHIVED_NAME_SEPARATOR。
+        归档后的邮箱不再是个能收信的地址，这是可以的：已删除的行不参与任何按邮箱的查询，
+        这一列在它身上只剩"占位"一个作用，留着原值是为了追溯时还认得出人。
+
+        归档值靠 id 保证不重复，账号名那份还额外要求注册时禁掉了 ARCHIVED_NAME_SEPARATOR。
         """
         super().mark_deleted()
         suffix = f"{ARCHIVED_NAME_SEPARATOR}{self.id}"
-        self.username = self.username[: USERNAME_MAX_LENGTH - len(suffix)] + suffix
+        self.username = _archived(self.username, suffix, USERNAME_MAX_LENGTH)
+        if self.email is not None:
+            self.email = _archived(self.email, suffix, EMAIL_MAX_LENGTH)
 
 
 class UserPost(Base):
@@ -139,3 +148,8 @@ class UserRole(Base):
 
     user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, comment="用户ID")
     role_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, comment="角色ID")
+
+
+def _archived(value: str, suffix: str, max_length: int) -> str:
+    """给归档值截出位置。截掉的是原值那头，后缀必须完整留下，否则两行归档值可能撞上。"""
+    return value[: max_length - len(suffix)] + suffix

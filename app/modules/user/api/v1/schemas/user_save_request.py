@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.core.emailaddr import normalize_email
 from app.modules.user.constants import (
     EMAIL_MAX_LENGTH,
     EMAIL_PATTERN,
@@ -71,6 +72,9 @@ class UserSaveRequest(BaseModel):
         max_length=MAX_BINDING_IDS,
         description="授予的岗位ID，提交的是勾选后的完整状态",
     )
+
+    # 先规范化再走 pattern：邮箱要落进唯一索引，大小写不统一等于放两个人进来
+    _normalized_email = field_validator("email", mode="before")(normalize_email)
 
     def to_draft(self) -> UserDraft:
         return UserDraft(

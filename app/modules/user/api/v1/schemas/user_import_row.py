@@ -17,6 +17,7 @@ from typing import Annotated, Any
 
 from pydantic import BaseModel, Field, ValidationInfo, field_validator
 
+from app.core.emailaddr import normalize_email
 from app.core.excel import Column
 from app.modules.user.api.labels import UserLabels
 from app.modules.user.constants import (
@@ -59,6 +60,10 @@ class UserImportRow(BaseModel):
     ] = None
     sex: Annotated[Sex, Column("用户性别", width=10)] = Sex.UNKNOWN
     status: Annotated[Status, Column("帐号状态", width=10)] = Status.NORMAL
+
+    # 和新增用户的请求体走同一份规范化。表格里手打的地址大小写最乱，而查重和唯一索引都按
+    # 规范化之后的值算：这里漏掉的话，同一个邮箱在文件里写两种大小写就能各建一个账号。
+    _normalized_email = field_validator("email", mode="before")(normalize_email)
 
     @field_validator("sex", mode="before")
     @classmethod

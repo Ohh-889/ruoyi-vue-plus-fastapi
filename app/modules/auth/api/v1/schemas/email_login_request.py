@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
+from app.core.emailaddr import normalize_email
 from app.modules.auth.api.v1.schemas.login_request_base import LoginRequestBase
 from app.modules.auth.constants import (
     EMAIL_CODE_MAX_LENGTH,
@@ -31,6 +32,10 @@ class EmailLoginRequest(LoginRequestBase):
         max_length=EMAIL_CODE_MAX_LENGTH,
         description="POST /auth/email/code 发到邮箱里的验证码",
     )
+
+    # 必须和发码那个接口归一到同一个值：验证码在 redis 里就是按这个地址存的，登录页和发码
+    # 时大小写填得不一样，用户收到了信也会被告知"验证码已失效"
+    _normalized_email = field_validator("email", mode="before")(normalize_email)
 
     def to_credentials(self) -> EmailCredentials:
         return EmailCredentials(

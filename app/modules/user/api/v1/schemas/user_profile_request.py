@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.core.emailaddr import normalize_email
 from app.modules.user.constants import (
     EMAIL_MAX_LENGTH,
     EMAIL_PATTERN,
@@ -42,13 +43,16 @@ class UserProfileRequest(BaseModel):
     )
     sex: Sex = Field(Sex.UNKNOWN, description="用户性别（0男 1女 2未知）")
 
-    @field_validator("email", "phone", mode="before")
+    # 除了统一大小写，它也把空串转成 None，作用和下面 `_blank_is_absent` 之于手机号一样
+    _normalized_email = field_validator("email", mode="before")(normalize_email)
+
+    @field_validator("phone", mode="before")
     @classmethod
     def _blank_is_absent(cls, value: object) -> object:
         """空串当没填。
 
-        个人中心的表单里清空邮箱是个正常操作，清空后前端回传的是 `""`；不转成 None 的话它会
-        撞上上面那两个 pattern，用户看到的是一条 422 而不是"已保存"。RuoYi 那边是 Jakarta 的
+        个人中心的表单里清空手机号是个正常操作，清空后前端回传的是 `""`；不转成 None 的话它
+        会撞上上面那个 pattern，用户看到的是一条 422 而不是"已保存"。RuoYi 那边是 Jakarta 的
         `@Email` 对空串放行，行为对齐它。
         """
         return None if value == "" else value

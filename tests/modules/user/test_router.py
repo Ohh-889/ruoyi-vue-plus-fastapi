@@ -606,6 +606,19 @@ def test_creating_a_user_maps_the_ruoyi_body_onto_the_draft(
     )
 
 
+def test_creating_a_user_normalizes_the_email(
+    client: TestClient, v1_prefix: str, admin: FakeUserAdminService
+) -> None:
+    """管理端建号和用户自己登录填的是同一个地址，两条路不归一到同一个值就登不进来。"""
+    response = client.post(
+        f"{v1_prefix}/system/user",
+        json={"userName": "bob", "nickName": "鲍勃", "email": "  Bob@Example.COM  "},
+    )
+
+    assert response.status_code == 201
+    assert admin.created[0][1].email == "bob@example.com"
+
+
 def test_creating_a_user_rejects_a_malformed_phone_number(
     client: TestClient, v1_prefix: str, admin: FakeUserAdminService
 ) -> None:

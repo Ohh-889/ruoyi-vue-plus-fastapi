@@ -69,25 +69,24 @@ class UserRepository:
     async def find_by_email(self, tenant_id: str, email: str) -> User | None:
         """邮箱登录用，按租户内的邮箱取整行，找不到返回 None。
 
-        邮箱列上没有唯一约束（RuoYi 的表结构就没有），同一个邮箱可能有多行。取第一行是
-        为了不在登录路径上抛 MultipleResultsFound，代价是撞邮箱时登进哪个账号不确定。
-        建唯一索引是解法，但那会卡住存量数据里已经重复的行。
+        最多命中一行：(tenant_id, email) 上有唯一索引，而软删除会把邮箱一起归档，占着索引的
+        那些行匹配不上真实地址。
+
+        传进来的地址必须是规范化过的（`core/emailaddr.py`），落库的也是规范化之后的值。
+        两边有一边漏了就查不到，PostgreSQL 上尤其明显。
         """
-        stmt = (
-            select(User)
-            .where(
-                User.tenant_id == tenant_id,
-                User.email == email,
-                User.del_flag == DelFlag.EXISTS,
-            )
-            .limit(1)
+        stmt = select(User).where(
+            User.tenant_id == tenant_id,
+            User.email == email,
+            User.del_flag == DelFlag.EXISTS,
         )
         return await self._session.scalar(stmt)
 
     async def find_by_phone(self, tenant_id: str, phone: str) -> User | None:
         """手机验证码登录用，按租户内的手机号取整行，找不到返回 None。
 
-        和邮箱一样没有唯一约束，同一个号码可能有多行，取第一行的理由见 find_by_email。
+        手机号列上没有唯一约束（RuoYi 的表结构就没有），同一个号码可能有多行，取第一行，
+        代价是撞号码时登进哪个账号不确定。邮箱那条路已经用唯一索引堵上了，这条还没有。
         """
         stmt = (
             select(User)

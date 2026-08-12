@@ -284,6 +284,17 @@ def test_imported_rows_arrive_as_drafts_with_labels_translated_back(
     assert (draft.email, draft.phone) == ("bob@example.com", "13800138001")
 
 
+def test_an_imported_email_is_normalized_like_the_form(
+    client: TestClient, v1_prefix: str, admin: FakeUserAdminService
+) -> None:
+    """表格里手打的地址大小写最乱，不归一的话同一个邮箱换个写法就能再建一个账号。"""
+    content = an_import_file([["bob", "鲍勃", "  Bob@Example.COM  ", None, "男", "正常"]])
+
+    client.post(f"{v1_prefix}/system/user/importData", **upload(content))
+
+    assert admin.imported[0][1][0].draft.email == "bob@example.com"
+
+
 def test_raw_codes_are_accepted_as_well_as_labels(
     client: TestClient, v1_prefix: str, admin: FakeUserAdminService
 ) -> None:

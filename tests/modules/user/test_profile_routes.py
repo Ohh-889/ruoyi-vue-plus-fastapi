@@ -232,6 +232,19 @@ def test_clearing_the_email_and_phone_is_not_a_validation_error(
     assert profiles.updated[0][1] == ProfileDraft(nickname="新昵称", email=None, phone=None)
 
 
+def test_the_email_is_normalized_before_it_reaches_the_use_case(
+    client: TestClient, v1_prefix: str, profiles: FakeProfileService
+) -> None:
+    """落库的必须是规范化之后的值，否则这个人下次按小写登录就查不到自己。"""
+    response = client.put(
+        f"{v1_prefix}/system/user/profile",
+        json={"nickName": "新昵称", "email": "  New@Example.COM  "},
+    )
+
+    assert response.status_code == 200
+    assert profiles.updated[0][1].email == "new@example.com"
+
+
 def test_a_malformed_email_is_still_rejected(
     client: TestClient, v1_prefix: str, profiles: FakeProfileService
 ) -> None:

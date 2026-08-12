@@ -38,7 +38,7 @@ uv run lint-imports                       # 架构契约
 ```
 
 **交付前必须自己跑通 `pytest` + `ruff check` + `lint-imports`。** 不要把"你跑一下看看"
-留给用户。
+留给用户。指的是改完代码那一刻；单独让你提交已有改动时不用再跑一遍（见"协作约定"）。
 
 ---
 
@@ -428,6 +428,9 @@ async def get_order(serial: str, repo: OrderRepositoryDep) -> R[OrderResponse]:
 - **提交信息用英文 Conventional Commits**：`feat(api): add versioned v1 routing`、
   `test(core): cover redis key mapping`。作用域用模块名。
 - 未经要求不要 `git commit` / `git push`。
+- **单独让你"提交代码"时，唯一要动脑的是怎么拆 commit**：读 diff 看有没有几件互不相干的事
+  该分开。这一步不要跑 `pytest` / `ruff` / `lint-imports` —— 那是写代码那一步的事，全量测试
+  一分多钟，用户在等的只是一个 commit。改完代码顺手提交的算同一次交付，检查照跑。
 - 改动要**小而完整**：一次提交只做一件事，但那件事要连测试和文档一起做完。
 - 改了行为就同步改 `README.md` / `.env.example`；新增配置项必须两处都加（`config.py` 和
   `.env.example`），并写清默认值的理由。

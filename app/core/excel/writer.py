@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import os
 import tempfile
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from datetime import date, datetime, time
 from decimal import Decimal
@@ -188,7 +188,7 @@ async def open_workbook(
     sheet_name: str = "Sheet1",
     max_rows: int | None = None,
     tmp_dir: str | None = None,
-) -> AsyncIterator[WorkbookWriter]:
+) -> AsyncGenerator[WorkbookWriter]:
     """打开一次导出，正常退出自动收尾，出异常删掉临时文件。
 
     退出之后从 writer.path 取路径交给 xlsx_response —— 文件要活到响应发完，所以这里

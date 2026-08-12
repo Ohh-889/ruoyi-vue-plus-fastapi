@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 
@@ -84,7 +84,7 @@ CONNECTED_URL = "/resource/websocket?Authorization=valid-token&clientid=client-1
 @contextmanager
 def connected(
     client: TestClient, url: str = CONNECTED_URL, **kwargs: object
-) -> Iterator[WebSocketTestSession]:
+) -> Generator[WebSocketTestSession]:
     """连上并消费掉服务端主动发的 ready 消息，之后才是这个用例关心的往来。"""
     with client.websocket_connect(url, **kwargs) as websocket:  # type: ignore[arg-type]
         assert json.loads(websocket.receive_text())["code"] == Code.CONNECTED

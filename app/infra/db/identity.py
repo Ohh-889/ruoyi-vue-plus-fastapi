@@ -9,7 +9,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -44,7 +44,7 @@ def set_current_operator(operator: Operator | None) -> None:
 
 
 @contextmanager
-def operator_scope(operator: Operator) -> Iterator[None]:
+def operator_scope(operator: Operator) -> Generator[None]:
     """在当前调用链上指定操作者，离开时恢复成进来时的值。
 
     用 token 复位，不是设回 None：嵌套时退出内层要回到外层那个操作者。

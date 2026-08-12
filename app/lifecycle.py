@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack, asynccontextmanager
 
 from fastapi import FastAPI
@@ -30,7 +30,7 @@ from app.modules.operlog.sink import DbSink
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     """把运行期资源建起来，退出时按相反顺序拆掉。
 
     关闭顺序必须是启动顺序的严格倒序：后建的依赖先建的（realtime 用 redis、操作日志的 sink

@@ -18,7 +18,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -137,7 +137,7 @@ def set_guard(guard: SensitiveGuard | None) -> None:
 
 
 @contextmanager
-def guard_scope(guard: SensitiveGuard) -> Iterator[None]:
+def guard_scope(guard: SensitiveGuard) -> Generator[None]:
     """在当前调用链上换一个判定函数，离开时恢复成进来时的那个。
 
     导出任务、消息处理器这些自己开调用链的场景用它。用 token 复位而不是设回 None，理由和

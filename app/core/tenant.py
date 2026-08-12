@@ -13,7 +13,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -57,7 +57,7 @@ def set_current_tenant_id(tenant_id: str | None) -> None:
 
 
 @contextmanager
-def tenant_scope(tenant_id: str) -> Iterator[None]:
+def tenant_scope(tenant_id: str) -> Generator[None]:
     """在当前调用链上启用某个租户，离开时恢复成进来时的值。
 
     用 token 复位，不是设回 None。嵌套时退出内层要回到外层那个租户，置 None 会把外层一起清掉。
@@ -75,7 +75,7 @@ def is_cross_tenant() -> bool:
 
 
 @contextmanager
-def cross_tenant() -> Iterator[None]:
+def cross_tenant() -> Generator[None]:
     """块内的 ORM 查询不补租户条件，一次看到所有租户的数据。平台级统计用。
 
     和 tenant_scope 是一对：那个是切到某一家，这个是不限哪一家。

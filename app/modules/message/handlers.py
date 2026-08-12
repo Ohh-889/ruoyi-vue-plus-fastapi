@@ -9,7 +9,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from http import HTTPStatus
 
@@ -112,7 +112,7 @@ def _parse[P: BaseModel](model: type[P], message: InboundMessage) -> P | None:
 
 
 @asynccontextmanager
-async def _data_scope(message: InboundMessage) -> AsyncIterator[None]:
+async def _data_scope(message: InboundMessage) -> AsyncGenerator[None]:
     """补上数据层上下文。
 
     长连接不是请求，没人替它设租户和操作者。漏了这一步，用例里的查询一个租户条件都不补，
@@ -127,7 +127,7 @@ async def _data_scope(message: InboundMessage) -> AsyncIterator[None]:
 
 
 @asynccontextmanager
-async def _rejection_to_reply(message: InboundMessage) -> AsyncIterator[None]:
+async def _rejection_to_reply(message: InboundMessage) -> AsyncGenerator[None]:
     """把本模块的业务异常转成前端认得的错误信封。
 
     没登记映射的照常上抛，由传输层记 exception 并回一条 500。静默编一个好看的错误码会把

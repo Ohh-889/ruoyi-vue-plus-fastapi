@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Annotated
 
@@ -75,7 +75,7 @@ def make_app(slow_ms: int = 1000) -> FastAPI:
 
 
 @asynccontextmanager
-async def client_for(app: FastAPI) -> AsyncIterator[AsyncClient]:
+async def client_for(app: FastAPI) -> AsyncGenerator[AsyncClient]:
     transport = ASGITransport(app=app, raise_app_exceptions=False)
     async with AsyncClient(transport=transport, base_url="http://test") as async_client:
         yield async_client

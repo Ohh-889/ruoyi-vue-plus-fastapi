@@ -15,6 +15,7 @@ from fastapi import Depends
 
 from app.api.deps import SessionDep
 from app.config import get_settings
+from app.modules.config.dependencies import ConfigServiceDep
 from app.modules.dept.dependencies import DeptServiceDep
 from app.modules.dict.dependencies import DictDataServiceDep
 from app.modules.post.dependencies import PostServiceDep
@@ -33,8 +34,11 @@ def get_user_admin_service(
     tenants: TenantServiceDep,
     roles: RoleServiceDep,
     posts: PostServiceDep,
+    configs: ConfigServiceDep,
 ) -> UserAdminService:
-    # service 和仓储共用这一个会话对象，事务边界因此落在用例上
+    # service 和仓储共用这一个会话对象，事务边界因此落在用例上。
+    # 导入的初始密码按租户配在参数表里，用例导入时自己读；USER_IMPORT_DEFAULT_PASSWORD 只在
+    # 那张表里没有这个键名时兜底
     return UserAdminService(
         session,
         UserRepository(session),
@@ -42,7 +46,8 @@ def get_user_admin_service(
         tenants,
         roles,
         posts,
-        import_password=get_settings().user_import_default_password,
+        configs,
+        import_password_default=get_settings().user_import_default_password,
     )
 
 

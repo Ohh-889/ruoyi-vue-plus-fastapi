@@ -11,8 +11,10 @@ from app.core.tenant import DEFAULT_TENANT_ID
 from app.modules.auth.exceptions import RegistrationDisabled
 from app.modules.auth.registration import Registration, RegistrationService
 from app.modules.captcha.exceptions import CaptchaMismatch
+from app.modules.config.constants import REGISTER_USER_KEY
 from app.modules.tenant.exceptions import TenantAccountLimitReached
 from app.modules.user.exceptions import UsernameTaken
+from tests.modules.config.conftest import FakeConfigService
 
 from .conftest import (
     FakeCaptchaService,
@@ -109,6 +111,65 @@ async def test_a_closed_registration_touches_nothing(
     assert users.counted == []
     assert tenants.calls == []
     assert users.created == []
+
+
+async def test_the_switch_comes_from_the_config_table_not_the_environment(
+    users: FakeUserService,
+    tenants: FakeTenantService,
+    captcha: FakeCaptchaService,
+) -> None:
+    """部署时 REGISTER_ENABLED 关着，租户在管理页上把它打开，不重启就该生效。"""
+    registration = make_registration_service(
+        users,
+        tenants,
+        captcha,
+        configs=FakeConfigService({REGISTER_USER_KEY: "true"}),
+        register_enabled_default=False,
+    )
+
+    response = await registration.register(a_request())
+
+    assert response.username == "alice"
+
+
+@pytest.mark.parametrize("fallback", [True, False])
+async def test_a_key_missing_from_the_table_falls_back_to_the_environment(
+    users: FakeUserService,
+    tenants: FakeTenantService,
+    captcha: FakeCaptchaService,
+    fallback: bool,
+) -> None:
+    """接管一个已有的库、或者 alembic stamp head 跳过了初始数据时走的就是这条。"""
+    registration = make_registration_service(
+        users,
+        tenants,
+        captcha,
+        configs=FakeConfigService(),
+        register_enabled_default=fallback,
+    )
+
+    if fallback:
+        assert (await registration.register(a_request())).username == "alice"
+    else:
+        with pytest.raises(RegistrationDisabled):
+            await registration.register(a_request())
+
+
+async def test_the_switch_is_read_inside_the_tenant_that_is_registering(
+    users: FakeUserService,
+    tenants: FakeTenantService,
+    captcha: FakeCaptchaService,
+) -> None:
+    """注册发生在拿到身份之前，租户上下文由用例自己圈。
+
+    圈漏了的话读的是随便哪家的开关：A 租户关着注册，照样能从 B 租户那一行拿到"开"。
+    """
+    configs = FakeConfigService({REGISTER_USER_KEY: "true"})
+    registration = make_registration_service(users, tenants, captcha, configs=configs)
+
+    await registration.register(a_request(tenant_id="000042"))
+
+    assert configs.read_tenants == ["000042"]
 
 
 # --- 验证码 -----------------------------------------------------------------

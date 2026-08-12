@@ -12,10 +12,11 @@ Create Date: 2026-08-08
 五条都是内置参数（`config_type = 'Y'`），删不掉，键值照常允许改。
 
 **其中三条目前还没有代码读**：`sys.index.skinName`、`sys.index.sideTheme` 是 RuoYi 前端的
-主题设置，本项目的前端不一定认；`sys.oss.previewListResource` 要等 oss 模块接上预览。另外
-两条本项目读的是环境变量而不是这张表——`sys.account.registerUser` 对应 `REGISTER_ENABLED`，
-`sys.user.initPassword` 对应 `USER_IMPORT_DEFAULT_PASSWORD`，改这里的键值不会生效。搬过来
-才能按租户配，见 modules/config/README.md 的缺口一节。
+主题设置，本项目的前端不一定认；`sys.oss.previewListResource` 要等 oss 模块接上预览。
+
+另外两条是代码真的按键名读的：`sys.account.registerUser` 是注册开关，`sys.user.initPassword`
+是导入用户的初始密码。这里的键值和 `REGISTER_ENABLED` / `USER_IMPORT_DEFAULT_PASSWORD` 的默认
+值一致，所以装出来的库两条路读到的是同一个东西——那两个环境变量只在这条迁移没跑过的库上兜底。
 
 这里使用 sa.table() 描述迁移创建时的历史列，不依赖以后可能发生变化的 ORM 模型。创建时间和
 更新时间使用表上的 CURRENT_TIMESTAMP 默认值。

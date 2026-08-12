@@ -28,6 +28,7 @@ from app.modules.user.exceptions import (
     UserNotFound,
 )
 from app.modules.user.models import User, UserPost, UserRole
+from app.modules.user.repository import UserRepository
 from app.modules.user.service import (
     ImportTally,
     UserAdminService,
@@ -39,9 +40,11 @@ from app.shared.enums import Status
 
 from .conftest import (
     IMPORT_PASSWORD,
+    UNUSED_FALLBACK_PASSWORD,
     StubPostCatalog,
     StubRoleCatalog,
     StubTenantQuota,
+    make_admin_service,
     make_user,
 )
 
@@ -400,6 +403,25 @@ async def test_imported_accounts_get_the_configured_initial_password(
     stored = await async_session.scalar(select(User).where(User.username == "bob"))
     assert stored is not None
     assert verify_password(IMPORT_PASSWORD, stored.password)
+
+
+async def test_the_initial_password_falls_back_to_the_environment_when_the_table_has_no_row(
+    async_session: AsyncSession,
+    repository: UserRepository,
+    roles: StubRoleCatalog,
+    posts: StubPostCatalog,
+    tenants: StubTenantQuota,
+) -> None:
+    """接管一个已有的库、或者 alembic stamp head 跳过了初始数据时走的就是这条。"""
+    service = make_admin_service(
+        async_session, repository, roles, posts, tenants, configured_password=None
+    )
+
+    await service.import_users("000000", [_import(2, "bob")], update_support=False)
+
+    stored = await async_session.scalar(select(User).where(User.username == "bob"))
+    assert stored is not None
+    assert verify_password(UNUSED_FALLBACK_PASSWORD, stored.password)
 
 
 async def test_an_empty_initial_password_leaves_the_account_unusable(

@@ -94,7 +94,7 @@ layers = [
   "app.modules.menu.dependencies",
   "app.modules.post.dependencies : app.modules.role.dependencies",
   "app.modules.client.dependencies : app.modules.logininfor.dependencies : app.modules.user.dependencies",
-  "app.modules.captcha.dependencies : app.modules.dept.dependencies : app.modules.dict.dependencies : app.modules.emailcode.dependencies : app.modules.message.dependencies : app.modules.smscode.dependencies : app.modules.tenant.dependencies",
+  "app.modules.captcha.dependencies : app.modules.config.dependencies : app.modules.dept.dependencies : app.modules.dict.dependencies : app.modules.emailcode.dependencies : app.modules.message.dependencies : app.modules.smscode.dependencies : app.modules.tenant.dependencies",
 ]
 
 # ── 2. api/ 是模块的私有面 ──────────────────────────────────────────────────────

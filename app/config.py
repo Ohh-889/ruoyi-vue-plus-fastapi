@@ -182,10 +182,10 @@ class Settings(BaseSettings):
     # 校验得了，只有重新设置密码时才会用新轮数。
     password_bcrypt_rounds: int = Field(default=12, ge=4, le=31)
 
-    # 自助注册开关。关着时 POST /auth/register 一律拒绝，不查库也不校验验证码。默认关闭：
-    # 开着等于允许任何人往租户里加账号，多数企业部署只由管理员建号。RuoYi 把它放在
-    # sys_config 的 sys.account.registerUser，可以按租户配；这里是全局的，配置模块落地后
-    # 再细化。
+    # 自助注册开关的兜底值。真正生效的是参数表里的 sys.account.registerUser（按租户配、改完
+    # 立刻生效），这一条只在那张表里没有这个键名时才用得上：接管一个已有的库，或者
+    # alembic stamp head 跳过了初始数据。默认关闭，开着等于允许任何人往租户里加账号。
+    # 关着时 POST /auth/register 一律拒绝，不查库也不校验验证码。
     register_enabled: bool = False
 
     # 这个部署是不是多租户。默认打开：开着时 GET /auth/tenant/list 回真实的租户列表，前端
@@ -324,10 +324,11 @@ class Settings(BaseSettings):
     # 调用方。挡的是同一个号被反复刷（卡着 61 秒能刷出一千多条），挡不住换号轮着发。
     sms_daily_max_per_phone: int = Field(default=30, ge=0)
 
-    # 导入用户时给新账号设的初始密码，对应 RuoYi 的 sys.user.initPassword。
+    # 导入用户时给新账号设的初始密码的兜底值。真正生效的是参数表里的 sys.user.initPassword
+    # （按租户配、改完立刻生效），这一条只在那张表里没有这个键名时才用得上。
     # **生产环境必须改掉**：这一批账号共用同一个密码，拿到导入表就等于拿到全部账号。
     # 改完还应该通知本人立即修改 —— 项目暂时没有"首次登录强制改密"，见 user 模块 README。
-    # 留空表示不设密码，导进来的账号登不进去，要管理员一个个重置。
+    # 两处都留空表示不设密码，导进来的账号登不进去，要管理员一个个重置。
     user_import_default_password: str = "123456"
 
     # 单次导出的行数上限。超了当场报错而不是静默截断 —— 少了几行的报表比报错难发现得多。

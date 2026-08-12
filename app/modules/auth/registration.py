@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from app.core.tenant import tenant_scope
 from app.modules.auth.exceptions import RegistrationDisabled
 from app.modules.auth.journal import (
     REGISTER_MESSAGE,
@@ -17,6 +18,8 @@ from app.modules.auth.journal import (
     LoginJournal,
 )
 from app.modules.captcha.service import CaptchaService
+from app.modules.config.constants import REGISTER_USER_KEY
+from app.modules.config.service import ConfigService
 from app.modules.logininfor.constants import LoginStatus
 from app.modules.tenant.service import TenantService
 from app.modules.user.service import UserService
@@ -53,14 +56,17 @@ class RegistrationService:
         tenants: TenantService,
         captcha: CaptchaService,
         journal: LoginJournal,
+        configs: ConfigService,
         *,
-        register_enabled: bool,
+        register_enabled_default: bool,
     ) -> None:
         self._users = users
         self._tenants = tenants
         self._captcha = captcha
         self._journal = journal
-        self._register_enabled = register_enabled
+        self._configs = configs
+        # 参数表里没有 sys.account.registerUser 时用的兜底，取自 REGISTER_ENABLED
+        self._register_enabled_default = register_enabled_default
 
     async def register(
         self, registration: Registration, *, caller: Caller = UNKNOWN_CALLER
@@ -68,12 +74,12 @@ class RegistrationService:
         """自助注册。
 
         校验顺序是有意的：先看开关，再验验证码，最后才查库。反过来的话，一个关着注册的
-        部署仍然会为每个匿名请求跑几条 SQL。
+        部署仍然会为每个匿名请求跑几条 SQL。开关本身走参数缓存，命中时是一次 redis GET。
 
         验证码验过就作废了，后面任何一步失败，用户都得换一张新图重来。这是"一张验证码只能
         用一次"的直接后果，不是缺陷。
         """
-        if not self._register_enabled:
+        if not await self._enabled_for(registration.tenant_id):
             raise RegistrationDisabled()
 
         if self._captcha.enabled:
@@ -101,3 +107,15 @@ class RegistrationService:
             caller=caller,
         )
         return RegisteredAccount(user_id=user_id, username=registration.username)
+
+    async def _enabled_for(self, tenant_id: str) -> bool:
+        """这家租户开没开自助注册。
+
+        参数表按租户存，而注册发生在拿到身份之前，数据层的租户上下文还没设：直接读的话查询
+        一个租户条件都不补、缓存 key 也少一段租户号，读到的是随便哪家的那一行。租户编号只有
+        请求体里这一个来源，所以自己圈出来。
+        """
+        with tenant_scope(tenant_id):
+            return await self._configs.flag_of(
+                REGISTER_USER_KEY, default=self._register_enabled_default
+            )

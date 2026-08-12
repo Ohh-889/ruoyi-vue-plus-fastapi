@@ -49,6 +49,7 @@ from app.modules.auth.session import AuthSession
 from app.modules.auth.strategies import EmailLogin, LoginStrategy, PasswordLogin, SmsLogin
 from app.modules.captcha.dependencies import CaptchaServiceDep
 from app.modules.client.dependencies import ClientServiceDep
+from app.modules.config.dependencies import ConfigServiceDep
 from app.modules.emailcode.dependencies import EmailCodeServiceDep
 from app.modules.logininfor.dependencies import LoginInfoServiceDep
 from app.modules.permission.dependencies import PermissionServiceDep
@@ -193,13 +194,17 @@ def get_registration_service(
     tenants: TenantServiceDep,
     captcha: CaptchaServiceDep,
     journal: JournalDep,
+    configs: ConfigServiceDep,
 ) -> RegistrationService:
+    # 注册开关按租户存在参数表里，用例每次自己读；REGISTER_ENABLED 只在那张表里没有这个键名
+    # 时兜底（接管已有库、或者 alembic stamp head 跳过了初始数据）
     return RegistrationService(
         users,
         tenants,
         captcha,
         journal,
-        register_enabled=get_settings().register_enabled,
+        configs,
+        register_enabled_default=get_settings().register_enabled,
     )
 
 

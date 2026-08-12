@@ -16,6 +16,17 @@ class ConfigType(StrEnum):
     CUSTOM = "N"
 
 
+# 代码按键名读的两条内置参数，键名照搬 RuoYi。集中在这里而不是让各调用方各写一遍字面量：
+# 键名写错的表现是 `value_of` 回空串、调用方静默按兜底值跑，没有任何一处会报错。
+# 是否开启自助注册，`"true"` 才算开。兜底是 `REGISTER_ENABLED`
+REGISTER_USER_KEY = "sys.account.registerUser"
+# 管理端导入用户时给新账号设的初始密码。兜底是 `USER_IMPORT_DEFAULT_PASSWORD`
+INIT_PASSWORD_KEY = "sys.user.initPassword"
+
+# 布尔开关认的真值，取值范围沿用 RuoYi 那几条参数备注里写的 `true开启，false关闭`。
+# 只认这一个词，`1` / `yes` 一律算关：备注里写的是什么，管理页上填的就该是什么。
+FLAG_TRUE = "true"
+
 # 新增和修改时允许的键名格式：字母开头，往后是字母、数字、点、下划线和连字符。
 # 键名会拼进 redis 的缓存 key，放开 `*` 和 `?` 会让按模式清缓存那条路径误伤别的 key。
 # 只卡写入，按键名查询那条不卡：接管一个已经装了怪键名的库时，那些参数仍然读得出来。

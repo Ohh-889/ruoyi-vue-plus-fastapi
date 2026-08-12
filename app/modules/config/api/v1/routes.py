@@ -20,7 +20,7 @@ from app.core.operlog import BusinessType, OperLogRoute, oper_log
 from app.core.pagination import Page
 from app.core.response import R
 from app.modules.auth.dependencies import CurrentUserDep, SuperAdminDep
-from app.modules.config.api.deps import ConfigLabelsDep, ConfigServiceDep
+from app.modules.config.api.deps import ConfigLabelsDep
 from app.modules.config.api.v1.schemas import (
     ConfigExportRow,
     ConfigFilterQuery,
@@ -31,6 +31,7 @@ from app.modules.config.api.v1.schemas import (
     ConfigValueUpdateRequest,
 )
 from app.modules.config.constants import CONFIG_KEY_MAX_LENGTH
+from app.modules.config.dependencies import ConfigServiceDep
 
 router = APIRouter(prefix="/system/config", tags=["system-config"], route_class=OperLogRoute)
 

@@ -11,7 +11,17 @@
 ## 对外入口
 
 `service.py` 的 `ConfigService`，外部模块只调它，不碰 `models.py` / `repository.py` / `cache.py`。
-读一个参数用 `value_of(键名)`，走缓存。目前还没有别的模块调它。
+装配别名在模块根的 `dependencies.py`（`ConfigServiceDep`），不在 `api/deps.py`——那是本模块的
+私有面，而 auth 和 user 都要读参数。
+
+读一个参数用 `value_of(键名, default=兜底)`，开关用 `flag_of(键名, default=兜底)`，都走缓存。
+两个 `default` 收的是环境变量里那份兜底值，键名不在表里时用它，见下面"两条键值和环境变量"。
+
+**读到的是哪家租户的值，由调用时的租户上下文决定。** 登录之后的路径不用管，上下文由
+`CurrentUserDep` 设好了；登录之前的路径（注册）自己用 `tenant_scope(租户号)` 圈出来，不圈的话
+查询一个租户条件都不补、缓存 key 也少一段租户号，读到的是随便哪家的那一行。
+
+代码按键名读参数的这条路单独测在 `tests/modules/config/test_reading.py`。
 
 HTTP 接口都在 `/api/v1/system/config` 下，路径沿用 RuoYi 的写法，前端不用改：
 
@@ -30,11 +40,13 @@ HTTP 接口都在 `/api/v1/system/config` 下，路径沿用 RuoYi 的写法，�
 `/configKey/{configKey}` 只要求登录（`CurrentUserDep`），RuoYi 那条没挂任何权限——前端要靠它读
 开关。**但登录这一层不能省**：租户条件靠当前会话补，不挂的话这个端点回的是所有租户的参数。
 
-其余接口在权限点模块接入前由超级管理员门禁（`SuperAdminDep`）代管，RuoYi 那边是
+其余接口各卡一个权限码（`ConfigPerm`），取值逐字对齐 RuoYi 的
 `@SaCheckPermission("system:config:*")`。菜单和按钮权限点（`106`、`1031`~`1035`）在初始菜单数据
 里已经有了。
 
-导出文件里带着每个参数的键值，所以那条也挂超管，没有降到普通登录。
+`/refreshCache` 卡的是 `remove` 不是 `edit`，跟着 RuoYi：清缓存和删参数一样能把线上配置搞没。
+
+导出文件里带着每个参数的键值，所以那条卡导出权限，没有跟着 `/configKey` 降到普通登录。
 
 ## 业务规则在哪
 
@@ -49,8 +61,13 @@ HTTP 接口都在 `/api/v1/system/config` 下，路径沿用 RuoYi 的写法，�
   列表页勾出来的，勾中的参数已经不在库里说明这一页数据过期了，静默成功会让操作者以为删掉了
   别的东西。
 
-没配过的键名，`value_of` 和 `/configKey/{configKey}` 都回空串而不是 404，和 RuoYi 一致：调用方
-多半是 `if 值 == "true"` 这类判断，为一个没配的开关抛异常会让整条业务路径挂在配置上。
+没配过的键名，`value_of` 回调用方给的兜底值（不给就是空串），`/configKey/{configKey}` 回空串，
+都不是 404，和 RuoYi 一致：调用方多半是 `if 值 == "true"` 这类判断，为一个没配的开关抛异常会让
+整条业务路径挂在配置上。管理页上把值清空等同于"这一条没配"，也走兜底。
+
+`flag_of` 只认 `"true"`（大小写和两边空格不计），取值范围沿用参数备注里写的 `true开启，
+false关闭`。填了别的词一律算关：把开关填成 `1` 的人想要的是"开"，但那时业务已经按"关"跑了
+几天，不如让它一开始就关得明明白白。
 
 ## 缓存
 
@@ -73,11 +90,26 @@ key 不带 `global:` 前缀，所以多租户部署下自动按租户隔离。
 | `sys.index.skinName` | 没有代码读，RuoYi 前端的主题设置 |
 | `sys.index.sideTheme` | 同上 |
 | `sys.oss.previewListResource` | 没有代码读，等 oss 模块接上预览 |
-| `sys.account.registerUser` | 没有代码读，本项目读的是 `REGISTER_ENABLED` |
-| `sys.user.initPassword` | 没有代码读，本项目读的是 `USER_IMPORT_DEFAULT_PASSWORD` |
+| `sys.account.registerUser` | `auth` 的注册用例，每次注册读一次 |
+| `sys.user.initPassword` | `user` 的导入用例，一次导入读一次 |
 
-**这五条现在改了都不生效**，管理页上看得见、改得动，但没有任何行为跟着变。装进来是为了和 RuoYi
-的初始库对齐，接下来要按下面那条缺口把读取路径换过来。
+前三条现在改了不生效，管理页上看得见、改得动，但没有任何行为跟着变。装进来是为了和 RuoYi 的
+初始库对齐。
+
+## 两条键值和环境变量
+
+后两条各自还有一个同名的环境变量（`REGISTER_ENABLED`、`USER_IMPORT_DEFAULT_PASSWORD`）：
+
+- **表里配了就用表里的**，按租户配、改完立刻生效，这是常路。
+- **表里没有这个键名（或者值被清空了）才用环境变量。** 兜的是接管一个已有的库、
+  `alembic stamp head` 跳过了初始数据这类情形——那时不该让注册开关和初始密码变成空的。
+
+初始数据里这两条的值（`false` / `123456`）和环境变量的默认值一致，所以正常装出来的库两条路
+读到的是同一个东西。
+
+代价是同一个开关有两个来源：**表里有值的时候改环境变量不生效**，排查"我改了怎么没变"要先看
+参数管理页。键名写死在 `constants.py` 的 `REGISTER_USER_KEY` / `INIT_PASSWORD_KEY`，不在各调用方
+各写一遍字面量——写错的表现是静默按兜底值跑，没有任何一处会报错。
 
 ## 和 RuoYi 不一样的两处
 
@@ -91,7 +123,5 @@ key 不带 `global:` 前缀，所以多租户部署下自动按租户隔离。
 
 ## 已知缺口
 
-- `REGISTER_ENABLED` 和 `USER_IMPORT_DEFAULT_PASSWORD` 还在 `app/config.py` 里，没有换成读这张
-  表。换过来才能按租户配，而且不用重启，但那要改 auth、user 两个模块的读取路径，还要决定环境
-  变量和表里的值谁优先。在那之前，上面表格里那两条键值是摆设。
-- 权限点还没接，管理接口暂时由超管门禁代管，和其他管理模块一样。
+- 参数值只有字符串一种形态，`flag_of` 之外没有数字、时长、JSON 的读法。真需要时在
+  `service.py` 上加，别让各调用方各写一遍 `int(...)` 和它的异常处理。

@@ -8,6 +8,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.core.tenant import DEFAULT_TENANT_ID
 from app.infra.db import Base
+from app.modules.config.constants import INIT_PASSWORD_KEY
 from app.modules.dept.repository import DeptRepository
 from app.modules.dept.service import DeptService
 from app.modules.tenant.exceptions import TenantAccountLimitReached
@@ -15,9 +16,13 @@ from app.modules.user.directory import UserDirectory
 from app.modules.user.models import User
 from app.modules.user.repository import UserRepository
 from app.modules.user.service import UserAdminService, UserProfileService, UserService
+from tests.modules.config.conftest import FakeConfigService
 
-# 导入时给新账号设的初始密码。测试里写死一个，不跟着 .env 走。
+# 导入时给新账号设的初始密码，测试里当成参数表里配着的那个值。写死一个，不跟着 .env 走。
 IMPORT_PASSWORD = "imported-s3cret"
+
+# 环境变量那份兜底。默认的 fixture 里它和表里的值不一样，用例真去读了兜底就会红。
+UNUSED_FALLBACK_PASSWORD = "fallback-never-used"
 
 
 @pytest.fixture
@@ -129,14 +134,18 @@ def tenants() -> StubTenantQuota:
     return StubTenantQuota()
 
 
-@pytest.fixture
-def admin_service(
+def make_admin_service(
     async_session: AsyncSession,
     repository: UserRepository,
     roles: StubRoleCatalog,
     posts: StubPostCatalog,
     tenants: StubTenantQuota,
+    *,
+    configured_password: str | None = IMPORT_PASSWORD,
+    fallback_password: str = UNUSED_FALLBACK_PASSWORD,
 ) -> UserAdminService:
+    """`configured_password=None` 表示参数表里没有 `sys.user.initPassword` 这一条。"""
+    values = {} if configured_password is None else {INIT_PASSWORD_KEY: configured_password}
     # 部门同样用真的：挂到不存在的部门上要真的抛，替身验不出来
     return UserAdminService(
         async_session,
@@ -145,8 +154,20 @@ def admin_service(
         tenants,  # type: ignore[arg-type]
         roles,
         posts,
-        import_password=IMPORT_PASSWORD,
+        FakeConfigService(values),
+        import_password_default=fallback_password,
     )
+
+
+@pytest.fixture
+def admin_service(
+    async_session: AsyncSession,
+    repository: UserRepository,
+    roles: StubRoleCatalog,
+    posts: StubPostCatalog,
+    tenants: StubTenantQuota,
+) -> UserAdminService:
+    return make_admin_service(async_session, repository, roles, posts, tenants)
 
 
 @pytest.fixture
@@ -157,15 +178,15 @@ def admin_service_without_initial_password(
     posts: StubPostCatalog,
     tenants: StubTenantQuota,
 ) -> UserAdminService:
-    """USER_IMPORT_DEFAULT_PASSWORD 留空的那条路。"""
-    return UserAdminService(
+    """初始密码两处都是空的那条路：参数表里配的是空串，环境变量也没给。"""
+    return make_admin_service(
         async_session,
         repository,
-        DeptService(DeptRepository(async_session), UserDirectory(UserRepository(async_session))),
-        tenants,  # type: ignore[arg-type]
         roles,
         posts,
-        import_password="",
+        tenants,
+        configured_password="",
+        fallback_password="",
     )
 
 

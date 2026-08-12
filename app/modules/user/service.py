@@ -16,6 +16,8 @@ from app.core.excel import RowError
 from app.core.exceptions import public_message_for, resolve_error_mapping
 from app.core.pagination import PageResult, PageWindow, iter_pages
 from app.core.security import dummy_verify, hash_password, verify_password
+from app.modules.config.constants import INIT_PASSWORD_KEY
+from app.modules.config.service import ConfigService
 from app.modules.dept.service import DeptService
 from app.modules.tenant.service import TenantService
 from app.modules.user.constants import EXPORT_PAGE_SIZE, SUPER_ADMIN_ID, Sex
@@ -535,7 +537,9 @@ class UserAdminService:
         tenants: TenantService,
         roles: RoleCatalog,
         posts: PostCatalog,
-        import_password: str,
+        configs: ConfigService,
+        *,
+        import_password_default: str,
     ) -> None:
         self._session = session
         self._repository = repository
@@ -543,8 +547,11 @@ class UserAdminService:
         self._tenants = tenants
         self._roles = roles
         self._posts = posts
-        # 导入时给新账号设的初始密码，空串表示不设。配置从构造参数进来，用例不读全局 settings。
-        self._import_password = import_password
+        # 导入时给新账号设的初始密码，按租户配在参数表里，空串表示不设
+        self._configs = configs
+        # 参数表里没有 sys.user.initPassword 时用的兜底，取自 USER_IMPORT_DEFAULT_PASSWORD。
+        # 配置从构造参数进来，用例不读全局 settings。
+        self._import_password_default = import_password_default
         self._import_password_hashed: str | None = None
 
     async def create(self, tenant_id: str, draft: UserDraft) -> UserListItem:
@@ -647,7 +654,7 @@ class UserAdminService:
             await self._repository.owners_by_phone({d.phone for d in _drafts(rows) if d.phone})
         )
         used = await self._repository.count_by_tenant(tenant_id)
-        password = self._import_password_hash()
+        password = await self._import_password_hash()
 
         claimed_names: set[str] = set()
         failures: list[ImportFailure] = []
@@ -699,7 +706,7 @@ class UserAdminService:
         for user_id, draft in updating:
             _apply(rows[user_id], draft)
 
-    def _import_password_hash(self) -> str:
+    async def _import_password_hash(self) -> str:
         """这次导入共用的初始密码哈希，只算一遍。
 
         bcrypt 一次 176ms（cost 12），一行算一次的话 500 行就是 88 秒，而且是同步 CPU，跑在
@@ -708,16 +715,20 @@ class UserAdminService:
         默认密码试出这批账号，用不着比对哈希是否相同。
 
         缓存在实例上而不是算完传参：service 是每请求一个，一次导入分多批调进来，缓存的
-        生命周期正好是一次导入。
+        生命周期正好是一次导入。参数表也因此一次导入只读一遍。
+
+        读参数放在这里而不是装配处：那时候租户上下文还没设——它由 `CurrentUserDep` 设，而
+        FastAPI 不保证先解析哪个依赖，读到的会是随便哪家租户的初始密码。
 
         用户自己改过密码之后，那一行的哈希由 `reset_password` 单独算，和这里无关。
 
         空的初始密码存哨兵值，不是 hash_password("")：后者是个合法哈希，谁拿空密码都能登进来。
         """
         if self._import_password_hashed is None:
-            self._import_password_hashed = (
-                hash_password(self._import_password) if self._import_password else ""
+            plain = await self._configs.value_of(
+                INIT_PASSWORD_KEY, default=self._import_password_default
             )
+            self._import_password_hashed = hash_password(plain) if plain else ""
         return self._import_password_hashed
 
     async def _import_row_by_row(
@@ -743,7 +754,7 @@ class UserAdminService:
         if existing is None:
             # 密码在这里补上而不是让 API 层填：这是"导进来的账号怎么起步"的业务规则，
             # 换一种起步方式（随机密码、发邀请链接）时不该动到接口。
-            await self._create(tenant_id, draft, self._import_password_hash())
+            await self._create(tenant_id, draft, await self._import_password_hash())
             return ImportTally(created=1)
         if not update_support:
             raise UsernameTaken(draft.username)

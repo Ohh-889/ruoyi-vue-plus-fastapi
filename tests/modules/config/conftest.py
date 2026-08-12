@@ -13,7 +13,7 @@ from fakeredis import FakeAsyncRedis, FakeServer
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import StaticPool
 
-from app.core.tenant import DEFAULT_TENANT_ID
+from app.core.tenant import DEFAULT_TENANT_ID, get_current_tenant_id
 from app.infra.db import Base
 from app.modules.config.cache import ConfigCache
 from app.modules.config.constants import ConfigType
@@ -21,6 +21,23 @@ from app.modules.config.models import Config
 from app.modules.config.repository import ConfigRepository
 from app.modules.config.service import ConfigService
 from tests.infra.redis.conftest import PREFIX, FakePrefixedRedis
+
+
+class FakeConfigService(ConfigService):
+    """参数配置的替身，给读参数的那些模块（auth、user）用：值放内存，不要会话也不要 redis。
+
+    继承是为了让 `flag_of` 那半仍然走真的实现——"什么值算开"只有一份，替身跟着改不动。父类
+    的 `__init__` 不调，会话、仓储和缓存一个都用不上。
+    """
+
+    def __init__(self, values: dict[str, str] | None = None) -> None:
+        self.values = dict(values or {})
+        # 每次读发生在哪个租户上下文里。登录之前的路径要自己 tenant_scope，漏了这里记到 None
+        self.read_tenants: list[str | None] = []
+
+    async def value_of(self, config_key: str, *, default: str = "") -> str:
+        self.read_tenants.append(get_current_tenant_id())
+        return self.values.get(config_key) or default
 
 
 @pytest.fixture

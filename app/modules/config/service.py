@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.pagination import PageResult, PageWindow, iter_pages
 from app.modules.config.cache import ConfigCache
-from app.modules.config.constants import EXPORT_PAGE_SIZE, ConfigType
+from app.modules.config.constants import EXPORT_PAGE_SIZE, FLAG_TRUE, ConfigType
 from app.modules.config.exceptions import (
     BuiltinConfigNotDeletable,
     ConfigKeyDuplicated,
@@ -100,20 +100,40 @@ class ConfigService:
         """按 id 取一条参数，没有就抛 `ConfigNotFound`。"""
         return _view(await self._require(config_id))
 
-    async def value_of(self, config_key: str) -> str:
+    async def value_of(self, config_key: str, *, default: str = "") -> str:
         """按键名取参数值，命中缓存就不查库。代码里读参数走这条。
 
-        没配过的键名回空串而不是抛 404，和 RuoYi 一致：调用方多半是 `if 值 == "true"` 这类
-        判断，为一个没配的开关抛异常会让整条业务路径挂在配置上。空串同样进缓存，见 `cache.py`。
+        没配过的键名回 `default` 而不是抛 404，和 RuoYi 一致：调用方多半是 `if 值 == "true"`
+        这类判断，为一个没配的开关抛异常会让整条业务路径挂在配置上。空串同样进缓存，
+        见 `cache.py`——回落发生在缓存之后，缓存里存的始终是库里的样子。
+
+        `default` 给的是环境变量里那份兜底值：接管一个已有的库、或者 `alembic stamp head`
+        跳过了初始数据时，这张表里根本没有这个键名，而那时不该让注册开关和初始密码变成空的。
+
+        **读的东西属于哪家租户，由调用时的租户上下文决定。** 登录之前的路径（注册）上下文
+        还没设，查询一个租户条件都不补、缓存 key 也少一段租户号，读到的是随便哪家的那一行，
+        调用方要自己用 `tenant_scope()` 圈出租户。
         """
         cached = await self._cache.get(config_key)
         if cached is not None:
-            return cached
+            return cached or default
 
         config = await self._repository.find_by_key(config_key)
         value = config.config_value if config is not None else ""
         await self._cache.put(config_key, value)
-        return value
+        return value or default
+
+    async def flag_of(self, config_key: str, *, default: bool) -> bool:
+        """按键名取一个开关，没配过就用 `default`。
+
+        只有 `"true"` 算开（大小写和两边空格不计），取值范围沿用参数备注里写的
+        `true开启，false关闭`。填了别的词一律算关：管理页上把开关填成 `1` 的人想要的是"开"，
+        但那时候整条业务路径已经按"关"跑了几天，不如让它一开始就关得明明白白。
+        """
+        value = await self.value_of(config_key)
+        if not value:
+            return default
+        return value.strip().lower() == FLAG_TRUE
 
     async def create(self, draft: ConfigDraft) -> ConfigView:
         """新增参数。一次调用一个事务。"""

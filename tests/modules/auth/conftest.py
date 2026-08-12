@@ -38,11 +38,13 @@ from app.modules.auth.repository import TokenRepository
 from app.modules.auth.service import AuthService
 from app.modules.auth.strategies import EmailLogin, LoginStrategy, PasswordLogin, SmsLogin
 from app.modules.client.service import AuthorizedClient
+from app.modules.config.constants import REGISTER_USER_KEY
 from app.modules.logininfor.service import LoginAttempt
 from app.modules.permission.service import Authority
 from app.modules.tenant.dto import TenantChoices
 from app.modules.user.service import AuthenticatedUser
 from tests.infra.redis.conftest import PREFIX, FakePrefixedRedis
+from tests.modules.config.conftest import FakeConfigService
 
 # 用例默认拿到的那个账号
 ALICE = AuthenticatedUser(
@@ -438,14 +440,23 @@ def make_registration_service(
     *,
     login_logs: FakeLoginInfoService | None = None,
     register_enabled: bool = True,
+    configs: FakeConfigService | None = None,
+    register_enabled_default: bool = False,
 ) -> RegistrationService:
-    """注册用例不碰令牌，所以这里不用 tokens，也就不用 fakeredis。"""
+    """注册用例不碰令牌，所以这里不用 tokens，也就不用 fakeredis。
+
+    `register_enabled` 是"参数表里配着开还是关"这条常路。表里根本没有这个键名的那条路自己
+    传 `configs=FakeConfigService()`，那时生效的是 `register_enabled_default`。
+    """
+    if configs is None:
+        configs = FakeConfigService({REGISTER_USER_KEY: "true" if register_enabled else "false"})
     return RegistrationService(
         users,  # type: ignore[arg-type]
         tenants,  # type: ignore[arg-type]
         captcha,  # type: ignore[arg-type]
         a_journal(login_logs),
-        register_enabled=register_enabled,
+        configs,
+        register_enabled_default=register_enabled_default,
     )
 
 

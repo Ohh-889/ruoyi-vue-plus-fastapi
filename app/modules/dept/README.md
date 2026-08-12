@@ -118,7 +118,3 @@ RuoYi 查子树用 `find_in_set(dept_id, ancestors)`，结果一样但用不上�
 
 **写操作要清 `sys_dept_and_child` 缓存**（`cache.py`），漏了的话调整完组织架构，数据权限还按旧
 的树算，最长错 30 天。
-
-## 已知缺口
-
-- 暂无。

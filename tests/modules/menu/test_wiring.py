@@ -25,8 +25,8 @@ from app.main import app
 from app.modules.auth.dependencies import get_current_session
 from app.modules.auth.session import AuthSession
 from app.modules.menu.constants import ALL_PERMISSIONS, MenuType
-from app.modules.role.constants import SUPER_ADMIN_ROLE_KEY
 from app.modules.menu.models import Menu
+from app.modules.role.constants import SUPER_ADMIN_ROLE_KEY
 from app.modules.role.models import Role, RoleMenu
 from app.modules.user.constants import SUPER_ADMIN_ID
 from app.modules.user.models import User, UserRole

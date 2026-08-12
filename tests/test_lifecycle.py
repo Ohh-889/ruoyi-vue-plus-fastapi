@@ -10,10 +10,23 @@ from fastapi.testclient import TestClient
 
 from app.config import get_settings
 from app.infra.ipregion import UNKNOWN_ADDRESS, get_ip_region
+from app.infra.realtime import runtime
 from app.main import app
 from tests.infra.ipregion.xdb_file import write_v4_xdb
 
 SHENZHEN = ("1.2.0.0", "1.2.255.255", "中国|0|广东省|深圳市|电信")
+
+
+@pytest.fixture(autouse=True)
+def own_realtime_broker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """这里的 lifespan 要起自己的 broker，不能接手别人那份。
+
+    `_broker` 是进程全局的，而 session 作用域的 client fixture 让另一份 lifespan 全程开着。
+    不清掉的话 start_realtime 会认为"已经起过了"直接跳过，收尾的 close_realtime 却照关，
+    于是 await 到一个属于别的事件循环的 listener 任务。症状是 "attached to a different
+    loop"，且只在 client fixture 先建起来的收集顺序下复现。
+    """
+    monkeypatch.setattr(runtime, "_broker", None)
 
 
 @pytest.fixture

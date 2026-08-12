@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from app.modules.menu.service import MenuService
-from app.modules.role.service import RoleService
+from app.modules.role.service import RoleDataScope, RoleService
 from app.modules.user.service import UserService
 
 
@@ -23,6 +23,9 @@ class Authority:
     permissions: list[str]
     # 角色标识，形如 admin。判角色的接口用它。
     roles: list[str]
+    # 每个角色配的数据范围。请求路径上按它算这个人看得见哪些数据，见
+    # `modules/permission/data_scope.py`。
+    data_scopes: list[RoleDataScope]
 
 
 class PermissionService:
@@ -43,4 +46,5 @@ class PermissionService:
         return Authority(
             permissions=await self._menus.perms_of(user_id, unrestricted=is_super_admin),
             roles=await self._roles.keys_of_user(user_id),
+            data_scopes=await self._roles.data_scopes_of(user_id),
         )

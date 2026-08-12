@@ -135,11 +135,24 @@ SysRoleVo 上那几个 `@ExcelProperty`，两边导出的文件对得上；`flag
   `dictType = "sys_normal_disable"`，`dataScope` 标的是写死的 `readConverterExp`。数据范围的
   取值由枚举定死，加一项要连过滤逻辑一起改，不是部署方配得出来的东西。
 
+## 数据权限
+
+两件事，别混起来看：
+
+1. **角色配着别人的数据范围。** `data_scope` + `sys_role_dept` 是配置，签发令牌时被读进会话，
+   解析成具体的部门 id（`modules/permission/data_scope.py`）。
+2. **角色自己也受数据权限管。** 角色列表按 `create_dept` / `create_by` 过滤（RuoYi
+   `SysRoleMapper` 上就是这两列：角色行不属于哪个部门，判的是建它的人属于哪个部门），单条走
+   `_ensure_visible`，对应 `checkRoleDataScope` 在 `SysRoleController` 里那五个调用点 ——
+   详情、改角色、分配数据权限、改状态、删角色，都从 `RoleService.get` 和
+   `RoleAdminService._require_editable` 这两个口子进。
+
+第二件挡的是"越权给别人的角色配一个更宽的数据范围"，那等于绕过第一件给自己开路。
+
+**改完数据权限、删完角色要清 `sys_role_custom` 缓存**（`cache.py`），漏了的话改动最长 30 天不
+生效。
+
 ## 已知缺口
 
-- **`data_scope` 存得下、查得出，但还没有生效逻辑。** 数据权限过滤（本部门、本部门及以下、仅
-  本人）没接进查询，`sys_role_dept` 目前只是被界面读写的一张表。
-- **`checkRoleDataScope` 没有对应实现。** RuoYi 用它挡住"改别人数据范围之外的角色"，这里只卡到
-  权限码这一层：拿着 `system:role:edit` 的人能改本租户任何一个角色。要补的话补在用例入口。
 - `menu_ids_of_user` 每次都查库，没有缓存。RuoYi 把权限串缓存在登录会话里，菜单一改要等换发令
   牌才生效；这里选了每次查，代价是每次 `/getRouters` 多两条小查询。

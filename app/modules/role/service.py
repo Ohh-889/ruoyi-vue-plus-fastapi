@@ -21,8 +21,10 @@ from datetime import datetime
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.pagination import PageResult, PageWindow, iter_pages
+from app.infra.redis import PrefixedRedis
 from app.modules.dept.listing import DeptCriteria
 from app.modules.dept.service import DeptService, DeptTreeNode
+from app.modules.role.cache import invalidate_custom_depts_cache
 from app.modules.role.constants import (
     BUILTIN_ROLE_KEYS,
     EXPORT_PAGE_SIZE,
@@ -33,6 +35,7 @@ from app.modules.role.constants import (
 from app.modules.role.exceptions import (
     BuiltinRoleKeyReserved,
     RoleAssignedToUser,
+    RoleDataScopeDenied,
     RoleDisableRejected,
     RoleKeyDuplicated,
     RoleNameDuplicated,
@@ -123,6 +126,19 @@ class AssignableRole:
 
     role: RoleView
     assigned: bool
+
+
+@dataclass(frozen=True, slots=True)
+class RoleDataScope:
+    """一个角色的 id 和它配的数据范围，对应 RuoYi 的 `RoleDTO`。
+
+    签发令牌时算一次存进会话，请求路径上按它解析数据权限（`modules/permission/data_scope.py`）。
+    `data_scope` 留成原始的那一位字符而不是 `DataScope`：它要经过 JSON 存进会话再取回来，收窄
+    成枚举的地方在解析那一步，认不出的值在那里炸掉。
+    """
+
+    role_id: int
+    data_scope: str
 
 
 def _view(role: Role) -> RoleView:
@@ -229,8 +245,13 @@ class RoleService:
         return [_view(role) for role in await self._repository.find_by_ids(role_ids)]
 
     async def get(self, role_id: int) -> RoleView:
-        """按 id 取一个角色，没有就抛 `RoleNotFound`。"""
-        return _view(await self._require(role_id))
+        """按 id 取一个角色，没有就抛 `RoleNotFound`，够不着就抛 `RoleDataScopeDenied`。
+
+        对应 RuoYi `SysRoleController.getInfo` 里那句 `checkRoleDataScope`。
+        """
+        role = await self._require(role_id)
+        await _ensure_visible(self._repository, role_id)
+        return _view(role)
 
     async def ensure_assignable_to(self, role_ids: Collection[int], *, user_id: int | None) -> None:
         """这批角色能不能挂到这个人身上。user 模块建号和授权前走这里。
@@ -265,6 +286,28 @@ class RoleService:
             keys.insert(0, SUPER_ADMIN_ROLE_KEY)
         return keys
 
+    async def data_scopes_of(self, user_id: int) -> list[RoleDataScope]:
+        """这个人的角色各自配着什么数据范围，签发令牌时算一次存进会话。
+
+        超管不在这里特判。他挂没挂角色都不受数据权限限制，判定按角色标识走
+        （`keys_of_user` 已经保证标识里有超管那一条），在这里再补一个假角色只会让
+        "他到底配了什么范围"变成两处说法。
+        """
+        return [
+            RoleDataScope(role_id=role_id, data_scope=data_scope)
+            for role_id, data_scope in await self._repository.find_data_scopes(
+                await self._users.role_ids_of(user_id)
+            )
+        ]
+
+    async def custom_dept_ids_of(self, role_id: int) -> list[int]:
+        """角色的自定义数据权限勾中了哪些部门，对应 RuoYi 的 `sdss.getRoleCustom`。
+
+        调用方是 `modules/permission/data_scope.py`，那边带 redis 缓存，失效点在
+        `role/cache.py`。
+        """
+        return await self._repository.find_dept_ids(role_id)
+
     async def assignable_to(
         self, user_id: int | None, *, only_enabled: bool
     ) -> list[AssignableRole]:
@@ -295,11 +338,16 @@ class RoleAdminService:
     """角色管理的增删改和用户授权。一次调用一个事务。"""
 
     def __init__(
-        self, session: AsyncSession, repository: RoleRepository, users: UserService
+        self,
+        session: AsyncSession,
+        repository: RoleRepository,
+        users: UserService,
+        redis: PrefixedRedis,
     ) -> None:
         self._session = session
         self._repository = repository
         self._users = users
+        self._redis = redis
 
     async def create(self, draft: RoleDraft) -> RoleView:
         """新增角色，连同它的菜单授权。"""
@@ -346,6 +394,7 @@ class RoleAdminService:
         await self._repository.replace_dept_bindings(role_id, draft.dept_ids)
 
         await self._session.commit()
+        await invalidate_custom_depts_cache(self._redis, [role_id])
         return _view(role)
 
     async def change_status(self, role_id: int, status: Status) -> RoleView:
@@ -376,11 +425,13 @@ class RoleAdminService:
             _ensure_not_super_admin(role.id)
             if await self._users.count_with_role(role.id) > 0:
                 raise RoleAssignedToUser(role.id, role.role_name)
+            await _ensure_visible(self._repository, role.id)
 
         for role in roles:
             role.mark_deleted()
         await self._repository.delete_bindings_of(found)
         await self._session.commit()
+        await invalidate_custom_depts_cache(self._redis, found)
 
     async def assign_users(
         self, role_id: int, user_ids: Sequence[int], *, operator_id: int
@@ -399,11 +450,18 @@ class RoleAdminService:
         await self._users.unassign_role(role_id, user_ids)
 
     async def _require_editable(self, role_id: int) -> Role:
-        """取一个能改的角色行。超级管理员角色一律拦掉。"""
+        """取一个能改的角色行。超级管理员角色一律拦掉，够不着的角色也拦掉。
+
+        改角色、分配数据权限、改状态、授权用户都从这里进，对应 RuoYi 在 `SysRoleController`
+        那五个入口上逐个调的 `checkRoleDataScope`。
+        """
         _ensure_not_super_admin(role_id)
         role = await self._repository.find_by_id(role_id)
         if role is None:
             raise RoleNotFound(role_id)
+        # 排在存在性之后：`count_visible` 分不出"不存在"和"看不见"，先校验的话一个打错的 id
+        # 会报成没权限。
+        await _ensure_visible(self._repository, role_id)
         return role
 
     async def _ensure_unique(self, draft: RoleDraft, *, role_id: int | None) -> None:
@@ -422,6 +480,16 @@ class RoleAdminService:
 def _ensure_not_super_admin(role_id: int) -> None:
     if role_id == SUPER_ADMIN_ROLE_ID:
         raise SuperAdminRoleProtected(role_id)
+
+
+async def _ensure_visible(repository: RoleRepository, role_id: int) -> None:
+    """这个角色在不在当前账号的数据权限范围内，对应 RuoYi 的 `checkRoleDataScope`。
+
+    写成模块级函数的理由和 user 那边一样：查询和管理两个 service 都要用它，而它们之间没有依赖
+    关系。
+    """
+    if await repository.count_visible(role_id) == 0:
+        raise RoleDataScopeDenied(role_id)
 
 
 def _ensure_key_not_builtin(role_key: str) -> None:

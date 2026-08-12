@@ -11,7 +11,7 @@ from typing import Annotated
 
 from fastapi import Depends
 
-from app.api.deps import SessionDep
+from app.api.deps import RedisDep, SessionDep
 from app.modules.dept.repository import DeptRepository
 from app.modules.dept.service import DeptAdminService, DeptService
 from app.modules.post.occupancy import PostDeptOccupancyDep
@@ -31,9 +31,11 @@ def get_dept_admin_service(
     queries: DeptServiceDep,
     users: UserDeptOccupancyDep,
     posts: PostDeptOccupancyDep,
+    redis: RedisDep,
 ) -> DeptAdminService:
     # service 和仓储共用这一个会话对象，事务边界因此落在用例上
-    return DeptAdminService(session, DeptRepository(session), queries, users, posts)
+    # redis 只用来清部门子树缓存：改完树不清，数据权限会按旧的树算，最长错 30 天
+    return DeptAdminService(session, DeptRepository(session), queries, users, posts, redis)
 
 
 DeptAdminServiceDep = Annotated[DeptAdminService, Depends(get_dept_admin_service)]

@@ -6,6 +6,8 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
+from app.modules.role.service import RoleDataScope
+
 
 class AuthSession(BaseModel):
     """一次登录的服务端记录，访问令牌指向它。
@@ -60,6 +62,13 @@ class AuthSession(BaseModel):
     # 判什么权限都不通过，等于被降级成只能访问不设防的接口。
     permissions: list[str] = Field(default_factory=list)
     roles: list[str] = Field(default_factory=list)
+    # 每个角色配的数据范围，请求路径上按它算这个人看得见哪些数据
+    # （`modules/permission/data_scope.py`）。和上面两个是同一个取舍和同一个过期窗口。
+    #
+    # 可选的理由也一样，但后果要注意：加这个字段之前签发的令牌反序列化时不能炸，而空的角色
+    # 集合在 RuoYi 里就是"不过滤"。那些老会话在续签之前不受数据权限限制，窗口是一个访问令牌
+    # 的有效期。
+    data_scopes: list[RoleDataScope] = Field(default_factory=list)
 
     def is_expired(self, now: datetime) -> bool:
         """不设期限（`expires_at` 为 None）的令牌永远不算过期。

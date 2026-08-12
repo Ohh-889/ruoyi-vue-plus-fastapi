@@ -71,7 +71,7 @@ class FakeDeptService:
             )
         ]
 
-    async def get(self, dept_id: int) -> DeptView:
+    async def get_within_scope(self, dept_id: int) -> DeptView:
         self.fetched.append(dept_id)
         if dept_id == 999:
             raise DeptNotFound(dept_id)

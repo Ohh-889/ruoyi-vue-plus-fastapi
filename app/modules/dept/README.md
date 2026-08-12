@@ -98,7 +98,27 @@ RuoYi 查子树用 `find_in_set(dept_id, ancestors)`，结果一样但用不上�
   `ancestors` 一起重写；停用前下面不能还有启用的子部门和用户；启用时把停用的祖先一起启用。
 - 删除：默认部门（id 100）不让删；下面还有子部门、用户、岗位都不让删。
 
+## 数据权限
+
+部门列表按当前账号的可见范围过滤（对应 RuoYi `SysDeptMapper` 上的 `@DataPermission`，判归属的
+列是 `dept_id` 自己），单条走 `DeptService.ensure_visible`（对应 `checkDeptDataScope`）。整套
+机制见 [`app/modules/permission/README.md`](../permission/README.md)。
+
+校验点四处，比 RuoYi 多一处：
+
+| 位置 | 校验对象 | RuoYi |
+| --- | --- | --- |
+| `DeptService.get_within_scope` | `dept_id` | `SysDeptController.getInfo` |
+| `DeptAdminService.update` | `dept_id` | `SysDeptController.edit` |
+| `DeptAdminService.delete` | `dept_id` | `SysDeptController.remove`，同样排在业务校验之后 |
+| `DeptAdminService._require_parent` | `parent_id` | `updateDept` 里只在改上级那一支查，这里连新增一起 |
+
+最后一条挡的是挂靠越权：把部门挂到一个自己看不见的上级下面，等于凭空开一条通往那棵子树的路。
+新增走的是同一个洞，所以一起挡了。
+
+**写操作要清 `sys_dept_and_child` 缓存**（`cache.py`），漏了的话调整完组织架构，数据权限还按旧
+的树算，最长错 30 天。
+
 ## 已知缺口
 
-- **没有数据权限**，对应 RuoYi 的 `checkDeptDataScope`。权限码只回答"能不能改部门"，回答不了
-  "能不能改这个部门"，要在用例入口补一层。
+- 暂无。

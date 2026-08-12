@@ -105,8 +105,9 @@ HTTP 接口都在 `/api/v1/system/post` 下，路径沿用 RuoYi 的驼峰写法
 - **导出分页取数，RuoYi 一次查全表。** 用 offset 翻页，所以导出期间有人增删岗位时，页边界上
   可能重复或漏掉一行；换成按 id 游标能避免，但那样就不支持按任意列排序了，而导出要跟着列表页的
   排序走。
-- **没有数据权限过滤。** RuoYi 的 `SysPostMapper` 上挂着 `@DataPermission`（按部门、按创建人），
-  本项目的自动拼接只做了租户隔离，所以进得来的人看得见本租户全部岗位。
+- **数据权限只过滤列表，没有单条的越权校验。** 和 RuoYi 一致：`SysPostMapper` 上挂着
+  `@DataPermission`（`dept_id` / `create_by`，本项目在 `repository.py` 的 `_DATA_SCOPE` 上），
+  但几个控制器里没有 `checkPostDataScope`。所以按 id 改、删岗位这两条只卡到权限码这一层。
 - **停用岗位不影响已经挂着它的人**，和 RuoYi 一致：停用只是让它不再出现在下拉框里，历史关联
   留着。
 - **删岗位不用清 `sys_user_post`**：有人挂着的岗位一开始就删不掉，不存在残留。

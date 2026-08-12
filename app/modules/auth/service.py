@@ -446,6 +446,7 @@ class AuthService:
             refresh_digest=refresh_digest,
             permissions=authority.permissions,
             roles=authority.roles,
+            data_scopes=authority.data_scopes,
         )
         record = RefreshRecord(
             user_id=user.id,

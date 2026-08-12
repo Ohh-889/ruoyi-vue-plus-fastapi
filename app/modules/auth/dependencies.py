@@ -34,6 +34,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from app.api.deps import RedisDep
 from app.config import get_settings
 from app.core.clientip import client_ip
+from app.core.data_scope import set_current_data_scope
 from app.core.sensitive import SensitiveGuard, set_guard
 from app.core.tenant import require_current_tenant_id, set_current_tenant_id
 from app.infra.db.identity import Operator, set_current_operator
@@ -52,7 +53,8 @@ from app.modules.client.dependencies import ClientServiceDep
 from app.modules.config.dependencies import ConfigServiceDep
 from app.modules.emailcode.dependencies import EmailCodeServiceDep
 from app.modules.logininfor.dependencies import LoginInfoServiceDep
-from app.modules.permission.dependencies import PermissionServiceDep
+from app.modules.permission.data_scope import DataScopeService
+from app.modules.permission.dependencies import DataScopeServiceDep, PermissionServiceDep
 from app.modules.permission.exceptions import PermissionDenied
 from app.modules.permission.matcher import Mode, satisfies
 from app.modules.role.constants import SUPER_ADMIN_ROLE_KEY, TENANT_ADMIN_ROLE_KEY
@@ -242,10 +244,7 @@ def _sensitive_guard(session: AuthSession) -> SensitiveGuard:
     管理员按身份特判，不是靠他手上的通配权限覆盖。承上一条：空 perms 根本走不到 `satisfies`，
     通配符再全也命中不了，不特判的话那些字段连超管都看不见。
     """
-    roles = set(session.roles)
-    privileged = SUPER_ADMIN_ROLE_KEY in roles or (
-        get_settings().tenant_enabled and TENANT_ADMIN_ROLE_KEY in roles
-    )
+    privileged = _is_privileged(session)
 
     def can_see(perms: tuple[str, ...]) -> bool:
         if privileged:
@@ -257,8 +256,23 @@ def _sensitive_guard(session: AuthSession) -> SensitiveGuard:
     return can_see
 
 
-async def _enter_data_scope(session: AuthSession, dynamic: DynamicTenantService) -> None:
-    """把身份放进数据层的上下文：查询自动补租户条件，写入自动填审计列，响应按权限脱敏。
+def _is_privileged(session: AuthSession) -> bool:
+    """这次登录是不是超管或者租户管理员。
+
+    对应 RuoYi 的 `LoginHelper.isSuperAdmin() || isTenantAdmin()`。字段脱敏和数据权限都按它
+    整体放行，两处必须是同一个判定，分成两份迟早会一边改一边不改。
+    """
+    roles = set(session.roles)
+    return SUPER_ADMIN_ROLE_KEY in roles or (
+        get_settings().tenant_enabled and TENANT_ADMIN_ROLE_KEY in roles
+    )
+
+
+async def _enter_data_scope(
+    session: AuthSession, dynamic: DynamicTenantService, data_scopes: DataScopeService
+) -> None:
+    """把身份放进数据层的上下文：查询自动补租户条件和数据权限条件，写入自动填审计列，响应按
+    权限脱敏。
 
     设在解析令牌这一步，因为这里是唯一确定"这次请求是谁"的地方。匿名接口不会走到这里，
     它们的查询一个租户条件都不带，得自己把租户当参数传（见 `infra/db/scoping.py`）；
@@ -268,6 +282,9 @@ async def _enter_data_scope(session: AuthSession, dynamic: DynamicTenantService)
     都按他切过去的那家算。操作人不跟着变，审计列记的仍然是他本人。单租户部署下这一步不查
     redis，直接用会话里的租户。
 
+    数据权限在这里解析一次而不是每条 SQL 现算（RuoYi 是后者）：拼条件那段是同步代码，里面
+    await 不了。超管和"全部数据权限"这两种情况一条查询都不发，普通请求不为此付代价。
+
     不用复位：每个请求跑在自己的 task 上，上下文跟着 task 一起销毁。
     """
     tenant_id = await dynamic.effective_tenant_id(
@@ -276,6 +293,15 @@ async def _enter_data_scope(session: AuthSession, dynamic: DynamicTenantService)
     set_current_tenant_id(tenant_id)
     set_current_operator(Operator(user_id=session.user_id, dept_id=session.dept_id))
     set_guard(_sensitive_guard(session))
+    # 租户上下文要先设好：解析里查部门子树、查角色授权的部门，那两条本身就该按租户隔离。
+    set_current_data_scope(
+        await data_scopes.resolve(
+            user_id=session.user_id,
+            dept_id=session.dept_id,
+            roles=session.data_scopes,
+            privileged=_is_privileged(session),
+        )
+    )
 
 
 async def get_current_session(
@@ -283,6 +309,7 @@ async def get_current_session(
     token: BearerTokenDep,
     service: AuthServiceDep,
     dynamic: DynamicTenantServiceDep,
+    data_scopes: DataScopeServiceDep,
 ) -> AuthSession:
     """当前请求是谁。需要登录的接口声明 `CurrentUserDep` 就有了。
 
@@ -292,12 +319,15 @@ async def get_current_session(
     """
     session = await service.resolve(token)
     request.state.user = session
-    await _enter_data_scope(session, dynamic)
+    await _enter_data_scope(session, dynamic, data_scopes)
     return session
 
 
 async def get_optional_session(
-    token: OptionalBearerTokenDep, service: AuthServiceDep, dynamic: DynamicTenantServiceDep
+    token: OptionalBearerTokenDep,
+    service: AuthServiceDep,
+    dynamic: DynamicTenantServiceDep,
+    data_scopes: DataScopeServiceDep,
 ) -> AuthSession | None:
     """当前请求是谁，匿名就给 None。只有对外开放、但登录后能多看到一点内容的接口用它。
 
@@ -313,7 +343,7 @@ async def get_optional_session(
         logger.debug("匿名视图：令牌未通过校验", reason=str(exc))
         return None
 
-    await _enter_data_scope(session, dynamic)
+    await _enter_data_scope(session, dynamic, data_scopes)
     return session
 
 

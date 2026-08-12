@@ -14,10 +14,15 @@ from collections.abc import Collection
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.infra.db.data_scope import DataScopeColumns, apply_data_scope
 from app.infra.db.mixins import DelFlag
 from app.modules.dept.listing import DeptCriteria
 from app.modules.dept.models import Dept
 from app.shared.enums import Status
+
+# 对应 RuoYi `SysDeptMapper` 上的 `@DataPermission({@DataColumn(key = "deptName", value =
+# "dept_id")})`。只有部门列：部门行没有"属于谁"这回事，落到"仅本人"那档上整条查询恒假。
+_DATA_SCOPE = DataScopeColumns(dept=Dept.id)
 
 
 class DeptRepository:
@@ -121,7 +126,20 @@ class DeptRepository:
             stmt = stmt.where(Dept.id.in_(dept_ids))
 
         stmt = stmt.order_by(Dept.ancestors, Dept.parent_id, Dept.order_num, Dept.id)
-        return list((await self._session.scalars(stmt)).all())
+        return list((await self._session.scalars(apply_data_scope(stmt, _DATA_SCOPE))).all())
+
+    async def count_visible(self, dept_id: int) -> int:
+        """按数据权限过滤之后还看不看得见这个部门，对应 RuoYi 的 `countDeptById`。
+
+        不存在和看不见都是 0。用"过滤完还剩几行"反推越权是 RuoYi 的做法，好处是判定和列表用
+        的是同一套条件，不会出现列表里看得见、点进去说没权限。
+        """
+        stmt = (
+            select(func.count())
+            .select_from(Dept)
+            .where(Dept.id == dept_id, Dept.del_flag == DelFlag.EXISTS)
+        )
+        return await self._session.scalar(apply_data_scope(stmt, _DATA_SCOPE)) or 0
 
     async def find_enabled(self, dept_ids: Collection[int] | None = None) -> list[Dept]:
         """下拉选择框要的那些部门：没停用的。给 None 表示全都要。"""

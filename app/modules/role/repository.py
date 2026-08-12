@@ -13,16 +13,22 @@ from __future__ import annotations
 
 from collections.abc import Collection
 
-from sqlalchemy import Select, delete, exists, select
+from sqlalchemy import Select, delete, exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.pagination import PageResult, PageWindow, SortItem
+from app.infra.db.data_scope import DataScopeColumns, apply_data_scope
 from app.infra.db.mixins import DelFlag
 from app.infra.db.pagination import paginate_scalars
 from app.infra.db.sorting import apply_sort
 from app.modules.role.listing import RoleCriteria
 from app.modules.role.models import Role, RoleDept, RoleMenu
 from app.shared.enums import Status
+
+# 对应 RuoYi `SysRoleMapper` 上的 `@DataPermission({deptName → create_dept, userName →
+# create_by})`。角色行本身不属于哪个部门，判的是建它的人属于哪个部门，所以部门列取审计列
+# create_dept 而不是 dept_id。
+_DATA_SCOPE = DataScopeColumns(dept=Role.create_dept, user=Role.create_by)
 
 _SORT_COLUMNS = {
     "roleId": Role.id,
@@ -99,7 +105,20 @@ class RoleRepository:
     async def page(self, criteria: RoleCriteria, window: PageWindow) -> PageResult[Role]:
         """按条件分页查角色。"""
         stmt = _ordered(_filtered(criteria), criteria.sort)
-        return await paginate_scalars(self._session, stmt, window)
+        return await paginate_scalars(self._session, apply_data_scope(stmt, _DATA_SCOPE), window)
+
+    async def count_visible(self, role_id: int) -> int:
+        """按数据权限过滤之后还看不看得见这个角色，对应 RuoYi 的 `selectRoleCount`。
+
+        `find_by_id` 不带这个条件：那条是取行本身，用例已经先过了这里，再过滤一次只会把
+        "看不见"报成"不存在"。
+        """
+        stmt = (
+            select(func.count())
+            .select_from(Role)
+            .where(Role.id == role_id, Role.del_flag == DelFlag.EXISTS)
+        )
+        return await self._session.scalar(apply_data_scope(stmt, _DATA_SCOPE)) or 0
 
     async def exists_name(self, *, role_name: str, exclude_id: int | None) -> bool:
         """租户内有没有重名的角色。改自己的时候要把自己排除掉。"""
@@ -152,6 +171,25 @@ class RoleRepository:
             .distinct()
         )
         return list((await self._session.scalars(stmt)).all())
+
+    async def find_data_scopes(self, role_ids: Collection[int]) -> list[tuple[int, str]]:
+        """这些角色各自配的数据范围。停用和已删除的角色不算数。
+
+        状态条件和 `find_keys` 是同一条理由，只是漏掉的后果反过来：停用角色的数据范围要是还
+        算数，它那一档越宽，人能看见的数据越多。
+        """
+        if not role_ids:
+            return []
+        stmt = (
+            select(Role.id, Role.data_scope)
+            .where(
+                Role.id.in_(role_ids),
+                Role.status == Status.NORMAL,
+                Role.del_flag == DelFlag.EXISTS,
+            )
+            .order_by(Role.id)
+        )
+        return list((await self._session.execute(stmt)).tuples().all())
 
     async def add(self, role: Role) -> None:
         """写进当前事务，不提交。flush 是为了把自增 id 取回来，菜单绑定要用它。"""

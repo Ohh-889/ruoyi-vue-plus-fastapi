@@ -1,6 +1,7 @@
 from collections.abc import AsyncIterator, Iterator
 
 import pytest
+from fakeredis import FakeServer
 from sqlalchemy import Engine, create_engine
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import Session
@@ -18,6 +19,7 @@ from app.modules.user.directory import UserDirectory
 from app.modules.user.models import User
 from app.modules.user.occupancy import UserDeptOccupancy
 from app.modules.user.repository import UserRepository
+from tests.infra.redis.conftest import PREFIX, FakePrefixedRedis
 
 
 @pytest.fixture
@@ -53,20 +55,34 @@ async def async_session() -> AsyncIterator[AsyncSession]:
 
 
 @pytest.fixture
+async def redis() -> AsyncIterator[FakePrefixedRedis]:
+    """一个用例一台 fakeredis。部门写操作要清子树缓存，那一步得真的有个 redis 收。"""
+    client = FakePrefixedRedis(server=FakeServer(), key_prefix=PREFIX, decode_responses=True)
+    yield client
+    await client.aclose()
+
+
+@pytest.fixture
 def service(async_session: AsyncSession) -> DeptService:
     """接的是真实的邻居：负责人的名字要去 sys_user 里查。"""
     return DeptService(DeptRepository(async_session), UserDirectory(UserRepository(async_session)))
 
 
 @pytest.fixture
-def admin(async_session: AsyncSession, service: DeptService) -> DeptAdminService:
-    """同上：删部门要去 sys_user 和 sys_post 里看有没有人和岗位。"""
+def admin(
+    async_session: AsyncSession, service: DeptService, redis: FakePrefixedRedis
+) -> DeptAdminService:
+    """同上：删部门要去 sys_user 和 sys_post 里看有没有人和岗位。
+
+    redis 用真的 fakeredis 而不是替身：写完要清部门子树缓存，那件事本身就是被测行为之一。
+    """
     return DeptAdminService(
         async_session,
         DeptRepository(async_session),
         service,
         UserDeptOccupancy(UserRepository(async_session)),
         PostDeptOccupancy(PostRepository(async_session)),
+        redis,
     )
 
 

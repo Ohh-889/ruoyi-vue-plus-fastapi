@@ -41,6 +41,7 @@ from app.modules.client.service import AuthorizedClient
 from app.modules.config.constants import REGISTER_USER_KEY
 from app.modules.logininfor.service import LoginAttempt
 from app.modules.permission.service import Authority
+from app.modules.role.service import RoleDataScope
 from app.modules.tenant.dto import TenantChoices
 from app.modules.user.service import AuthenticatedUser
 from tests.infra.redis.conftest import PREFIX, FakePrefixedRedis
@@ -287,14 +288,25 @@ class FakeLoginInfoService:
 class FakePermissionService:
     """签发令牌时算授权的那一步。默认给一组空授权，测登录流程的用例不用关心权限。"""
 
-    def __init__(self, permissions: list[str] | None = None, roles: list[str] | None = None):
+    def __init__(
+        self,
+        permissions: list[str] | None = None,
+        roles: list[str] | None = None,
+        data_scopes: list[RoleDataScope] | None = None,
+    ):
         self.permissions = permissions if permissions is not None else []
         self.roles = roles if roles is not None else []
+        # 默认一个角色都不挂，等于不受数据权限限制，登录流程的用例不用关心它
+        self.data_scopes = data_scopes if data_scopes is not None else []
         self.calls: list[int] = []
 
     async def authority_of(self, user_id: int) -> Authority:
         self.calls.append(user_id)
-        return Authority(permissions=list(self.permissions), roles=list(self.roles))
+        return Authority(
+            permissions=list(self.permissions),
+            roles=list(self.roles),
+            data_scopes=list(self.data_scopes),
+        )
 
 
 @pytest.fixture

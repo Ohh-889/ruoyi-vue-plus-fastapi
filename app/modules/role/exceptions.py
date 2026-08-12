@@ -23,6 +23,14 @@ class RoleNotFound(RoleError):
         self.role_id = role_id
 
 
+class RoleDataScopeDenied(RoleError):
+    """这个角色不在当前账号的数据权限范围内，对应 RuoYi 的"没有权限访问角色数据！"。"""
+
+    def __init__(self, role_id: int) -> None:
+        super().__init__(f"角色 {role_id} 不在当前账号的数据权限范围内")
+        self.role_id = role_id
+
+
 class RoleNameDuplicated(RoleError):
     """租户内已经有同名角色了。"""
 
@@ -112,6 +120,8 @@ class SelfRoleChangeRejected(RoleError):
 ROLE_ERROR_MAPPINGS: dict[type[Exception], ErrorMapping] = {
     # 404：角色 id 在路径上，指向的东西不存在。
     RoleNotFound: ErrorMapping(HTTPStatus.NOT_FOUND, "角色不存在"),
+    # 403 而不是 404：请求本身没毛病，是这个账号的数据范围够不着这一条。
+    RoleDataScopeDenied: ErrorMapping(HTTPStatus.FORBIDDEN, "没有权限访问角色数据"),
     RoleNameDuplicated: ErrorMapping(HTTPStatus.CONFLICT, "角色名称已存在"),
     RoleKeyDuplicated: ErrorMapping(HTTPStatus.CONFLICT, "角色权限已存在"),
     SuperAdminRoleProtected: ErrorMapping(HTTPStatus.CONFLICT, "不允许操作超级管理员角色"),

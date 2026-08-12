@@ -59,6 +59,19 @@ class SessionUserGone(UserError):
         self.user_id = user_id
 
 
+class UserDataScopeDenied(UserError):
+    """这个账号不在当前操作者的数据权限范围内，对应 RuoYi 的"没有权限访问用户数据！"。
+
+    和 `UserNotFound` 分成两个，但对外说的不是同一件事：这条回 403，而"看不见"和"不存在"在
+    判定那一步就已经合并了（`UserRepository.count_visible` 两种情况都是 0），所以它也拿不来
+    枚举别人的账号。
+    """
+
+    def __init__(self, user_id: int) -> None:
+        super().__init__(f"用户 {user_id} 不在当前账号的数据权限范围内")
+        self.user_id = user_id
+
+
 class UserNotFound(UserError):
     """管理端按 id 找不到用户。
 
@@ -191,6 +204,8 @@ USER_ERROR_MAPPINGS: dict[type[Exception], ErrorMapping] = {
     ),
     # 管理端点开的那个人不在了。不给业务码，前端弹 msg 就够了。
     UserNotFound: ErrorMapping(HTTPStatus.NOT_FOUND, "用户不存在"),
+    # 403 而不是 404：请求本身没毛病，是这个账号的数据范围够不着那个人。
+    UserDataScopeDenied: ErrorMapping(HTTPStatus.FORBIDDEN, "没有权限访问用户数据"),
     # 403 而不是 401，凭据本身是对的，重新登录一次也没有意义。
     UserDisabled: ErrorMapping(HTTPStatus.FORBIDDEN, "账号已停用，请联系管理员"),
     # 403 同理：登录状态没问题，是这个账号不够格。不给业务码，前端弹 msg 就够了。

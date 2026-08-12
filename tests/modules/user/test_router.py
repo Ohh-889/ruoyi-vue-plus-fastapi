@@ -159,6 +159,9 @@ class FakeUserService:
             raise UserNotFound(user_id)
         return a_user_item(user_id)
 
+    async def get_managed_profile(self, user_id: int) -> UserListItem:
+        return await self.get_profile(user_id)
+
     async def get_detail(self, user_id: int) -> UserDetail:
         self.details_asked.append(user_id)
         if user_id != TARGET_ID:

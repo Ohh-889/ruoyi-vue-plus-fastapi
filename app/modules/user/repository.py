@@ -15,12 +15,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped
 
 from app.core.pagination import PageResult, PageWindow
+from app.infra.db.data_scope import DataScopeColumns, apply_data_scope
 from app.infra.db.mixins import DelFlag
 from app.infra.db.pagination import paginate_scalars
 from app.infra.db.sorting import apply_sort
 from app.modules.user.listing import UserListFilter
 from app.modules.user.models import User, UserPost, UserRole
 from app.shared.enums import Status
+
+# 对应 RuoYi `SysUserMapper` 上的 `@DataPermission({deptName → dept_id, userName → create_by})`。
+# "仅本人"认的是建号的人而不是这一行是谁：RuoYi 用的就是 create_by，自己建的账号自己管。
+_DATA_SCOPE = DataScopeColumns(dept=User.dept_id, user=User.create_by)
 
 _SORT_COLUMNS = {
     "userId": User.id,
@@ -416,7 +421,19 @@ class UserRepository:
 
         # 没给排序时按主键，和 RuoYi 用户列表一致。
         stmt = apply_sort(stmt, criteria.sort, columns=_SORT_COLUMNS, tiebreak_field="userId")
-        return await paginate_scalars(self._session, stmt, window)
+        return await paginate_scalars(self._session, apply_data_scope(stmt, _DATA_SCOPE), window)
+
+    async def count_visible(self, user_id: int) -> int:
+        """按数据权限过滤之后还看不看得见这个账号，对应 RuoYi 的 `countUserById`。
+
+        不存在和看不见都是 0，理由和部门那条一样：分开等于让人能拿它枚举别的账号。
+        """
+        stmt = (
+            select(func.count())
+            .select_from(User)
+            .where(User.id == user_id, User.del_flag == DelFlag.EXISTS)
+        )
+        return await self._session.scalar(apply_data_scope(stmt, _DATA_SCOPE)) or 0
 
     async def add(self, user: User) -> None:
         """写进当前事务，不提交。

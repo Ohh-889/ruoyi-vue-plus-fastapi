@@ -15,7 +15,10 @@ from typing import Annotated
 
 from fastapi import Depends
 
+from app.api.deps import RedisDep
+from app.modules.dept.dependencies import DeptServiceDep
 from app.modules.menu.dependencies import MenuServiceDep
+from app.modules.permission.data_scope import DataScopeService
 from app.modules.permission.service import PermissionService
 from app.modules.role.dependencies import RoleServiceDep
 from app.modules.user.dependencies import UserServiceDep
@@ -28,3 +31,13 @@ def get_permission_service(
 
 
 PermissionServiceDep = Annotated[PermissionService, Depends(get_permission_service)]
+
+
+def get_data_scope_service(
+    redis: RedisDep, roles: RoleServiceDep, depts: DeptServiceDep
+) -> DataScopeService:
+    return DataScopeService(redis, roles, depts)
+
+
+# 每个需要登录的请求都会解析一次数据权限，所以这条挂在 auth 解析令牌那一步，不是各模块自己声明
+DataScopeServiceDep = Annotated[DataScopeService, Depends(get_data_scope_service)]

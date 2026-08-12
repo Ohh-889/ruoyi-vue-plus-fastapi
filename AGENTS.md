@@ -384,6 +384,25 @@ async def get_order(serial: str, repo: OrderRepositoryDep) -> R[OrderResponse]:
   场景自己用 `tenant_scope()` / `operator_scope()` 开，**不要**用那两个 `set_*` 函数，
   它们不复位。
 
+### 数据权限（`app/infra/db/data_scope.py`）
+
+对应 RuoYi 的 `PlusDataPermissionHandler`。权限码回答"能不能改部门"，回答不了"能不能改**这个**
+部门"，后者靠它。整套怎么分层、六种范围各解析成什么，见
+[`app/modules/permission/README.md`](app/modules/permission/README.md)。
+
+- **和租户条件相反，它不是自动的。** 要过滤的语句自己在 repository 里标一次
+  `apply_data_scope(stmt, _DATA_SCOPE)`，`_DATA_SCOPE` 是模块级常量，声明这张表按哪两列判归属
+  （对应 `@DataColumn` 的 `deptName` / `userName`）。全表自动补的话，登录第一步查用户就会被
+  这个人自己的数据权限拦住。
+- **按主键读写自己那一行的路径不要标**，个人中心靠这一点不受影响。反过来说，**个人中心不许去调
+  管理端的用例入口**：那些入口过数据权限，数据范围不是"全部"的人会因此改不了自己的资料。
+- **拿部门 / 用户 / 角色 id 说事的写用例，入口要调 `ensure_visible`**（对应
+  `checkXxxDataScope`）。排在存在性校验**之后**：判定用的是"过滤完还剩几行"，分不出"不存在"和
+  "看不见"，先校验的话一个打错的 id 会报成没权限。
+- 改上级部门、改归属这类操作要**对新归属也校验一次**，否则能把自己的部门挂到一个看不见的上级
+  下面，凭空开一条通往那棵子树的路。
+- 每个用得上它的模块有一份 `tests/modules/<模块>/test_data_scope.py`，新写的查询漏标就靠它兜。
+
 ### 实时推送（`app/infra/realtime`）
 
 - **下行信封必须带 `type`**，命名统一 `模块.资源.动作` 三级。`send_to_user` / `send_to_users`

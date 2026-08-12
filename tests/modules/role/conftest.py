@@ -1,6 +1,7 @@
 from collections.abc import AsyncIterator, Collection
 
 import pytest
+from fakeredis import FakeServer
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import StaticPool
 
@@ -18,6 +19,7 @@ from app.modules.user.models import User, UserRole
 from app.modules.user.repository import UserRepository
 from app.modules.user.service import UserService
 from app.shared.enums import Status
+from tests.infra.redis.conftest import PREFIX, FakePrefixedRedis
 
 
 @pytest.fixture
@@ -45,10 +47,18 @@ def service(session: AsyncSession) -> RoleService:
 
 
 @pytest.fixture
-def admin(session: AsyncSession) -> RoleAdminService:
+async def redis() -> AsyncIterator[FakePrefixedRedis]:
+    """一个用例一台 fakeredis。改数据权限、删角色都要清那份自定义部门缓存。"""
+    client = FakePrefixedRedis(server=FakeServer(), key_prefix=PREFIX, decode_responses=True)
+    yield client
+    await client.aclose()
+
+
+@pytest.fixture
+def admin(session: AsyncSession, redis: FakePrefixedRedis) -> RoleAdminService:
     depts = DeptService(DeptRepository(session), UserDirectory(UserRepository(session)))
     users = UserService(session, UserRepository(session), depts)
-    return RoleAdminService(session, RoleRepository(session), users)
+    return RoleAdminService(session, RoleRepository(session), users, redis)
 
 
 async def a_role(

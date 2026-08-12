@@ -2,9 +2,9 @@
 
 授权上下文。对应 RuoYi 的 `SysPermissionServiceImpl` + sa-token 的 `StpInterface`。
 
-回答两个问题：**这个账号有哪些授权**，以及**这组授权满不满足某个要求**。授权数据本身不归它
-管——权限标识长在 `sys_menu.perms` 上（menu 模块），角色标识长在 `sys_role.role_key` 上
-（role 模块），这里只做汇总和判定。
+回答三个问题：**这个账号有哪些授权**、**这组授权满不满足某个要求**，以及**他能看见哪些数据**。
+授权数据本身不归它管——权限标识长在 `sys_menu.perms` 上（menu 模块），角色标识长在
+`sys_role.role_key` 上（role 模块），数据范围长在 `sys_role.data_scope` 上，这里只做汇总和判定。
 
 一个 HTTP 接口都没有，所以没有 `api/`。
 
@@ -15,15 +15,17 @@
 ```
 登录 / 续签
   └─ AuthService._issue()
-       └─ PermissionService.authority_of(user_id)     ← 这里查库，4 条小查询
+       └─ PermissionService.authority_of(user_id)     ← 这里查库，几条走索引的小查询
             ├─ UserService.is_super_admin(user_id)
             ├─ MenuService.perms_of(user_id, unrestricted=…)   → permissions
-            └─ RoleService.keys_of_user(user_id)               → roles
+            ├─ RoleService.keys_of_user(user_id)               → roles
+            └─ RoleService.data_scopes_of(user_id)             → data_scopes
        └─ 写进 AuthSession，随访问令牌存进 redis
 
 每个请求
   └─ get_current_session() 解令牌时已经把 AuthSession 读出来了
-       └─ require_perm(...) 直接读 session.permissions，零额外查询
+       ├─ require_perm(...) 直接读 session.permissions，零额外查询
+       └─ DataScopeService.resolve(...) 把 data_scopes 解析成具体的部门 id
 ```
 
 抄的是 RuoYi 的形状（它把 `LoginUser.menuPermission` 塞进 sa-token 的 token session），
@@ -65,9 +67,49 @@ auth:device:<sid>               这台设备的两张令牌摘要
 role / user 的写用例里，那边 import 本模块会成环（`role → permission → menu → role`），
 要先把刷新那一侧拆成一个只依赖 redis 的文件。等"改完权限要立刻生效"成为真需求再做。
 
+## 数据权限
+
+权限码回答"能不能改部门"，回答不了"能不能改**这个**部门"。后者靠数据权限，对应 RuoYi 的
+`PlusDataPermissionHandler` + `ISysDataScopeService`（bean 名 `sdss`）。
+
+分四层，跨了三个目录：
+
+| 层 | 位置 | 对应 RuoYi |
+| --- | --- | --- |
+| 解析结果 + 上下文 | `core/data_scope.py` | —— |
+| 拼 SQL 条件 | `infra/db/data_scope.py` | `@DataPermission` / `@DataColumn` |
+| 把六种范围解析成具体 id | 本模块 `data_scope.py` | `ISysDataScopeService` |
+| 越权校验 | 各模块的 `ensure_visible` | `checkXxxDataScope` |
+
+解析和执行必须分开：拼条件那层在 `infra/`，而 `infra/` 不许 import 业务模块，所以解析完的结果
+只能落在 `core/`。
+
+**和 RuoYi 唯一的行为差别在时机。** 它在每条 SQL 编译时用 SpEL 惰性求值，本项目在请求入口解析
+一次——拼条件那段是同步代码，里面 await 不了。超管、租户管理员、以及任意一个角色是"全部数据
+权限"时一条查询都不发。
+
+两处子查询带 redis 缓存（TTL 30 天，和 RuoYi 的 `#30d` 一致）。**每份缓存的读写和失效整个待在
+拥有那份数据的模块里**，本模块只是调用方：
+
+- `sys_dept_and_child:<部门>` —— `dept/cache.py`，部门增删改时整片清
+- `sys_role_custom:<角色>` —— `role/cache.py`，改数据权限和删角色时按 id 清
+
+RuoYi 是拆开的（`@Cacheable` 在 sdss 上、`@CacheEvict` 在两个 ServiceImpl 上），没照抄：那是
+Spring 注解摆出来的位置，跟着抄的话"这份缓存什么时候新、什么时候旧"要翻两个模块才说得清。
+
+### 新写查询要注意的
+
+数据权限**不是自动的**，和租户条件相反：要过滤的语句自己在 repository 里标一次
+`apply_data_scope(stmt, _DATA_SCOPE)`。RuoYi 也只标了一部分 mapper 方法——全表自动补的话，
+登录第一步查用户就会被这个人自己的数据权限拦住。
+
+**按主键读写自己那一行的路径不要标**，个人中心就是靠这一点不受影响的（RuoYi 在同一个位置用
+`DataPermissionHelper.ignore(...)`）。
+
 ## 对外入口
 
 `service.py` 的 `PermissionService.authority_of(user_id)`，调用方只有 auth 的签发流程。
+`data_scope.py` 的 `DataScopeService.resolve(...)` 同理，调用方只有 auth 解析令牌那一步。
 
 `matcher.py` 是纯函数，谁都能 import：
 

@@ -6,6 +6,7 @@ from fakeredis import FakeServer
 from fastapi.testclient import TestClient
 
 from app.config import get_settings
+from app.core.data_scope import set_current_data_scope
 from app.core.sensitive import set_guard
 from app.infra.redis import set_redis_client
 from app.main import app
@@ -61,6 +62,9 @@ def grant(*permissions: str, roles: Sequence[str] = (), user_id: int = 1) -> Non
         # 必须是 async：同步依赖被 FastAPI 丢进线程池跑，在那里 set 的 ContextVar 回不到
         # 主协程，序列化时读到的还是空的。
         set_guard(_sensitive_guard(session))
+        # 同理，数据权限也要在这里落定。这些用例摆的是一个不受限的会话，不显式设成 None 的话
+        # 上下文里留着的是前一个用例的范围——真链路那几条接口测试会在这条链上留下值。
+        set_current_data_scope(None)
         return session
 
     app.dependency_overrides[get_current_session] = resolve

@@ -21,9 +21,12 @@ from datetime import datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.infra.redis import PrefixedRedis
+from app.modules.dept.cache import invalidate_subtree_cache
 from app.modules.dept.constants import DEFAULT_DEPT_ID, ROOT_DEPT_ID
 from app.modules.dept.exceptions import (
     DefaultDeptProtected,
+    DeptDataScopeDenied,
     DeptHasChildren,
     DeptHasNormalChildren,
     DeptHasPosts,
@@ -159,6 +162,32 @@ class DeptService:
         """
         return await self._repository.find_checked_ids(dept_ids, leaf_only=leaf_only)
 
+    async def ensure_visible(self, dept_id: int | None) -> None:
+        """这个部门在不在当前账号的数据权限范围内，不在就抛。对应 RuoYi 的 `checkDeptDataScope`。
+
+        权限码只回答"能不能改部门"，回答不了"能不能改这个部门"，所以每个拿部门 id 说事的用例
+        入口都要过这一道。`None` 直接放行，和 RuoYi 一样：没给 id 就没有要校验的对象。
+
+        超管不特判。他的数据权限上下文本来就是空的，下面那条 count 不带任何过滤条件。
+        """
+        if dept_id is None:
+            return
+        if await self._repository.count_visible(dept_id) == 0:
+            raise DeptDataScopeDenied(dept_id)
+
+    async def get_within_scope(self, dept_id: int) -> DeptView:
+        """详情接口用：取详情，并确认这个部门看得见。
+
+        先取后校验，不是反过来：`count_visible` 分不出"不存在"和"看不见"，先校验的话一个打错的
+        id 会报成没权限。所有调用 `ensure_visible` 的地方都是这个顺序。
+
+        内部回读不走它。新建出来的部门未必落在建它的人的可见范围里（自定义数据权限没勾中它），
+        那时回读会变成越权，保存成功却报 403。
+        """
+        view = await self.get(dept_id)
+        await self.ensure_visible(dept_id)
+        return view
+
     async def get(self, dept_id: int) -> DeptView:
         """按 id 取一个部门，没有就抛 `DeptNotFound`。顺带把上级部门名和负责人名查出来。"""
         dept = await self._repository.find_by_id(dept_id)
@@ -245,12 +274,14 @@ class DeptAdminService:
         queries: DeptService,
         users: DeptOccupancy,
         posts: DeptOccupancy,
+        redis: PrefixedRedis,
     ) -> None:
         self._session = session
         self._repository = repository
         self._queries = queries
         self._users = users
         self._posts = posts
+        self._redis = redis
 
     async def create(self, draft: DeptDraft) -> DeptView:
         """新增部门。返回的东西和 `GET /{deptId}` 一模一样，前端保存完不用再拉一次。"""
@@ -263,6 +294,7 @@ class DeptAdminService:
         dept.attach_to(parent)
         await self._repository.add(dept)
         await self._session.commit()
+        await invalidate_subtree_cache(self._redis)
         # 回读一次才有 created_at：它是数据库的 CURRENT_TIMESTAMP，MySQL 又不支持
         # INSERT ... RETURNING，写完这一列在实例上仍是空的。会话开着 expire_on_commit=False
         # 时下面那条查询也不会重新填它——SELECT 命中标识映射，已经加载过的属性不覆盖。
@@ -272,6 +304,7 @@ class DeptAdminService:
     async def update(self, dept_id: int, draft: DeptDraft) -> DeptView:
         """修改部门。改了上级的话，整棵子树的 ancestors 跟着一起重写。"""
         dept = await self._require(dept_id)
+        await self._queries.ensure_visible(dept_id)
         await self._ensure_name_free(draft, exclude_id=dept_id)
         if draft.parent_id == dept_id:
             raise DeptParentIsSelf(dept_id)
@@ -286,6 +319,7 @@ class DeptAdminService:
             await self._repository.enable(dept.ancestor_ids)
 
         await self._session.commit()
+        await invalidate_subtree_cache(self._redis)
         return await self._queries.get(dept_id)
 
     async def delete(self, dept_id: int) -> None:
@@ -300,9 +334,13 @@ class DeptAdminService:
             raise DeptHasUsers(dept_id)
         if await self._posts.exists_in_dept(dept_id):
             raise DeptHasPosts(dept_id)
+        # 排在业务校验之后，和 RuoYi 的 `SysDeptController.remove` 一致：能给出更具体的理由时
+        # 就别回一句笼统的没权限。
+        await self._queries.ensure_visible(dept_id)
 
         dept.mark_deleted()
         await self._session.commit()
+        await invalidate_subtree_cache(self._redis)
 
     async def _move(self, dept: Dept, parent_id: int) -> None:
         """把部门挂到新的上级下面，子孙的 ancestors 一起改。
@@ -326,10 +364,18 @@ class DeptAdminService:
         return dept
 
     async def _require_parent(self, parent_id: int) -> Dept | None:
-        """上级部门那一行。挂在根上时没有这一行，给 None。"""
+        """上级部门那一行。挂在根上时没有这一行，给 None。
+
+        顺带挡挂靠越权：把部门挂到一个自己看不见的上级下面，等于凭空给自己开了一条通往那棵
+        子树的路。RuoYi 只在 `updateDept` 改上级那一支里校验（`SysDeptServiceImpl` 里那句
+        `checkDeptDataScope(dept.getParentId())`），这里连新增一起挡——新增走的是同一个洞，
+        而候选上级本来就只该出现看得见的那些。
+        """
         if parent_id == ROOT_DEPT_ID:
             return None
-        return await self._require(parent_id)
+        parent = await self._require(parent_id)
+        await self._queries.ensure_visible(parent_id)
+        return parent
 
     async def _ensure_name_free(self, draft: DeptDraft, *, exclude_id: int | None) -> None:
         if await self._repository.exists_name(

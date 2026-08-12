@@ -304,6 +304,18 @@ service 是每请求一个，所以生命周期正好是一次导入。修完之
 导入不认部门、角色、岗位列：它们要按名字反查 id，重名的部门到底进哪一个没有确定答案，
 静默挑一个比导不进去更糟。导完在页面上分配。
 
+## 数据权限
+
+用户列表按 `dept_id` / `create_by` 过滤（RuoYi `SysUserMapper` 上就是这两列，"仅本人"认的是
+建号的人），单条走 `_ensure_visible`，对应 `checkUserDataScope`。改号、重置密码、改状态、授权
+角色都从 `_require_editable` 这一个口子进，批量删逐个校验。整套机制见
+[`app/modules/permission/README.md`](../permission/README.md)。
+
+**个人中心那几条不受影响**，它们按主键读写自己那一行，走的是没标数据权限的路径（RuoYi 在同一个
+位置用 `DataPermissionHelper.ignore(...)`）。反过来说：**别把管理端的用例入口搬到个人中心去
+用**，数据范围不是"全部"的人会因此改不了自己的资料。`UserService.get_profile` 和
+`get_managed_profile` 分成两个就是为了让这条线明确 —— 前者查自己，不校验；后者查别人，校验。
+
 ## 已知缺口
 
 - **没有"首次登录强制改密"。** 导入用的初始密码因此只能靠制度约束（通知本人立即修改），
@@ -313,9 +325,6 @@ service 是每请求一个，所以生命周期正好是一次导入。修完之
 - **头像上传没迁**（RuoYi `SysProfileController` 的 `POST /system/user/profile/avatar`）。它要
   把文件落进对象存储再把 oss_id 写回 `sys_user.avatar`，而 `app/modules/oss/` 目前只有表结构，
   `app/infra/oss/` 那层客户端还没建。跟 `SysOssController` 一起做。
-- **数据权限还没有。** RuoYi 的 `checkUserDataScope` 会挡住"看别的部门的人"，本项目还没有
-  数据权限模块，所以这些接口是租户内全可见：权限码回答的是"能不能看用户列表"，不是"能看哪几个
-  部门的人"。角色的 `dataScope` 已经存下来了，缺的是把它翻译成查询条件的那一层。
 - **注册出来的账号没有创建人。** `create_by` / `create_dept` 由当前操作者上下文自动填，而注册
   发生在登录之前，那时没有操作者，这几列留空。
 - `dept_id` / `avatar` 没有外键，`sys_dept` 和文件表都还没建。

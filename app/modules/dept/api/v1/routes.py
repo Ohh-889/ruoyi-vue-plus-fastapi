@@ -161,4 +161,4 @@ async def delete_dept(dept_id: DeptIdPath, service: DeptAdminServiceDep) -> R[No
     summary="获取部门详细信息",
 )
 async def get_dept(dept_id: DeptIdPath, service: DeptServiceDep) -> R[DeptResponse]:
-    return R.ok(DeptResponse.from_view(await service.get(dept_id)))
+    return R.ok(DeptResponse.from_view(await service.get_within_scope(dept_id)))

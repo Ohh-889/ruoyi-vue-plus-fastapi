@@ -12,7 +12,7 @@ from typing import Annotated
 
 from fastapi import Depends
 
-from app.api.deps import SessionDep
+from app.api.deps import RedisDep, SessionDep
 from app.modules.dept.dependencies import DeptServiceDep
 from app.modules.role.repository import RoleRepository
 from app.modules.role.service import RoleAdminService, RoleService
@@ -28,9 +28,12 @@ def get_role_service(
 RoleServiceDep = Annotated[RoleService, Depends(get_role_service)]
 
 
-def get_role_admin_service(session: SessionDep, users: UserServiceDep) -> RoleAdminService:
+def get_role_admin_service(
+    session: SessionDep, users: UserServiceDep, redis: RedisDep
+) -> RoleAdminService:
     # service 和仓储共用这一个会话对象，事务边界因此落在用例上
-    return RoleAdminService(session, RoleRepository(session), users)
+    # redis 只用来清角色自定义部门的缓存：改完数据权限不清，改动最长 30 天不生效
+    return RoleAdminService(session, RoleRepository(session), users, redis)
 
 
 RoleAdminServiceDep = Annotated[RoleAdminService, Depends(get_role_admin_service)]

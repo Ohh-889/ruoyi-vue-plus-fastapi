@@ -91,6 +91,18 @@ class DeptHasPosts(DeptError):
         self.dept_id = dept_id
 
 
+class DeptDataScopeDenied(DeptError):
+    """这个部门不在当前账号的数据权限范围内，对应 RuoYi 的"没有权限访问部门数据！"。
+
+    和"不存在"不分开：分开等于告诉调用方"这个 id 是有的，只是你看不到"，能被拿来枚举别的部门。
+    RuoYi 的 `checkDeptDataScope` 也是两种情况报同一句话。
+    """
+
+    def __init__(self, dept_id: int) -> None:
+        super().__init__(f"部门 {dept_id} 不在当前账号的数据权限范围内")
+        self.dept_id = dept_id
+
+
 class DefaultDeptProtected(DeptError):
     """删的是初始数据里那个默认部门。"""
 
@@ -105,6 +117,8 @@ class DefaultDeptProtected(DeptError):
 # 岗位冲突，把那边的数据挪走之后同一个请求就能过。
 DEPT_ERROR_MAPPINGS: dict[type[Exception], ErrorMapping] = {
     DeptNotFound: ErrorMapping(HTTPStatus.NOT_FOUND, "部门不存在"),
+    # 403 而不是 404：请求本身没毛病，是这个账号的数据范围够不着这一条。
+    DeptDataScopeDenied: ErrorMapping(HTTPStatus.FORBIDDEN, "没有权限访问部门数据"),
     DeptCycle: ErrorMapping(HTTPStatus.CONFLICT, "不能把部门移动到它自己的下级里"),
     DeptParentIsSelf: ErrorMapping(HTTPStatus.CONFLICT, "上级部门不能选择自己"),
     DeptNameDuplicated: ErrorMapping(HTTPStatus.CONFLICT, "同级下已存在同名部门"),

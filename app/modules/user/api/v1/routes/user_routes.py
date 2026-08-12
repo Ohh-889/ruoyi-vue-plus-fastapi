@@ -171,7 +171,7 @@ async def get_auth_role(
 
     停用的角色也回：某个人身上挂着的停用角色在界面上凭空消失的话，保存一次就被摘掉了。
     """
-    item = await users.get_profile(user_id)
+    item = await users.get_managed_profile(user_id)
     return R.ok(
         UserDetailResponse.of_authorization(
             item,

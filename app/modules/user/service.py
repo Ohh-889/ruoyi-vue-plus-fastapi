@@ -34,6 +34,7 @@ from app.modules.user.exceptions import (
     SessionUserGone,
     SuperAdminUserProtected,
     UnknownPostAssigned,
+    UserDataScopeDenied,
     UserError,
     UsernameTaken,
     UserNotFound,
@@ -397,13 +398,24 @@ class UserService:
         return await self._items(await self._repository.find_by_dept(dept_id))
 
     async def get_profile(self, user_id: int) -> UserListItem:
-        """按 id 取一个用户，没有这个人就抛 `UserNotFound`。"""
+        """按 id 取一个用户，没有这个人就抛 `UserNotFound`。
+
+        **不过数据权限。** 调用方只能拿它查会话里那个 user_id，也就是查自己。查别人用下面
+        那个。RuoYi 在同一个位置用 `DataPermissionHelper.ignore(...)` 圈出同一个口子。
+        """
         user = await self._require(user_id)
         return _item(user, await self._depts.name_of(user.dept_id))
+
+    async def get_managed_profile(self, user_id: int) -> UserListItem:
+        """管理端按 id 取别人，过一道数据权限。授权角色那个界面用它。"""
+        item = await self.get_profile(user_id)
+        await _ensure_visible(self._repository, user_id)
+        return item
 
     async def get_detail(self, user_id: int) -> UserDetail:
         """管理端用户详情，连他挂着的角色和岗位一起，没有这个人就抛 `UserNotFound`。"""
         user = await self._require(user_id)
+        await _ensure_visible(self._repository, user_id)
         return UserDetail(
             user=_item(user, await self._depts.name_of(user.dept_id)),
             role_ids=await self._repository.find_role_ids(user_id),
@@ -784,6 +796,7 @@ class UserAdminService:
             _ensure_not_super_admin(user.id)
             if user.id == operator_id:
                 raise SelfDeletionRejected(user.id)
+            await _ensure_visible(self._repository, user.id)
 
         for user in users:
             user.mark_deleted()
@@ -813,11 +826,18 @@ class UserAdminService:
         await self._session.commit()
 
     async def _require_editable(self, user_id: int) -> User:
-        """取一个能改的用户行。超管账号一律拦掉。"""
+        """取一个能改的用户行。超管账号一律拦掉，够不着的账号也拦掉。
+
+        改号、重置密码、改状态、授权角色都从这里进，对应 RuoYi 在 `SysUserController` 那几个
+        入口上逐个调的 `checkUserDataScope`。
+        """
         _ensure_not_super_admin(user_id)
         user = await self._repository.find_by_id(user_id)
         if user is None:
             raise UserNotFound(user_id)
+        # 排在存在性之后：`count_visible` 分不出"不存在"和"看不见"，先校验的话一个打错的 id
+        # 会报成没权限。
+        await _ensure_visible(self._repository, user_id)
         return user
 
     async def _ensure_unique(self, draft: UserDraft, *, user_id: int | None) -> None:
@@ -914,3 +934,13 @@ def _failure_message(exc: UserError) -> str:
 def _ensure_not_super_admin(user_id: int) -> None:
     if user_id == SUPER_ADMIN_ID:
         raise SuperAdminUserProtected(user_id)
+
+
+async def _ensure_visible(repository: UserRepository, user_id: int) -> None:
+    """这个账号在不在当前操作者的数据权限范围内，对应 RuoYi 的 `checkUserDataScope`。
+
+    写成模块级函数是因为查询和管理两个 service 都要用它，而那两个类之间没有依赖关系，为这
+    三行让其中一个持有另一个不划算。
+    """
+    if await repository.count_visible(user_id) == 0:
+        raise UserDataScopeDenied(user_id)

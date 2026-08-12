@@ -15,11 +15,16 @@ from sqlalchemy import Select, delete, exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.pagination import PageResult, PageWindow, SortItem
+from app.infra.db.data_scope import DataScopeColumns, apply_data_scope
 from app.infra.db.pagination import paginate_scalars
 from app.infra.db.sorting import apply_sort
 from app.modules.post.listing import PostCriteria
 from app.modules.post.models import Post
 from app.shared.enums import Status
+
+# 对应 RuoYi `SysPostMapper` 上的 `@DataPermission({deptName → dept_id, userName → create_by})`。
+# RuoYi 的几个控制器里没有 checkPostDataScope，岗位只过滤列表，不做单条的越权校验。
+_DATA_SCOPE = DataScopeColumns(dept=Post.dept_id, user=Post.create_by)
 
 _SORT_COLUMNS = {
     "postId": Post.id,
@@ -118,7 +123,7 @@ class PostRepository:
         if dept_ids is not None and not dept_ids:
             return []
         stmt = _ordered(_filtered(criteria, dept_ids), criteria.sort)
-        return list((await self._session.scalars(stmt)).all())
+        return list((await self._session.scalars(apply_data_scope(stmt, _DATA_SCOPE))).all())
 
     async def page(
         self,
@@ -131,7 +136,7 @@ class PostRepository:
         if dept_ids is not None and not dept_ids:
             return PageResult(records=[], total=0)
         stmt = _ordered(_filtered(criteria, dept_ids), criteria.sort)
-        return await paginate_scalars(self._session, stmt, window)
+        return await paginate_scalars(self._session, apply_data_scope(stmt, _DATA_SCOPE), window)
 
     async def exists_name(self, *, dept_id: int, post_name: str, exclude_id: int | None) -> bool:
         """同一个部门下有没有重名的岗位。改自己的时候要把自己排除掉。"""

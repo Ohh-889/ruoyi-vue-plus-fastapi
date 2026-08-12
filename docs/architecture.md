@@ -242,8 +242,9 @@ v1 的字段名。转换写在接口层：请求体上的 `to_*()`、响应体�
   能力走自己的路径（`from app.infra.redis.sequence import next_serial`）。都塞进包根会让
   `from app.infra.redis import next_serial` 读起来像 redis 自带命令，也让包根随能力增长无限膨胀。
 
-**一个文件够用时不要建包**：某个设施只有一个客户端时就平铺成 `infra/<设施>.py`
-（`ipregion.py` 就是这样），长出第二个文件再升级。
+**一个文件够用时不要建包**：某个设施只有一个客户端时就平铺成 `infra/<设施>.py`，长出第二个
+文件再升级。`ipregion/` 走完过这一趟：只有一段"内网就不查"的判断时是单文件，接进 ip2region
+的 xdb 之后才拆成 `ip_region.py` + `xdb.py`。
 
 能力按**实现技术**归包而不是按能力平铺，是因为它们本来就是适配器：发号器换成数据库序列时，
 新实现落在 `infra/db/sequence.py`，两个实现各自待在自己的技术包里，删掉旧的不牵连别人。

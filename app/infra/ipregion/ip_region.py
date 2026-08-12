@@ -1,16 +1,7 @@
-"""IP → 归属地。对应 RuoYi 的 `AddressUtils.getRealAddressByIP()`。
+"""三段判断（非法 IP / 内网 / 公网）、地址库端口、全局单例。
 
-分三步，和 RuoYi 一样：解析不出 IP 就是 `XX XX`，内网地址不查（查也查不出东西），
-只有公网地址才轮到地址库。
-
-**地址库本身不在这里，也不在这个仓库里。** RuoYi 把 11MB 的 `ip2region_v4.xdb` 打进 jar，
-那份数据会过期、会让仓库变重，而且多数自建部署的流量全是内网地址，根本用不上。这里留一个
-`RegionLookup` 端口：不接就是"未知"，要接就实现一个 `search()`（ip2region 的 xdb、
-MaxMind 的 mmdb、内部的 IP 台账都行），在 lifespan 里 `set_ip_region()` 装上。
-
-放 infra 是因为真正的实现会持有一个几十 MB 的内存映射；`core/` 不能碰这种东西，也正因为
-如此，归属地是在**落库那一步**才解析的（`modules/operlog/sink.py`、`modules/logininfor`），
-不在采集端 —— core 不能 import infra。
+这个模块不认识任何一种地址库格式：公网地址交给 `RegionLookup`，接哪个库、库文件在哪，
+是 lifespan 那一步的事。整块的来龙去脉见包根的 `__init__.py`。
 """
 
 from __future__ import annotations

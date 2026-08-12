@@ -17,6 +17,7 @@ dependencies = [
   "fastapi>=0.116.0",
   "httpx>=0.28.0",
   "jinja2>=3.1",
+  "py-ip2region>=3.0.4",
   "pydantic-settings>=2.10.0",
   "python-calamine>=0.8.2",
   "python-multipart>=0.0.32",
@@ -60,11 +61,11 @@ exclude = ["^migrations/versions/"]
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-# 这两个包没带 py.typed，作者没承诺自己的注解可信，mypy 默认就拒绝读它们的源码，也没有第三方
+# 这几个包没带 py.typed，作者没承诺自己的注解可信，mypy 默认就拒绝读它们的源码，也没有第三方
 # 维护的 stub 可装（aioboto3 有，装的是 types-aioboto3，所以不在这张表里）。放行的代价是从
 # 它们 import 进来的东西一律是 Any，拼错方法名不会有人报，用到的地方要自己在边界上把形状钉住
 # —— 范例见 app/core/useragent.py 的 _ParsedUserAgent。
-module = ["user_agents.*", "xlsxwriter.*"]
+module = ["ip2region.*", "user_agents.*", "xlsxwriter.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

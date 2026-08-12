@@ -71,12 +71,12 @@ RuoYi 把 `GET /monitor/logininfor/unlock/{userName}` 挂在同一个 Controller
 
 ## 为什么是同步写，不像 RuoYi 那样发异步事件
 
-RuoYi 的监听器里要调一次 IP 归属地查询（`AddressUtils.getRealAddressByIP`，一个外部 HTTP
-请求），所以它必须 `@Async` 才不拖慢登录。这里没有那一步，一次登录就是一条 INSERT，同步写
-完更简单：不用管队列容量、不用管进程退出时队列里还压着的记录、失败也能当场知道。
+RuoYi 的登录日志走 `@Async` 事件，把归属地查询和落库一起挪出登录请求。这里的归属地查的是
+本地 mmap 的地址库，一次几十微秒，一次登录就是一条 INSERT，同步写完更简单：不用管队列容量、
+不用管进程退出时队列里还压着的记录、失败也能当场知道。
 
 操作日志那边有队列（`app/core/operlog`），因为它每个写接口都记，量级差一到两个数量级。
-真要接 IP 归属地或者登录量涨上来，再把这一层挪到队列后面，`record()` 的签名不用变。
+登录量涨上来的话，再把这一层挪到队列后面，`record()` 的签名不用变。
 
 ## 事务：单独提交
 
@@ -96,7 +96,7 @@ RuoYi 的监听器里要调一次 IP 归属地查询（`AddressUtils.getRealAddr
 | `user_name` | 失败时是用户填的那个串（账号名 / 邮箱），成功时是库里的账号名 |
 | `status` / `msg` | 成功固定文案；失败记的就是发给用户的那一句，连"还可以再试 3 次"一起 |
 | `ipaddr` | `Caller.ip`，走 `core/clientip.py`，`X-Forwarded-For` 只有开了 `TRUST_PROXY` 才认 |
-| `login_location` | `app/infra/ipregion.py` 按 IP 算：非法 → `XX XX`，内网 → `内网IP`，公网查地址库 |
+| `login_location` | `app/infra/ipregion/` 按 IP 算：非法 → `XX XX`，内网 → `内网IP`，公网查地址库 |
 | `browser` / `os` | `useragent.py` 包了一层 `user-agents`，认不出留空 |
 | `client_key` / `device_type` | `ClientService.ensure_grant_allowed()` 返回的那个端，客户端还没校验通过时留空 |
 | `login_time` | 数据库的 `now()`，和审计字段、`sys_user.login_date` 用同一个时钟 |
@@ -106,8 +106,8 @@ RuoYi 的监听器里要调一次 IP 归属地查询（`AddressUtils.getRealAddr
 
 ## 已知缺口
 
-- **公网 IP 的归属地是"未知"。** 内网和非法 IP 判得出来（`内网IP` / `XX XX`），公网地址要接
-  一个地址库才有城市名，见 `app/infra/ipregion.py`。
+- **IPv6 地址的归属地是"未知"。** v4 的库跟着仓库走，IPv6 的那份 35MB 没进仓库，要认就自己
+  下载并配上 `IP_REGION_V6_XDB_PATH`，见 `app/infra/ipregion/`。
 - **登录、登出、注册三种事件只能靠 `msg` 分辨。** `status` 只有成功/失败两个值，跟着 RuoYi
   的表结构走。要按事件类型筛选得加一列。
 - **没有自动清理策略。** 除了管理端手工点"清空"，这张表只增不减，登录频繁的部署要自己加定时

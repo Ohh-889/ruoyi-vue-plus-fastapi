@@ -1598,6 +1598,15 @@ wheels = [
 ]
 
 [[package]]
+name = "py-ip2region"
+version = "3.0.4"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/60/b8/c8b934effe827e5d159b51912dc8366f5a490d7383943e982a801f5c3591/py_ip2region-3.0.4.tar.gz", hash = "sha256:a8b818ed502a17feb998bdcf7c7748466aff368bcc75592c443aedf4eb6987f7", size = 16794, upload-time = "2026-03-03T05:27:03.73Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/86/04/ef28263025ef08ec581875468f7ba08df6803fc729a0d464c3ad2161c1c7/py_ip2region-3.0.4-py3-none-any.whl", hash = "sha256:7668e3756bc941045cf317a2116fe8359b0a70d88cee326decb836caa14bd77d", size = 13287, upload-time = "2026-03-03T05:27:01.994Z" },
+]
+
+[[package]]
 name = "pycparser"
 version = "3.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1982,6 +1991,7 @@ dependencies = [
     { name = "fastapi" },
     { name = "httpx" },
     { name = "jinja2" },
+    { name = "py-ip2region" },
     { name = "pydantic-settings" },
     { name = "python-calamine" },
     { name = "python-multipart" },
@@ -2022,6 +2032,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.116.0" },
     { name = "httpx", specifier = ">=0.28.0" },
     { name = "jinja2", specifier = ">=3.1" },
+    { name = "py-ip2region", specifier = ">=3.0.4" },
     { name = "pydantic-settings", specifier = ">=2.10.0" },
     { name = "python-calamine", specifier = ">=0.8.2" },
     { name = "python-multipart", specifier = ">=0.0.32" },

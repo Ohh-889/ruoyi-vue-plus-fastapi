@@ -101,8 +101,9 @@ core 定义端口、外层实现，这本来就是依赖倒置该有的样子—
 
 ## 归属地在落库这一步才解析
 
-`oper_location` 由 `app/infra/ipregion.py` 算：非法 IP → `XX XX`，内网 → `内网IP`，公网 →
-查地址库（没接就是`未知`）。和 RuoYi 的 `AddressUtils.getRealAddressByIP()` 一样的三段判断。
+`oper_location` 由 `app/infra/ipregion/` 算：非法 IP → `XX XX`，内网 → `内网IP`，公网 →
+查地址库（v4 的库跟着仓库走，查不到才是`未知`）。和 RuoYi 的
+`AddressUtils.getRealAddressByIP()` 一样的三段判断。
 
 解析放在 sink 而不是采集端，有两个原因：core 不能 import infra；而且查库的开销落在后台
 消费协程上，不占请求。
@@ -126,8 +127,8 @@ core 定义端口、外层实现，这本来就是依赖倒置该有的样子—
 - **列表把 `operParam` / `jsonResult` 整列带出来。** 和 RuoYi 一样，前端的详情弹窗直接读这一
   行。两列各 4000 字符，一页 10 条最多 80KB。真嫌大就加一条只查详情的接口，别在列表里截断——
   截了排查问题时看到的是半截 JSON。
-- **公网 IP 的归属地是"未知"。** 内网和非法 IP 判得出来（`内网IP` / `XX XX`），公网地址要接
-  一个地址库才有城市名，见 `app/infra/ipregion.py`。
+- **IPv6 地址的归属地是"未知"。** v4 的库跟着仓库走，IPv6 的那份 35MB 没进仓库，要认就自己
+  下载并配上 `IP_REGION_V6_XDB_PATH`，见 `app/infra/ipregion/`。
 - **只能手动清。** 清空是人点出来的，没有按时间自动淘汰，写接口多的部署要自己加定时清理或
   分区。
 - **队列满会丢日志。** 这是刻意的：日志不能拖垮业务。真丢了会有 `logger.warning`，量大就把

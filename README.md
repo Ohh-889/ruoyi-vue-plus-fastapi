@@ -209,6 +209,10 @@ app/
 │   │   ├── quota.py           # 单号当日额度，对应 sms4j 的 account-max
 │   │   ├── tencent.py         # 腾讯云通道：TC3 签名 + 错误码翻译
 │   │   └── exceptions.py      # 四类短信异常和它们的 HTTP 映射
+│   ├── ipregion/              # IP → 归属地
+│   │   ├── ip_region.py       # 非法 / 内网 / 公网三段判断、地址库端口、全局单例
+│   │   ├── xdb.py             # ip2region 的 xdb 地址库
+│   │   └── data/              # 自带的 v4 库文件（11MB），更新做法见里面的 README
 │   ├── redis/                 # redis 设施：客户端 + 建在它上面的能力
 │   │   ├── client.py          # key 自动加前缀的 redis 客户端
 │   │   ├── keyspec.py         # 每个命令的 key 长在第几个参数上
@@ -537,9 +541,10 @@ async def create_user(payload: UserCreate) -> UserOut: ...
   文件只需要再写一个 `write()`。
 - **操作人类别由接口声明**：`operator_type=OperatorType.MOBILE`，默认 `MANAGE`。和 RuoYi 一样
   不去猜——同一个接口被 App 和后台都调时，猜出来的值会把这一列变成噪声。
-- **IP 归属地**由 `app/infra/ipregion.py` 算：非法 IP → `XX XX`，内网 → `内网IP`，公网查地址库。
-  **地址库不在仓库里**（RuoYi 打包了 11MB 的 ip2region xdb），实现一个 `RegionLookup` 端口再
-  `set_ip_region()` 装上即可，不接就是"未知"。
+- **IP 归属地**由 `app/infra/ipregion/` 算：非法 IP → `XX XX`，内网 → `内网IP`，公网查地址库。
+  用的是 ip2region 的 xdb，**库文件跟着仓库走**（和 RuoYi 一样），拉下来就有城市名，不用配。
+  更新库是把 `IP_REGION_V4_XDB_PATH` 指到新文件，不用发版；换别家的库是再实现一个
+  `RegionLookup`。IPv6 的库 35MB，没进仓库，不配的话 IPv6 地址是"未知"。
 - **"操作人"、"部门"和"租户"只有需要登录的接口才有。** 它们来自 `request.state.user`，由认证模块的
   `CurrentUserDep` 在解析令牌时挂上去；匿名接口（登录、发码）记不出人，租户落到 `000000`。
 - **认证接口（登录、登出、注册）不标 `@oper_log`**，它们进的是登录日志 `sys_logininfor`：

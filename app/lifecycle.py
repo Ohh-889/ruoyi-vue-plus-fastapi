@@ -18,6 +18,8 @@ from app.core.taskqueue import start_task_runners, stop_task_runners
 from app.core.taskqueue.runtime import INSTANCE_ID as TASK_INSTANCE_ID
 from app.infra.db import close_engine, get_engine, get_session_factory
 from app.infra.db.scoping import install_audit_filling, install_tenant_scoping
+from app.infra.ipregion import IpRegion, set_ip_region
+from app.infra.ipregion.xdb import BUNDLED_V4_XDB, Ip2RegionLookup
 from app.infra.mail import get_mailer
 from app.infra.oss import close_storage_factory
 from app.infra.realtime import close_realtime, start_realtime
@@ -47,6 +49,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # 同理：认不出的 SMS_PROVIDER、缺失的服务商凭据要在启动时炸而不是等第一条验证码
         get_sms_sender()
         stack.push_async_callback(close_sms_sender)
+
+        # IP 归属地库。默认用仓库自带的 v4 那份，配了路径才换；库文件不对在这里炸，不然
+        # 归属地会静悄悄地全变成"未知"。v6 的库没进仓库，不配就不装。
+        ip_lookup = Ip2RegionLookup(
+            v4_path=settings.ip_region_v4_xdb_path or str(BUNDLED_V4_XDB),
+            v6_path=settings.ip_region_v6_xdb_path or None,
+        )
+        # 先摘单例再撤映射：反过来的话，退出期间还在写的日志会撞上已经关掉的映射
+        stack.callback(ip_lookup.close)
+        set_ip_region(IpRegion(ip_lookup))
+        stack.callback(set_ip_region, None)
 
         # 对象存储客户端是按需建的（配置存在数据库里，启动时还不知道有几套），这里只登记
         # 关闭。不建的话，进程退出时那些 aiohttp 连接池会被 GC 抱怨"session 未关闭"。

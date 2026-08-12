@@ -4,7 +4,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.infra.db.mixins import DelFlag
-from app.modules.user.constants import Sex
+from app.modules.user.constants import PHONE_COLUMN_LENGTH, Sex
 from app.modules.user.exceptions import UserDisabled
 from app.modules.user.models import User
 from app.shared.enums import Status
@@ -126,6 +126,76 @@ def test_the_archived_email_stays_within_the_column(session: Session) -> None:
 
     assert len(user.email or "") == 50
     assert (user.email or "").endswith(f"#{user.id}")
+
+
+def test_two_tenants_can_use_the_same_phone(session: Session) -> None:
+    session.add_all(
+        [
+            make_user(tenant_id="000000", phonenumber="13800138000"),
+            make_user(tenant_id="000001", phonenumber="13800138000"),
+        ]
+    )
+    session.commit()
+
+    assert len(session.scalars(select(User)).all()) == 2
+
+
+def test_one_tenant_cannot_use_a_phone_twice(session: Session) -> None:
+    """手机号也是一条登录方式，重复了就没法确定短信验证码放谁进来。"""
+    session.add(make_user(username="alice", phonenumber="13800138000"))
+    session.commit()
+
+    session.add(make_user(username="bob", phonenumber="13800138000"))
+    with pytest.raises(IntegrityError):
+        session.commit()
+
+
+def test_any_number_of_accounts_may_leave_the_phone_empty(session: Session) -> None:
+    """没填号码的存 NULL，多行 NULL 在唯一性上互不冲突。"""
+    session.add_all([make_user(username="alice"), make_user(username="bob")])
+    session.commit()
+
+    assert len(session.scalars(select(User)).all()) == 2
+
+
+def test_the_phone_is_free_again_after_a_soft_delete(session: Session) -> None:
+    """不归档的话被删账号的号码永久占着索引，那个人重新入职就再也建不出来。"""
+    original = make_user(username="alice", phonenumber="13800138000")
+    session.add(original)
+    session.commit()
+    original.mark_deleted()
+    session.commit()
+
+    session.add(make_user(username="alice2", phonenumber="13800138000"))
+    session.commit()
+
+    assert sorted(user.phonenumber for user in session.scalars(select(User))) == [
+        "13800138000",
+        f"13800138000#{original.id}",
+    ]
+
+
+def test_deleting_an_account_without_a_phone_leaves_it_null(session: Session) -> None:
+    user = make_user()
+    session.add(user)
+    session.commit()
+
+    user.mark_deleted()
+    session.commit()
+
+    assert user.phonenumber is None
+
+
+def test_the_archived_phone_keeps_the_whole_number(session: Session) -> None:
+    """列宽 32 就是为这一条留的：id 取到 BIGINT 上限，号码也一位不少地留在归档值里。"""
+    user = make_user(id=9223372036854775807, phonenumber="13800138000")
+    session.add(user)
+    session.commit()
+
+    user.mark_deleted()
+
+    assert user.phonenumber == f"13800138000#{user.id}"
+    assert len(user.phonenumber) <= PHONE_COLUMN_LENGTH
 
 
 def test_a_soft_deleted_row_is_still_there(session: Session) -> None:

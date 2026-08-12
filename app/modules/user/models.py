@@ -17,6 +17,7 @@ from app.infra.db.mixins import SoftDeleteMixin
 from app.modules.user.constants import (
     ARCHIVED_NAME_SEPARATOR,
     EMAIL_MAX_LENGTH,
+    PHONE_COLUMN_LENGTH,
     SUPER_ADMIN_ID,
     USER_TYPE_SYSTEM,
     USERNAME_MAX_LENGTH,
@@ -38,6 +39,8 @@ class User(SoftDeleteMixin, TenantBase):
         # 邮箱是一条登录方式，重复了就没法确定登进哪个账号。没绑邮箱的存 NULL，多行 NULL 在
         # 唯一性上互不冲突，所以这个约束只约束真填了的那些行。
         UniqueConstraint("tenant_id", "email", name="uq_sys_user_tenant_id_email"),
+        # 手机号同理，短信验证码登录认的就是它。RuoYi 的表结构上没有这条。
+        UniqueConstraint("tenant_id", "phonenumber", name="uq_sys_user_tenant_id_phonenumber"),
         # 列表查询的固定条件就是这两个。del_flag 单独建索引没用（只有两个值），挂在
         # tenant_id 后面才有意义；最左前缀顺带覆盖了"只按租户查"。
         Index("ix_sys_user_tenant_id_del_flag", "tenant_id", "del_flag"),
@@ -66,10 +69,10 @@ class User(SoftDeleteMixin, TenantBase):
         server_default=USER_TYPE_SYSTEM,
         comment="用户类型（sys_user系统用户）",
     )
-    # 没填留 NULL，不是 RuoYi DDL 里的空串。除了"查没填的用户要写两个条件"，空串还会撞上
-    # 唯一约束：两个人都没填邮箱，第二行就插不进去。落库前的归一在 core/emailaddr.py。
+    # 两列没填都留 NULL，不是 RuoYi DDL 里的空串。除了"查没填的用户要写两个条件"，空串还会
+    # 撞上唯一约束：两个人都没填邮箱，第二行就插不进去。落库前的归一在 core/emailaddr.py。
     email: Mapped[str | None] = mapped_column(String(EMAIL_MAX_LENGTH), comment="用户邮箱")
-    phonenumber: Mapped[str | None] = mapped_column(String(11), comment="手机号码")
+    phonenumber: Mapped[str | None] = mapped_column(String(PHONE_COLUMN_LENGTH), comment="手机号码")
     # 默认"未知"，RuoYi DDL 里默认的是"男"。没填过就算成男性会一路错进统计报表。
     sex: Mapped[str] = mapped_column(
         String(1),
@@ -113,13 +116,14 @@ class User(SoftDeleteMixin, TenantBase):
             raise UserDisabled(self.username)
 
     def mark_deleted(self) -> None:
-        """标记删除，同时把账号名和邮箱归档成 `原值#<id>`。调用前这一行必须已经落库。
+        """标记删除，同时把账号名、邮箱、手机号归档成 `原值#<id>`。调用前这一行必须已经落库。
 
-        不归档的话这两个值永久占着各自的唯一索引，删掉 alice 之后再建一个 alice 会撞 1062，
+        不归档的话这三个值永久占着各自的唯一索引，删掉 alice 之后再建一个 alice 会撞 1062，
         而冲突的那行业务查询看不见。MySQL 没有部分唯一索引，绕不过去。
 
-        归档后的邮箱不再是个能收信的地址，这是可以的：已删除的行不参与任何按邮箱的查询，
-        这一列在它身上只剩"占位"一个作用，留着原值是为了追溯时还认得出人。
+        归档后的邮箱不再是个能收信的地址，手机号也不再是个能收短信的号码，这是可以的：
+        已删除的行不参与任何按邮箱或号码的查询，这两列在它身上只剩"占位"一个作用，留着原值
+        是为了追溯时还认得出人。手机号的列宽因此比 11 位宽（`PHONE_COLUMN_LENGTH`）。
 
         归档值靠 id 保证不重复，账号名那份还额外要求注册时禁掉了 ARCHIVED_NAME_SEPARATOR。
         """
@@ -128,6 +132,8 @@ class User(SoftDeleteMixin, TenantBase):
         self.username = _archived(self.username, suffix, USERNAME_MAX_LENGTH)
         if self.email is not None:
             self.email = _archived(self.email, suffix, EMAIL_MAX_LENGTH)
+        if self.phonenumber is not None:
+            self.phonenumber = _archived(self.phonenumber, suffix, PHONE_COLUMN_LENGTH)
 
 
 class UserPost(Base):

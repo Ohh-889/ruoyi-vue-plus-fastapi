@@ -90,17 +90,13 @@ class UserRepository:
     async def find_by_phone(self, tenant_id: str, phone: str) -> User | None:
         """手机验证码登录用，按租户内的手机号取整行，找不到返回 None。
 
-        手机号列上没有唯一约束（RuoYi 的表结构就没有），同一个号码可能有多行，取第一行，
-        代价是撞号码时登进哪个账号不确定。邮箱那条路已经用唯一索引堵上了，这条还没有。
+        最多命中一行：(tenant_id, phonenumber) 上有唯一索引（RuoYi 的表结构没有这条），
+        而软删除会把号码一起归档，占着索引的那些行匹配不上真实号码。
         """
-        stmt = (
-            select(User)
-            .where(
-                User.tenant_id == tenant_id,
-                User.phonenumber == phone,
-                User.del_flag == DelFlag.EXISTS,
-            )
-            .limit(1)
+        stmt = select(User).where(
+            User.tenant_id == tenant_id,
+            User.phonenumber == phone,
+            User.del_flag == DelFlag.EXISTS,
         )
         return await self._session.scalar(stmt)
 

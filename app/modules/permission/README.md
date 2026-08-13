@@ -169,24 +169,3 @@ class PostPerm(StrEnum):
 
 不写字面量：同一个码同时存在于代码、`sys_menu.perms`、前端三处，字面量意味着改一处另外两处
 静默失配，症状是按钮永远点不动而没有任何报错。
-
-### 已知缺口
-
-代码里的码和 `sys_menu.perms` 还没有对账。`require_perm` 已经把码贴在依赖函数的
-`__perm_codes__` 上（`require_role` 对应 `__role_keys__`），剩下的是拿扫出来的码和迁移种子
-数据做双向 diff：代码有种子无 = 死码（该失败），种子有代码无 = 还没接进接口（警告）。
-
-扫的时候**要递归**。FastAPI 0.140 起 `include_router` 是惰性的，`app.routes` 里躺着的是
-`_IncludedRouter` 而不是展开的 `APIRoute`，直接遍历一条都取不到：
-
-```python
-def walk(routes):
-    for route in routes:
-        if isinstance(route, APIRoute):
-            yield route
-        elif (inner := getattr(route, "original_router", None)) is not None:
-            yield from walk(inner.routes)
-```
-
-这段的可用性由 `tests/modules/permission/test_route_scan.py` 盯着，升级 FastAPI 把内部结构
-换掉时会当场红掉，而不是等对账脚本某天悄悄扫出 0 条。

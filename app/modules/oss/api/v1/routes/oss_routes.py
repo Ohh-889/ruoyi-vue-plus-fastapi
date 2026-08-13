@@ -22,7 +22,6 @@ from app.core.operlog import BusinessType, OperLogRoute, oper_log
 from app.core.pagination import Page
 from app.core.response import R
 from app.modules.auth.dependencies import require_perm
-from app.modules.oss.api.deps import OssServiceDep
 from app.modules.oss.api.v1.schemas import (
     OssConfirmRequest,
     OssListQuery,
@@ -32,6 +31,7 @@ from app.modules.oss.api.v1.schemas import (
     OssUploadResponse,
 )
 from app.modules.oss.constants import OssPerm
+from app.modules.oss.dependencies import OssServiceDep
 from app.modules.oss.service import UploadCommand
 
 router = APIRouter(prefix="/resource/oss", tags=["resource-oss"], route_class=OperLogRoute)

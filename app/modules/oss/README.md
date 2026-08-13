@@ -9,9 +9,12 @@ HTTP 接口两组，前缀分别是 `/resource/oss` 和 `/resource/oss/config`�
 （`system:oss:*` 和 `system:ossConfig:*`）。**配置那组管的是 AccessKey 和 SecretKey，别跟文件
 那组一起发给同一个角色。**
 
-模块内的用例入口是 `service.py` 的 `OssService` 和 `OssConfigService`。目前没有别的模块调用
-oss，所以没有模块根 `dependencies.py` —— 哪天用户头像、公告附件要拿文件，把 `api/deps.py`
-里的装配整个搬到 `dependencies.py` 就行。
+模块内的用例入口是 `service.py` 的 `OssService` 和 `OssConfigService`。**别的模块要存文件，从
+模块根 `dependencies.py` 拿 `OssServiceDep`**（user 模块的个人中心换头像就是这么接的）。存储
+配置那条只有本模块的路由用，装配留在 `api/deps.py`。
+
+跨模块拿到的是不卡权限的用例入口：`system:oss:upload` 挂在本模块的路由上，别的模块该不该要求
+它，由那条业务自己判——换自己的头像显然不该要。
 
 ## 业务规则在哪
 

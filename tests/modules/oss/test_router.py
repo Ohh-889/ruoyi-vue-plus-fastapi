@@ -12,9 +12,10 @@ from app.core.operlog import OperLogRoute
 from app.core.pagination import PageResult, PageWindow
 from app.infra.oss import ObjectStream
 from app.main import app
-from app.modules.oss.api.deps import get_oss_config_service, get_oss_service
+from app.modules.oss.api.deps import get_oss_config_service
 from app.modules.oss.api.v1.routes import router as oss_router
 from app.modules.oss.constants import ConfigStatus
+from app.modules.oss.dependencies import get_oss_service
 from app.modules.oss.exceptions import OssNotFound
 from app.modules.oss.listing import OssConfigCriteria, OssCriteria
 from app.modules.oss.service import (

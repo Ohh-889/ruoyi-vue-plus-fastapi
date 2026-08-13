@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.sensitive import Sensitive, Strategy
 from app.core.serialization import format_datetime, serialize_long
+from app.core.translation import Translated, TransType
 from app.modules.user.constants import UserPerm
 from app.modules.user.listing import UserListItem
 
@@ -35,7 +36,9 @@ class AuthUserResponse(BaseModel):
     email: Annotated[str, Sensitive(Strategy.EMAIL, perms=[UserPerm.EDIT])]
     phonenumber: Annotated[str, Sensitive(Strategy.PHONE, perms=[UserPerm.EDIT])]
     sex: str
-    avatar: int | str | None = None
+    # 和 user 模块那份列表同一套翻译声明，对照表由本模块那两条路由自己备（那边走的是
+    # `UserService.list_users`，不过 user 模块的加载器）。
+    avatar: Annotated[int | None, Translated(TransType.OSS_ID_TO_URL)] = None
     status: str
     login_ip: str | None = Field(None, alias="loginIp")
     login_date: str | None = Field(None, alias="loginDate")
@@ -59,7 +62,7 @@ class AuthUserResponse(BaseModel):
             email=item.email or "",
             phonenumber=item.phone or "",
             sex=item.sex,
-            avatar=serialize_long(item.avatar),
+            avatar=item.avatar,
             status=item.status,
             login_ip=item.login_ip,
             login_date=format_datetime(item.login_date),

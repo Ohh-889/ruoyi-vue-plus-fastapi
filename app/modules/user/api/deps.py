@@ -76,9 +76,9 @@ UserProfileServiceDep = Annotated[UserProfileService, Depends(get_user_profile_s
 
 
 def get_user_binding_loader(
-    users: UserServiceDep, roles: RoleServiceDep, posts: PostServiceDep
+    users: UserServiceDep, roles: RoleServiceDep, posts: PostServiceDep, oss: OssServiceDep
 ) -> UserBindingLoader:
-    return UserBindingLoader(users, roles, posts)
+    return UserBindingLoader(users, roles, posts, oss)
 
 
 UserBindingLoaderDep = Annotated[UserBindingLoader, Depends(get_user_binding_loader)]

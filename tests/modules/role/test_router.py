@@ -3,7 +3,7 @@
 字段名和路径是和前端的契约，这个文件盯的就是它们别被改掉。
 """
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from datetime import datetime
 
 import pytest
@@ -13,6 +13,7 @@ from app.core.pagination import PageResult, PageWindow, SortDirection, SortItem
 from app.main import app
 from app.modules.auth.dependencies import get_current_session
 from app.modules.dept.service import DeptTreeNode
+from app.modules.oss.dependencies import get_oss_service
 from app.modules.role.api.deps import get_role_admin_service, get_role_service
 from app.modules.role.constants import DataScope
 from app.modules.role.exceptions import RoleNotFound
@@ -43,7 +44,7 @@ def a_view(role_id: int = 2, **overrides: object) -> RoleView:
     return RoleView(**fields)  # type: ignore[arg-type]
 
 
-def a_user_item(user_id: int = 7) -> UserListItem:
+def a_user_item(user_id: int = 7, *, avatar: int | None = None) -> UserListItem:
     return UserListItem(
         id=user_id,
         tenant_id="000000",
@@ -54,7 +55,7 @@ def a_user_item(user_id: int = 7) -> UserListItem:
         email="alice@example.com",
         phone="13800000000",
         sex="0",
-        avatar=None,
+        avatar=avatar,
         status=Status.NORMAL,
         login_ip=None,
         login_date=None,
@@ -148,13 +149,26 @@ class FakeUserService:
     def __init__(self) -> None:
         self.filters: list[UserListFilter] = []
         self.windows: list[PageWindow] = []
+        # 穿梭框回的那一行。要验头像怎么出去的用例自己换掉它。
+        self.item = a_user_item()
 
     async def list_users(
         self, criteria: UserListFilter, window: PageWindow
     ) -> PageResult[UserListItem]:
         self.filters.append(criteria)
         self.windows.append(window)
-        return PageResult(records=[a_user_item()], total=1)
+        return PageResult(records=[self.item], total=1)
+
+
+class FakeOssService:
+    """文件库的替身。把头像 id 换成地址只用得到这一个方法。"""
+
+    def __init__(self) -> None:
+        self.asked: list[list[int]] = []
+
+    async def urls_of(self, oss_ids: Collection[int]) -> dict[int, str]:
+        self.asked.append(sorted(oss_ids))
+        return {oss_id: f"https://cdn.test/{oss_id}.png" for oss_id in oss_ids}
 
 
 class Session:
@@ -185,6 +199,16 @@ def admin() -> Iterator[FakeRoleAdminService]:
 
     app.dependency_overrides.pop(get_role_admin_service, None)
     app.dependency_overrides.pop(get_current_session, None)
+
+
+@pytest.fixture
+def files() -> Iterator[FakeOssService]:
+    service = FakeOssService()
+    app.dependency_overrides[get_oss_service] = lambda: service
+
+    yield service
+
+    app.dependency_overrides.pop(get_oss_service, None)
 
 
 @pytest.fixture
@@ -468,6 +492,19 @@ def test_the_allocated_list_asks_for_the_users_inside_the_role(
     assert users.filters[0].username == "ali"
     assert users.filters[0].phone == "138"
     assert response.json()["data"]["records"][0]["userName"] == "alice"
+
+
+def test_the_transfer_box_shows_the_avatar_as_an_address(
+    client: TestClient, v1_prefix: str, users: FakeUserService, files: FakeOssService
+) -> None:
+    """这两条不过 user 模块的加载器，地址得本模块自己备，漏了这一页就 500。"""
+    users.item = a_user_item(avatar=901)
+
+    response = client.get(f"{v1_prefix}/system/role/authUser/allocatedList", params={"roleId": 2})
+
+    assert response.status_code == 200
+    assert response.json()["data"]["records"][0]["avatar"] == "https://cdn.test/901.png"
+    assert files.asked == [[901]]
 
 
 def test_the_unallocated_list_asks_for_the_users_outside_the_role(

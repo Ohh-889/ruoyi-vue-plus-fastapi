@@ -508,6 +508,54 @@ class UserResponse(BaseModel):
 和 `core/redact.py` 分工：那边按 key 名判断，管日志和操作日志落库的请求体，与调用者无关；
 这边按字段声明判断，管给调用者看的响应体。
 
+## 响应字段翻译
+
+库里存的是 id，前端要的是那个 id 对应的东西。用户头像就是这种：`sys_user.avatar` 存文件
+记录的 id，前端要的是能塞进 `<img src>` 的地址。对应 RuoYi 的 `@Translation`。
+
+```python
+from typing import Annotated
+
+from app.core.translation import TransType, Translated
+
+
+class UserResponse(BaseModel):
+    avatar: Annotated[int | None, Translated(TransType.OSS_ID_TO_URL)] = None
+```
+
+```python
+# 路由或它调用的加载器里，返回响应之前把这一页的对照表备好
+provide_translations(TransType.OSS_ID_TO_URL, await oss.urls_of(avatar_ids))
+```
+
+**取数不在这一层。** 序列化发生在 endpoint 返回之后，而 pydantic 的序列化函数不能 await，
+走到翻译这一步已经没机会查库了。所以对照表必须由调用方提前备好，这一层只负责换。好处是
+一页几十行一次查完，逐行翻译会是几十次往返。
+
+三条规则：
+
+- **没备表就抛。** 漏备的表现会是所有人的头像凭空消失，而没有一处报错，前端只当这批人都
+  没设过头像。抛出来的是 pydantic 包了一层的 `PydanticSerializationError`，原始那句
+  `UntranslatedFieldError: 这次调用没备 … 的对照表` 在它的消息里。
+- **备了表、但表里没有那条 id，给 null。** 文件删了、引用它的那行还在，那一行就是"没有"。
+  这两种情况分开，才能把"路由漏了备"和"东西被删了"区分开。
+- **同一种翻译备两次是合并不是替换。** 一次响应里可能有两批 id 分头取，后备的顶掉先备的
+  话，先那批字段会变成翻不出来。
+
+谁负责备表：
+
+- **user 模块**在 `api/binding.py` 的 `UserBindingLoader` 里备。每条回用户的接口都要先过
+  这个加载器，备在那里就没有"漏调"这回事；搬到路由上就是八处要记得。
+- **role 模块**的授权穿梭框那两条自己备（`api/v1/routes.py` 的 `provide_avatar_urls`），
+  它们走的是 `UserService.list_users`，不经过上面那个加载器。
+
+新加一种翻译：在 `TransType` 里加一个成员，字段上标一次，然后在能拿到全部 id 的那一层
+备表。翻译结果的类型固定是 `str | None`，声明只能标在 `int` / `int | None` 上。
+
+它只挂序列化，入站校验一行不改——收进来的仍然是那个 id，翻译结果不会被写回库里。和
+`core/sensitive.py` 的分工：两边都在序列化那一刻改写输出，那边按调用者的身份决定给不给，
+这边按对照表决定给什么。
+
 ## 操作日志
 
 给会改变状态的接口自动记录"谁在什么时候干了什么"：操作人、IP、入参、返回值、耗时、异常。

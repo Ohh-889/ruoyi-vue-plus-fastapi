@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from http import HTTPStatus
 from typing import Annotated
 
@@ -21,7 +22,10 @@ from app.core.excel import XLSX_MEDIA_TYPE, open_workbook, xlsx_response
 from app.core.operlog import BusinessType, OperLogRoute, oper_log
 from app.core.pagination import Page
 from app.core.response import R
+from app.core.translation import TransType, provide_translations
 from app.modules.auth.dependencies import CurrentUserDep, require_perm
+from app.modules.oss.dependencies import OssServiceDep
+from app.modules.oss.service import OssService
 from app.modules.role.api.deps import (
     RoleAdminServiceDep,
     RoleLabelsDep,
@@ -45,6 +49,7 @@ from app.modules.role.api.v1.schemas import (
 )
 from app.modules.role.constants import RolePerm
 from app.modules.user.dependencies import UserServiceDep
+from app.modules.user.listing import UserListItem
 
 router = APIRouter(prefix="/system/role", tags=["system-role"], route_class=OperLogRoute)
 
@@ -57,6 +62,16 @@ RoleIdPath = Annotated[int, Path(gt=0, description="角色ID")]
 def parse_role_ids(raw: str) -> list[int]:
     """把路径上的 `1,2,3` 解析成 id 列表。格式由上面那个正则先卡过一道。"""
     return [int(part) for part in raw.split(",")]
+
+
+async def provide_avatar_urls(oss: OssService, items: Sequence[UserListItem]) -> None:
+    """备好这一页人的头像地址，`AuthUserResponse.avatar` 上的翻译声明要用。
+
+    穿梭框那两条走的是 `UserService.list_users`，不经过 user 模块那个加载器，所以这里自己
+    备一次。一个头像都没有也要备一张空表，理由见 `core/translation.py`。
+    """
+    avatar_ids = {item.avatar for item in items if item.avatar is not None}
+    provide_translations(TransType.OSS_ID_TO_URL, await oss.urls_of(avatar_ids))
 
 
 # 查询接口不标 @oper_log
@@ -101,9 +116,11 @@ async def option_select(
 async def allocated_list(
     query: Annotated[AuthUserQuery, Query()],
     users: UserServiceDep,
+    oss: OssServiceDep,
 ) -> R[Page[AuthUserResponse]]:
     """挂着这个角色的人。`sys_user_role` 在 user 模块，列表由它的用例查。"""
     result = await users.list_users(query.to_allocated_filter(), query.to_window())
+    await provide_avatar_urls(oss, result.records)
     return R.ok(Page.from_result(result.map(AuthUserResponse.from_item), query=query))
 
 
@@ -117,9 +134,11 @@ async def allocated_list(
 async def unallocated_list(
     query: Annotated[AuthUserQuery, Query()],
     users: UserServiceDep,
+    oss: OssServiceDep,
 ) -> R[Page[AuthUserResponse]]:
     """还没挂这个角色的人，给授权穿梭框用。"""
     result = await users.list_users(query.to_unallocated_filter(), query.to_window())
+    await provide_avatar_urls(oss, result.records)
     return R.ok(Page.from_result(result.map(AuthUserResponse.from_item), query=query))
 
 

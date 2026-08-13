@@ -115,6 +115,10 @@ SysRoleVo 上那几个 `@ExcelProperty`，两边导出的文件对得上；`flag
 两边回的是同一批人的同一批字段，只在 user 那边标等于留了个从角色授权页绕过去看明文的口子。
 规则见根 `README.md` 的"响应字段脱敏"。
 
+同一条理由，`avatar` 上标的翻译声明也和 user 那份一样，回出去的是访问地址不是文件 id。**对照表
+得这两条路由自己备**（`api/v1/routes.py` 的 `provide_avatar_urls`）：它们走的是
+`UserService.list_users`，不过 user 模块那个加载器，漏备的话设了头像的人那一行序列化就抛。
+
 ## 和 RuoYi 的差异
 
 - **失败不走 `R.fail` + HTTP 200。** RuoYi 的重名、已分配这类错误回的是 200 加一个 `fail` 信

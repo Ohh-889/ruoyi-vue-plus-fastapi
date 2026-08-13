@@ -275,6 +275,16 @@ class OssService:
         """
         return await self._views(await self._repository.find_by_ids(oss_ids))
 
+    async def urls_of(self, oss_ids: Collection[int]) -> dict[int, str]:
+        """这批文件各自的访问地址，按文件 id 索引。
+
+        别的模块把自己表里存的文件 id 显示成图片或链接时用它（用户头像就是），一页一次问完。
+        查不到的 id 不出现在结果里：文件删了、引用它的那一行还在，那一行显示成"没有"。
+        """
+        if not oss_ids:
+            return {}
+        return {view.id: view.url for view in await self.list_by_ids(sorted(set(oss_ids)))}
+
     async def get(self, oss_id: int) -> OssView:
         """按 id 取一条文件记录，没有就抛 `OssNotFound`。"""
         return await self._single_view(await self._require(oss_id))

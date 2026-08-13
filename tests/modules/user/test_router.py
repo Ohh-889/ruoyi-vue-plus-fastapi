@@ -14,6 +14,7 @@ from app.core.pagination import PageResult, PageWindow
 from app.main import app
 from app.modules.auth.dependencies import get_current_session
 from app.modules.menu.dependencies import get_menu_service
+from app.modules.oss.dependencies import get_oss_service
 from app.modules.post.api.deps import get_post_service
 from app.modules.post.service import PostView
 from app.modules.role.api.deps import get_role_service
@@ -236,6 +237,17 @@ class FakePostService:
         return [a_post(post_id) for post_id in sorted(post_ids)]
 
 
+class FakeOssService:
+    """文件库的替身。把头像 id 换成地址只用得到这一个方法。"""
+
+    def __init__(self) -> None:
+        self.asked: list[list[int]] = []
+
+    async def urls_of(self, oss_ids: Collection[int]) -> dict[int, str]:
+        self.asked.append(sorted(oss_ids))
+        return {oss_id: f"https://cdn.test/{oss_id}.png" for oss_id in oss_ids}
+
+
 class FakeMenuService:
     def __init__(self) -> None:
         self.asked: list[tuple[int, bool]] = []
@@ -294,6 +306,16 @@ def posts() -> Iterator[FakePostService]:
     yield service
 
     app.dependency_overrides.pop(get_post_service, None)
+
+
+@pytest.fixture
+def files() -> Iterator[FakeOssService]:
+    service = FakeOssService()
+    app.dependency_overrides[get_oss_service] = lambda: service
+
+    yield service
+
+    app.dependency_overrides.pop(get_oss_service, None)
 
 
 def test_the_list_uses_ruoyi_filters_and_returns_the_shared_page_shape(
@@ -363,13 +385,29 @@ def test_the_list_uses_ruoyi_filters_and_returns_the_shared_page_shape(
 
 def test_the_list_serializes_unsafe_java_longs_as_strings() -> None:
     response = UserResponse.from_item(
-        replace(a_user_item(), id=9_007_199_254_740_991, avatar=9_007_199_254_740_993),
+        replace(a_user_item(), id=9_007_199_254_740_991),
         UserBinding(role_ids=[9_007_199_254_740_993], post_ids=[4]),
     )
 
     assert response.user_id == "9007199254740991"
-    assert response.avatar == "9007199254740993"
     assert response.role_ids == ["9007199254740993"]
+
+
+def test_the_list_shows_the_avatar_as_an_address_not_a_file_id(
+    client: TestClient,
+    v1_prefix: str,
+    users: FakeUserService,
+    roles: FakeRoleService,
+    posts: FakePostService,
+    files: FakeOssService,
+) -> None:
+    """前端拿到就能塞进 img，不用再打一次文件接口。地址一页问一次，不是一行一次。"""
+    users.item = replace(a_user_item(), avatar=901)
+
+    response = client.get(f"{v1_prefix}/system/user/list")
+
+    assert response.json()["data"]["records"][0]["avatar"] == "https://cdn.test/901.png"
+    assert files.asked == [[901]]
 
 
 def test_the_list_rejects_an_invalid_id_list(

@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.sensitive import Sensitive, Strategy
 from app.core.serialization import format_datetime, serialize_long
+from app.core.translation import Translated, TransType
 from app.modules.user.api.binding import UserBinding
 from app.modules.user.api.v1.schemas.post_response import PostResponse
 from app.modules.user.api.v1.schemas.role_response import RoleResponse
@@ -41,7 +42,9 @@ class UserResponse(BaseModel):
     email: Annotated[str, Sensitive(Strategy.EMAIL, perms=[UserPerm.EDIT])]
     phonenumber: Annotated[str, Sensitive(Strategy.PHONE, perms=[UserPerm.EDIT])]
     sex: str
-    avatar: int | str | None = None
+    # 库里存的是文件 id，回出去的是访问地址（RuoYi 用 `@Translation(OSS_ID_TO_URL)` 做同一件
+    # 事）。对照表由 `UserBindingLoader` 一页一次备好，没备过序列化就抛。
+    avatar: Annotated[int | None, Translated(TransType.OSS_ID_TO_URL)] = None
     status: str
     login_ip: str | None = Field(None, alias="loginIp")
     login_date: str | None = Field(None, alias="loginDate")
@@ -70,7 +73,7 @@ class UserResponse(BaseModel):
             email=item.email or "",
             phonenumber=item.phone or "",
             sex=item.sex,
-            avatar=serialize_long(item.avatar),
+            avatar=item.avatar,
             status=item.status,
             login_ip=item.login_ip,
             login_date=format_datetime(item.login_date),

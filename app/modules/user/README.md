@@ -164,6 +164,12 @@ Controller。**个人中心那一份必须先 include**，否则 `/system/user/p
 `UserService`（文件列表要把上传人 id 显示成账号名），用例直接 import 它就成环了。那条路要求的
 是 `system:oss:upload`，个人中心这条一个权限码都不卡：换的是自己的头像。
 
+**回出去的 `avatar` 是访问地址，不是那个 id**（对齐 RuoYi 的 `@Translation(OSS_ID_TO_URL)`，
+机制见根 `README.md` 的"响应字段翻译"）。地址由 `api/binding.py` 的 `UserBindingLoader` 一页
+一次问 oss 备好，`UserResponse.avatar` 上标一次翻译声明。**新写回用户的接口必须过这个加载器**
+—— 不过的话，凡是设了头像的人那一行序列化会直接抛。库里存的仍然是 id：私有桶的地址每次现签，
+存下来的那条几分钟后就打不开。
+
 **密码的两种形式都不出这个模块**：明文只到 `verify_credentials` / `hash_password` 为止，
 哈希只到 `repository` 为止，调用方拿到的是 `AuthenticatedUser`（id / tenant_id / username /
 nickname）。给出去实体的话，调用方迟早会自己读 `user.password` 或自己判 `status`，那两条规则
@@ -337,9 +343,6 @@ service 是每请求一个，所以生命周期正好是一次导入。修完之
 
 - **换头像不删旧的那个文件**（RuoYi 也不删）。换一次桶里多一条没人引用的记录，只占空间。
 - **头像只按后缀判，不看内容**。改名成 `.png` 的文件照样传得上去；这一条挡的是误传。
-- **回给前端的 `avatar` 是文件 id，不是地址**（`GET /profile`、用户列表都一样）。RuoYi 用
-  `@Translation(OSS_ID_TO_URL)` 在序列化时换成 URL，本项目还没有那一层，前端拿 id 去
-  `/resource/oss/listByIds` 换。刚换完头像那次是例外，`POST /profile/avatar` 直接回 `imgUrl`。
 - `dept_id` / `avatar` 没有外键，`sys_dept` 和 `sys_oss` 分属别的上下文，跨上下文不拉外键。
 - `tenant_id` 没有指向 `sys_tenant` 的外键，那张表还没建。默认值 `'000000'` 是 RuoYi 的默认租户。
 - `fe995a5c583b_seed_initial_users.py` 显式初始化 id=1 的超级管理员和两个数据权限测试账号；

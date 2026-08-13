@@ -33,7 +33,7 @@ x-app: &app
 
 services:
   mysql:
-    image: mysql:8.4
+    image: mysql:9.7
     # MySQL 的 utf8 只有 3 字节，存 emoji 会直接报错。这两个参数同时决定 MYSQL_DATABASE
     # 自动建出来的那个库用什么字符集，建完再改就晚了。
     command:
@@ -64,7 +64,7 @@ services:
     restart: unless-stopped
 
   redis:
-    image: redis:7-alpine
+    image: redis:alpine
     # 会话、验证码、限流计数、雪花机器号都在 redis 里，丢了等于全员掉线并且重新发号。
     # appendonly 每秒刷一次盘，重启最多丢一秒。
     command: ["redis-server", "--appendonly", "yes"]

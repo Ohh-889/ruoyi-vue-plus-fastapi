@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.security import hash_password, verify_password
 from app.modules.user.constants import SUPER_ADMIN_ID, Sex
 from app.modules.user.exceptions import (
+    AvatarTypeRejected,
     EmailTaken,
     OldPasswordMismatch,
     PasswordUnchanged,
@@ -19,11 +20,12 @@ from app.modules.user.exceptions import (
     SessionUserGone,
 )
 from app.modules.user.models import User
+from app.modules.user.ports import AvatarUpload
 from app.modules.user.repository import UserRepository
 from app.modules.user.service import ProfileDraft, UserProfileService
 from app.shared.enums import Status
 
-from .conftest import make_user
+from .conftest import StubAvatarStore, make_user
 
 OLD_PASSWORD = "old-s3cret"
 NEW_PASSWORD = "new-s3cret"
@@ -179,3 +181,73 @@ async def test_an_account_that_never_had_a_password_cannot_claim_it_with_a_blank
 
     with pytest.raises(OldPasswordMismatch):
         await profile_service.change_password(user.id, old_password="", new_password=NEW_PASSWORD)
+
+
+class FakeSource:
+    """`ports.Readable` 的替身。替身存储不会真的去读，内容是什么都行。"""
+
+    async def read(self, size: int = -1) -> bytes:
+        return b"png-bytes"
+
+
+def an_avatar(original_name: str = "me.png") -> AvatarUpload:
+    return AvatarUpload(
+        original_name=original_name, content_type="image/png", size=1024, source=FakeSource()
+    )
+
+
+async def test_changing_the_avatar_stores_the_file_id_not_the_url(
+    profile_service: UserProfileService, async_session: AsyncSession, avatars: StubAvatarStore
+) -> None:
+    """URL 是私有桶现签的，落库的那条几分钟后就打不开了。"""
+    user = await a_user(async_session)
+
+    stored = await profile_service.change_avatar(user.id, an_avatar())
+
+    assert stored.url == f"https://cdn.test/{stored.id}.png"
+    reloaded = await UserRepository(async_session).find_by_id(user.id)
+    assert reloaded is not None
+    assert reloaded.avatar == stored.id
+
+
+@pytest.mark.parametrize("original_name", ["me.PNG", "me.JPEG"])
+async def test_the_extension_is_matched_case_insensitively(
+    profile_service: UserProfileService,
+    async_session: AsyncSession,
+    avatars: StubAvatarStore,
+    original_name: str,
+) -> None:
+    """手机相册导出的文件名常是大写后缀，按大小写卡等于把这批人挡在外面。"""
+    user = await a_user(async_session)
+
+    await profile_service.change_avatar(user.id, an_avatar(original_name))
+
+    assert len(avatars.saved) == 1
+
+
+@pytest.mark.parametrize("original_name", ["me.svg", "me.png.exe", "me", "me."])
+async def test_a_file_that_is_not_an_image_never_reaches_the_store(
+    profile_service: UserProfileService,
+    async_session: AsyncSession,
+    avatars: StubAvatarStore,
+    original_name: str,
+) -> None:
+    """判在传桶之前：先传后判的话，被拒的那个文件已经在桶里了。"""
+    user = await a_user(async_session)
+
+    with pytest.raises(AvatarTypeRejected):
+        await profile_service.change_avatar(user.id, an_avatar(original_name))
+
+    assert avatars.saved == []
+    reloaded = await UserRepository(async_session).find_by_id(user.id)
+    assert reloaded is not None
+    assert reloaded.avatar is None
+
+
+async def test_changing_the_avatar_of_a_deleted_account_asks_for_a_new_login(
+    profile_service: UserProfileService, avatars: StubAvatarStore
+) -> None:
+    with pytest.raises(SessionUserGone):
+        await profile_service.change_avatar(4040, an_avatar())
+
+    assert avatars.saved == []

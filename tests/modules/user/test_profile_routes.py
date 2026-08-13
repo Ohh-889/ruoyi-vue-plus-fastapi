@@ -24,8 +24,13 @@ from app.modules.role.service import RoleView
 from app.modules.user.api.deps import get_user_profile_service
 from app.modules.user.constants import Sex
 from app.modules.user.dependencies import get_user_service
-from app.modules.user.exceptions import OldPasswordMismatch, PasswordUnchanged
+from app.modules.user.exceptions import (
+    AvatarTypeRejected,
+    OldPasswordMismatch,
+    PasswordUnchanged,
+)
 from app.modules.user.listing import UserListItem
+from app.modules.user.ports import AvatarUpload, StoredAvatar
 from app.modules.user.service import ProfileDraft, UserBindings
 from app.shared.enums import Status
 from tests.conftest import grant
@@ -103,6 +108,7 @@ class FakeProfileService:
     def __init__(self) -> None:
         self.updated: list[tuple[int, ProfileDraft]] = []
         self.passwords: list[tuple[int, str, str]] = []
+        self.avatars: list[tuple[int, AvatarUpload]] = []
         self.refusal: Exception | None = None
 
     async def update(self, user_id: int, draft: ProfileDraft) -> UserListItem:
@@ -113,6 +119,12 @@ class FakeProfileService:
         self.passwords.append((user_id, old_password, new_password))
         if self.refusal is not None:
             raise self.refusal
+
+    async def change_avatar(self, user_id: int, upload: AvatarUpload) -> StoredAvatar:
+        self.avatars.append((user_id, upload))
+        if self.refusal is not None:
+            raise self.refusal
+        return StoredAvatar(id=901, url="https://cdn.test/901.png")
 
 
 class FakeRoleService:
@@ -321,6 +333,61 @@ def test_a_short_old_password_still_gets_through(
 
     assert response.status_code == 200
     assert profiles.passwords == [(SELF_ID, "abc", "new-s3cret")]
+
+
+def test_the_avatar_is_read_from_the_ruoyi_form_field(
+    client: TestClient, v1_prefix: str, profiles: FakeProfileService
+) -> None:
+    """字段名是和前端的契约，改了这条请求就一律 422。"""
+    response = client.post(
+        f"{v1_prefix}/system/user/profile/avatar",
+        files={"avatarfile": ("me.png", b"png-bytes", "image/png")},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["data"]["imgUrl"] == "https://cdn.test/901.png"
+    user_id, upload = profiles.avatars[0]
+    assert user_id == SELF_ID
+    assert (upload.original_name, upload.content_type) == ("me.png", "image/png")
+
+
+def test_an_avatar_under_another_field_name_is_a_validation_error(
+    client: TestClient, v1_prefix: str, profiles: FakeProfileService
+) -> None:
+    response = client.post(
+        f"{v1_prefix}/system/user/profile/avatar",
+        files={"file": ("me.png", b"png-bytes", "image/png")},
+    )
+
+    assert response.status_code == 422
+    assert profiles.avatars == []
+
+
+def test_a_rejected_avatar_format_comes_back_as_a_bad_request(
+    client: TestClient, v1_prefix: str, profiles: FakeProfileService
+) -> None:
+    profiles.refusal = AvatarTypeRejected("me.svg")
+
+    response = client.post(
+        f"{v1_prefix}/system/user/profile/avatar",
+        files={"avatarfile": ("me.svg", b"<svg/>", "image/svg+xml")},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["msg"] == "头像只支持 bmp、gif、jpg、jpeg、png 格式"
+
+
+def test_the_avatar_belongs_to_the_caller_from_the_session(
+    client: TestClient, v1_prefix: str, profiles: FakeProfileService
+) -> None:
+    """请求体里带 userId 也换不了别人的头像。"""
+    client.post(
+        f"{v1_prefix}/system/user/profile/avatar",
+        files={"avatarfile": ("me.png", b"png-bytes", "image/png")},
+        data={"userId": "1"},
+    )
+
+    assert [user_id for user_id, _ in profiles.avatars] == [SELF_ID]
 
 
 def test_the_caller_sees_their_own_phone_and_email_in_full(

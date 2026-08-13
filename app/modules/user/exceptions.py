@@ -163,6 +163,14 @@ class PasswordUnchanged(UserError):
         self.user_id = user_id
 
 
+class AvatarTypeRejected(UserError):
+    """传上来的头像不是认得的图片格式。"""
+
+    def __init__(self, original_name: str) -> None:
+        super().__init__(f"不是支持的头像格式：{original_name}")
+        self.original_name = original_name
+
+
 class UnknownRoleAssigned(UserError):
     """勾中的角色里有不存在的。"""
 
@@ -226,6 +234,10 @@ USER_ERROR_MAPPINGS: dict[type[Exception], ErrorMapping] = {
     # 400 而不是 401：他的令牌是好的，不对的是请求体里那个旧密码。给 401 会被前端的拦截器
     # 当成登录失效，直接把正在改密码的人踢回登录页。
     OldPasswordMismatch: ErrorMapping(HTTPStatus.BAD_REQUEST, "旧密码不正确"),
+    # 文案把认的格式列全，用户才知道该换成什么再传一次。
+    AvatarTypeRejected: ErrorMapping(
+        HTTPStatus.BAD_REQUEST, "头像只支持 bmp、gif、jpg、jpeg、png 格式"
+    ),
     PasswordUnchanged: ErrorMapping(HTTPStatus.BAD_REQUEST, "新密码不能与旧密码相同"),
     # 400 而不是 404：找不到的不是请求的那个用户，是请求体里带的关联 id，这条请求本身有问题。
     UnknownRoleAssigned: ErrorMapping(HTTPStatus.BAD_REQUEST, "选中的角色不存在，请刷新后重试"),

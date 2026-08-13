@@ -34,6 +34,10 @@ PHONE_PATTERN = r"^1[3-9]\d{9}$"
 PASSWORD_MIN_LENGTH = 5
 PASSWORD_MAX_LENGTH = 20
 
+# 头像认的文件后缀，小写不带点，取值照抄 RuoYi `MimeTypeUtils.IMAGE_EXTENSION`。只看名字不看
+# 内容：改名成 .png 的文件照样传得上去，这一条挡的是误传，不是攻击。
+AVATAR_EXTENSIONS = frozenset({"bmp", "gif", "jpg", "jpeg", "png"})
+
 # 导出时一次取多少行。取大了这一页的实体和转换结果同时压在内存里，取小了往返次数上去。
 EXPORT_PAGE_SIZE = 500
 

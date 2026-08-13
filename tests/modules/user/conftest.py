@@ -14,6 +14,7 @@ from app.modules.dept.service import DeptService
 from app.modules.tenant.exceptions import TenantAccountLimitReached
 from app.modules.user.directory import UserDirectory
 from app.modules.user.models import User
+from app.modules.user.ports import AvatarUpload, StoredAvatar
 from app.modules.user.repository import UserRepository
 from app.modules.user.service import UserAdminService, UserProfileService, UserService
 from tests.modules.config.conftest import FakeConfigService
@@ -76,11 +77,31 @@ def service(async_session: AsyncSession, repository: UserRepository) -> UserServ
     return UserService(async_session, repository, depts)
 
 
+class StubAvatarStore:
+    """头像文件库的替身。`ports.AvatarStore` 那一个方法，存进来的都记下来。"""
+
+    def __init__(self) -> None:
+        self.saved: list[AvatarUpload] = []
+        self.next_id = 900
+
+    async def save(self, upload: AvatarUpload) -> StoredAvatar:
+        self.saved.append(upload)
+        self.next_id += 1
+        return StoredAvatar(id=self.next_id, url=f"https://cdn.test/{self.next_id}.png")
+
+
 @pytest.fixture
-def profile_service(async_session: AsyncSession, repository: UserRepository) -> UserProfileService:
+def avatars() -> StubAvatarStore:
+    return StubAvatarStore()
+
+
+@pytest.fixture
+def profile_service(
+    async_session: AsyncSession, repository: UserRepository, avatars: StubAvatarStore
+) -> UserProfileService:
     # 部门用真的：改完资料回的那一行要带 dept_name，替身验不出来
     depts = DeptService(DeptRepository(async_session), UserDirectory(UserRepository(async_session)))
-    return UserProfileService(async_session, repository, depts)
+    return UserProfileService(async_session, repository, depts, avatars)
 
 
 class StubRoleCatalog:

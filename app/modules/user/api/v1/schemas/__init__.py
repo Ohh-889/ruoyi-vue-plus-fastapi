@@ -15,6 +15,7 @@ import 对方的，理由写在各自的文件头上。
 包外一律从这里 import，不要点到子模块：换个文件名不该让调用方跟着改。
 """
 
+from app.modules.user.api.v1.schemas.avatar_response import AvatarResponse
 from app.modules.user.api.v1.schemas.post_response import PostResponse
 from app.modules.user.api.v1.schemas.role_response import RoleResponse
 from app.modules.user.api.v1.schemas.user_auth_role_query import UserAuthRoleQuery
@@ -45,6 +46,7 @@ from app.modules.user.api.v1.schemas.user_update_request import UserUpdateReques
 
 __all__ = [
     "LABELS_CONTEXT_KEY",
+    "AvatarResponse",
     "ImportFailureResponse",
     "PostResponse",
     "RoleResponse",

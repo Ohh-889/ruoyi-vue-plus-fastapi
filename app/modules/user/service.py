@@ -20,8 +20,14 @@ from app.modules.config.constants import INIT_PASSWORD_KEY
 from app.modules.config.service import ConfigService
 from app.modules.dept.service import DeptService
 from app.modules.tenant.service import TenantService
-from app.modules.user.constants import EXPORT_PAGE_SIZE, SUPER_ADMIN_ID, Sex
+from app.modules.user.constants import (
+    AVATAR_EXTENSIONS,
+    EXPORT_PAGE_SIZE,
+    SUPER_ADMIN_ID,
+    Sex,
+)
 from app.modules.user.exceptions import (
+    AvatarTypeRejected,
     BadCredentials,
     EmailNotRegistered,
     EmailTaken,
@@ -41,7 +47,13 @@ from app.modules.user.exceptions import (
 )
 from app.modules.user.listing import UserListFilter, UserListItem
 from app.modules.user.models import User
-from app.modules.user.ports import PostCatalog, RoleCatalog
+from app.modules.user.ports import (
+    AvatarStore,
+    AvatarUpload,
+    PostCatalog,
+    RoleCatalog,
+    StoredAvatar,
+)
 from app.modules.user.repository import UserRepository
 from app.shared.enums import Status
 
@@ -472,7 +484,7 @@ class UserService:
 
 
 class UserProfileService:
-    """个人中心：当事人改自己的资料和密码。一次调用一个事务。
+    """个人中心：当事人改自己的资料、密码和头像。一次调用一个事务。
 
     没有跟 `UserAdminService` 合在一起，不只是为了少几个依赖。那边每条写路径都先过
     `_require_editable`，超管账号一律拦掉，而超管本人当然要能改自己的昵称和密码。合起来就得
@@ -482,11 +494,16 @@ class UserProfileService:
     """
 
     def __init__(
-        self, session: AsyncSession, repository: UserRepository, depts: DeptService
+        self,
+        session: AsyncSession,
+        repository: UserRepository,
+        depts: DeptService,
+        avatars: AvatarStore,
     ) -> None:
         self._session = session
         self._repository = repository
         self._depts = depts
+        self._avatars = avatars
 
     async def update(self, user_id: int, draft: ProfileDraft) -> UserListItem:
         """改自己的昵称、邮箱、手机号、性别。"""
@@ -514,6 +531,27 @@ class UserProfileService:
 
         user.password = hash_password(new_password)
         await self._session.commit()
+
+    async def change_avatar(self, user_id: int, upload: AvatarUpload) -> StoredAvatar:
+        """换掉自己的头像，返回新头像的文件 id 和访问地址。
+
+        先判格式再往桶里传：反过来的话，一个改了名的可执行文件会先在桶里落下来，然后才被拒。
+
+        库里存的是文件记录的 id，不是那条 URL。私有桶的外链是每次现签的，存下来的那条几分钟
+        后就再也打不开。
+
+        存文件那一步自己提交，所以整条路不是一个事务：断在中间的结果是一条没人引用的文件
+        记录，头像还是旧的。旧头像的文件也不删（RuoYi 一样），换一次就多一个。
+        """
+        user = await self._require(user_id)
+        _, dot, extension = upload.original_name.rpartition(".")
+        if not dot or extension.lower() not in AVATAR_EXTENSIONS:
+            raise AvatarTypeRejected(upload.original_name)
+
+        stored = await self._avatars.save(upload)
+        user.avatar = stored.id
+        await self._session.commit()
+        return stored
 
     async def _require(self, user_id: int) -> User:
         user = await self._repository.find_by_id(user_id)

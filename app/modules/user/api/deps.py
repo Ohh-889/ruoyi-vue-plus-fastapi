@@ -18,9 +18,11 @@ from app.config import get_settings
 from app.modules.config.dependencies import ConfigServiceDep
 from app.modules.dept.dependencies import DeptServiceDep
 from app.modules.dict.dependencies import DictDataServiceDep
+from app.modules.oss.dependencies import OssServiceDep
 from app.modules.post.dependencies import PostServiceDep
 from app.modules.role.dependencies import RoleServiceDep
 from app.modules.tenant.dependencies import TenantServiceDep
+from app.modules.user.api.avatars import OssAvatarStore
 from app.modules.user.api.binding import UserBindingLoader
 from app.modules.user.api.labels import UserLabels, load_user_labels
 from app.modules.user.dependencies import UserServiceDep
@@ -54,12 +56,22 @@ def get_user_admin_service(
 UserAdminServiceDep = Annotated[UserAdminService, Depends(get_user_admin_service)]
 
 
-def get_user_profile_service(session: SessionDep, depts: DeptServiceDep) -> UserProfileService:
-    # service 和仓储共用这一个会话对象，事务边界因此落在用例上
-    return UserProfileService(session, UserRepository(session), depts)
+def get_avatar_store(oss: OssServiceDep) -> OssAvatarStore:
+    return OssAvatarStore(oss)
 
 
-# 个人中心那三条路由用，别的模块要"改某个人的资料"该走 UserAdminService
+# 个人中心换头像用。别的地方要存文件直接拿 oss 的 `OssServiceDep`，别绕这一层
+AvatarStoreDep = Annotated[OssAvatarStore, Depends(get_avatar_store)]
+
+
+def get_user_profile_service(
+    session: SessionDep, depts: DeptServiceDep, avatars: AvatarStoreDep
+) -> UserProfileService:
+    # service、仓储和文件库共用这一个会话对象，事务边界因此落在用例上
+    return UserProfileService(session, UserRepository(session), depts, avatars)
+
+
+# 个人中心那几条路由用，别的模块要"改某个人的资料"该走 UserAdminService
 UserProfileServiceDep = Annotated[UserProfileService, Depends(get_user_profile_service)]
 
 

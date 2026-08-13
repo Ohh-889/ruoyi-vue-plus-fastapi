@@ -2,12 +2,11 @@
 
 用户上下文。对应 RuoYi 的 `sys_user`，但只承担"用户是谁"，角色、部门、菜单各自是别的上下文。
 
-当前有表结构、用例，RuoYi `SysUserController` 的全部接口，以及 `SysProfileController` 的个人
-中心（头像上传除外，见已知缺口）。
+当前有表结构、用例，RuoYi `SysUserController` 和 `SysProfileController` 的全部接口。
 
 ## 对外入口
 
-HTTP。路径沿用 RuoYi 的驼峰写法，前端不用改；除 `getInfo` 和个人中心那三条外，每条卡一个
+HTTP。路径沿用 RuoYi 的驼峰写法，前端不用改；除 `getInfo` 和个人中心那四条外，每条卡一个
 权限码（`UserPerm`），取值逐字对齐 RuoYi 的 `@SaCheckPermission("system:user:*")`。那几条不卡是
 因为每个登录用户都要打，挡了谁都进不去。`/importTemplate` 跟着 `import` 走，RuoYi 那条一个注解
 都没挂——模板只有要导入的人用得上。
@@ -33,6 +32,7 @@ HTTP。路径沿用 RuoYi 的驼峰写法，前端不用改；除 `getInfo` 和�
 | GET | `/system/user/profile` | 个人中心：本人 + 角色名和岗位名拼的两个串 |
 | PUT | `/system/user/profile` | 改自己的昵称、邮箱、手机号、性别 |
 | PUT | `/system/user/profile/updatePwd` | 改自己的密码，要验旧密码 |
+| POST | `/system/user/profile/avatar` | 换自己的头像，表单字段名 `avatarfile` |
 
 路由分两个文件（`api/v1/routes/user_routes.py` 和 `profile_routes.py`），对应 RuoYi 那两个
 Controller。**个人中心那一份必须先 include**，否则 `/system/user/profile` 会被
@@ -49,7 +49,7 @@ Controller。**个人中心那一份必须先 include**，否则 `/system/user/p
 
 三处要一起看：
 
-- **个人中心那三条挂了 `allow_self_view()`**，本人看自己的资料是完整的。RuoYi 为这件事单开了
+- **个人中心那几条挂了 `allow_self_view()`**，本人看自己的资料是完整的。RuoYi 为这件事单开了
   一份不带注解的 `ProfileUserVo`，本项目只有 `UserResponse` 一份契约。
 - **导出的 xlsx 也脱敏**。导出取值不经过 Pydantic 序列化，由 `core/excel/writer.py` 显式补了
   一次；`UserExportRow` 上的注解和响应体那份是同一套。
@@ -127,7 +127,7 @@ Controller。**个人中心那一份必须先 include**，否则 `/system/user/p
 - `reset_password(user_id, password)` / `change_status(user_id, status)` /
   `assign_roles(user_id, role_ids)`。
 
-`service.py` 的 `UserProfileService`，个人中心那两条写用例，一次调用一个事务：
+`service.py` 的 `UserProfileService`，个人中心那三条写用例，一次调用一个事务：
 
 - `update(user_id, ProfileDraft)` —— 改昵称、邮箱、手机号、性别。`ProfileDraft` 只有这四项，
   账号名、状态、部门、角色、岗位都不在里面：少收一个字段就少一条越权路径。
@@ -135,6 +135,11 @@ Controller。**个人中心那一份必须先 include**，否则 `/system/user/p
   `OldPasswordMismatch`，新旧相同抛 `PasswordUnchanged`，两条都是 400。从没设过密码的账号
   （`password` 是空串那个哨兵值）一律对不上，只能找管理员重置——放行的话，谁先拿一个空的旧
   密码打过来，谁就把那个账号占为己有了。
+- `change_avatar(user_id, AvatarUpload)` —— 换头像。后缀不在
+  `AVATAR_EXTENSIONS`（`bmp/gif/jpg/jpeg/png`，照抄 RuoYi `MimeTypeUtils.IMAGE_EXTENSION`）里
+  就抛 `AvatarTypeRejected`（400），**判在传桶之前**：先传后判的话，被拒的那个文件已经躺在桶
+  里了。`sys_user.avatar` 存的是文件记录的 id，不是那条 URL——私有桶的外链是每次现签的，存下来
+  的几分钟后就打不开。
 
 **它没有并进 `UserAdminService`**，不只是为了少几个依赖：那边每条写路径都先过
 `_require_editable`，超管账号一律拦掉，而超管本人当然要能改自己的昵称和密码。合起来就得在每个
@@ -153,6 +158,11 @@ Controller。**个人中心那一份必须先 include**，否则 `/system/user/p
 **角色和岗位走 `ports.py` 的两个 Protocol**，不直接 import 对方的 service，同一条理由。
 "这批角色能不能给这个人"整条判断在角色模块（`RoleService.ensure_assignable_to`）：超管角色
 归谁管是角色上下文的规则，本模块不该知道 1 号角色特殊。
+
+**头像落桶也走端口**（`ports.AvatarStore`），实现是 `api/avatars.py` 的 `OssAvatarStore`，
+在 `api/deps.py` 里接上 `oss.dependencies` 的 `OssServiceDep`。oss 装配自己的 service 时要用
+`UserService`（文件列表要把上传人 id 显示成账号名），用例直接 import 它就成环了。那条路要求的
+是 `system:oss:upload`，个人中心这条一个权限码都不卡：换的是自己的头像。
 
 **密码的两种形式都不出这个模块**：明文只到 `verify_credentials` / `hash_password` 为止，
 哈希只到 `repository` 为止，调用方拿到的是 `AuthenticatedUser`（id / tenant_id / username /
@@ -319,10 +329,12 @@ service 是每请求一个，所以生命周期正好是一次导入。修完之
 
 ## 已知缺口
 
-- **头像上传没迁**（RuoYi `SysProfileController` 的 `POST /system/user/profile/avatar`）。它要
-  把文件落进对象存储再把 oss_id 写回 `sys_user.avatar`，而 `app/modules/oss/` 目前只有表结构，
-  `app/infra/oss/` 那层客户端还没建。跟 `SysOssController` 一起做。
-- `dept_id` / `avatar` 没有外键，`sys_dept` 和文件表都还没建。
+- **换头像不删旧的那个文件**（RuoYi 也不删）。换一次桶里多一条没人引用的记录，只占空间。
+- **头像只按后缀判，不看内容**。改名成 `.png` 的文件照样传得上去；这一条挡的是误传。
+- **回给前端的 `avatar` 是文件 id，不是地址**（`GET /profile`、用户列表都一样）。RuoYi 用
+  `@Translation(OSS_ID_TO_URL)` 在序列化时换成 URL，本项目还没有那一层，前端拿 id 去
+  `/resource/oss/listByIds` 换。刚换完头像那次是例外，`POST /profile/avatar` 直接回 `imgUrl`。
+- `dept_id` / `avatar` 没有外键，`sys_dept` 和 `sys_oss` 分属别的上下文，跨上下文不拉外键。
 - `tenant_id` 没有指向 `sys_tenant` 的外键，那张表还没建。默认值 `'000000'` 是 RuoYi 的默认租户。
 - `fe995a5c583b_seed_initial_users.py` 显式初始化 id=1 的超级管理员和两个数据权限测试账号；
   `SUPER_ADMIN_ID = 1` 与种子数据保持一致，不依赖自增分配。

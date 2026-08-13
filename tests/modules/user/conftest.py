@@ -118,13 +118,18 @@ class StubRoleCatalog:
 
 
 class StubPostCatalog:
-    """岗位目录的替身。`known` 之外的 id 一律当成不存在。"""
+    """岗位目录的替身。`known` 之外的 id 一律当成不存在，`refusal` 模拟够不着。"""
 
     def __init__(self, known: Collection[int] = ()) -> None:
         self.known = set(known)
+        self.refusal: Exception | None = None
 
     async def existing_ids(self, post_ids: Collection[int]) -> set[int]:
         return {post_id for post_id in post_ids if post_id in self.known}
+
+    async def ensure_assignable(self, post_ids: Collection[int]) -> None:
+        if post_ids and self.refusal is not None:
+            raise self.refusal
 
 
 class StubTenantQuota:

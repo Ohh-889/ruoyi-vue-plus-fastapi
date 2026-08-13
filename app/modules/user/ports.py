@@ -9,7 +9,7 @@
 就成环了，测试里连对象都构造不出来。端口把这条边掐断成单向。
 
 角色和岗位那两个端口没有合并成一个：角色能不能给某个人，判据在角色那边（超管角色只有超管
-本人能挂），所以问法是"能不能给他"；岗位没有这条规则，问的只是"这批 id 在不在"。合成一个
+本人能挂），所以问法是"能不能给他"；岗位不认人，只问这批 id 在不在、够不够得着。合成一个
 方法会让岗位那边多出一个永远用不上的参数。
 """
 
@@ -35,6 +35,10 @@ class PostCatalog(Protocol):
 
     async def existing_ids(self, post_ids: Collection[int]) -> set[int]:
         """这批 id 里哪些是还在的岗位。"""
+        ...
+
+    async def ensure_assignable(self, post_ids: Collection[int]) -> None:
+        """这批岗位在不在当前账号的数据权限范围内，够不着就抛。"""
         ...
 
 

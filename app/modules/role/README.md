@@ -147,7 +147,10 @@ SysRoleVo 上那几个 `@ExcelProperty`，两边导出的文件对得上；`flag
    详情、改角色、分配数据权限、改状态、删角色，都从 `RoleService.get` 和
    `RoleAdminService._require_editable` 这两个口子进。
 
-第二件挡的是"越权给别人的角色配一个更宽的数据范围"，那等于绕过第一件给自己开路。
+第二件挡的是"越权给别人的角色配一个更宽的数据范围"，那等于绕过第一件给自己开路。同一个理由，
+`ensure_assignable_to`（user 模块建号、授权前问它）在超管角色和存在性之外还判一次可见性，对应
+RuoYi `insertUserRole` 里的 `selectRoleCount` 校验：够不着的角色不能拿来授权，否则把别人建的
+角色发出去，就等于把它带的数据范围也发出去了。三道判断的顺序是超管、存在性、数据权限。
 
 **改完数据权限、删完角色要清 `sys_role_custom` 缓存**（`cache.py`），漏了的话改动最长 30 天不
 生效。

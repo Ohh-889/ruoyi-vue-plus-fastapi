@@ -383,6 +383,18 @@ async def test_the_post_catalog_is_asked_before_anything_is_written(
     assert await rows_in(async_engine) == []
 
 
+async def test_the_post_catalog_gets_the_final_say_on_the_bindings(
+    admin_service: UserAdminService, posts: StubPostCatalog, async_engine: AsyncEngine
+) -> None:
+    """岗位存在不等于挂得上：数据范围够不着的岗位由岗位模块拒掉。"""
+    posts.refusal = RuntimeError("够不着")
+
+    with pytest.raises(RuntimeError):
+        await admin_service.create("000000", a_draft(post_ids=(4,)))
+
+    assert await rows_in(async_engine) == []
+
+
 # --- 导入 ---------------------------------------------------------------------
 
 

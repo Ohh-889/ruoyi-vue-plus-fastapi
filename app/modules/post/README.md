@@ -85,9 +85,13 @@ HTTP 接口都在 `/api/v1/system/post` 下，路径沿用 RuoYi 的驼峰写法
 可见性除了部门还认 `create_by`，"仅本人"那档的人一个部门都够不着，按部门判会连自己的岗位都
 建不出来。
 
-**回显那两条入口是刻意不过滤的**：`views_of` 和 `existing_ids` 回答的是"这个人身上挂着什么"，
-挂着的岗位在界面上凭空少一个，比看见一个别的部门的岗位名更糟。`optionselect` 按部门取那条走
-列表同一套查询，跟着过滤。
+给人挂岗位前 user 模块调 `ensure_assignable`，对应 RuoYi `insertUserPost` 里的 `selectPostCount`
+校验，够不着就是 403。它不判存在性：那一条由调用方判，报的是"选中的岗位不存在，请刷新后重试"，
+混进来的话一个打错的 id 会被说成越权。
+
+**`views_of` 是刻意不过滤的**：它回答"这个人身上挂着什么"，挂着的岗位在界面上凭空少一个，比
+看见一个别的部门的岗位名更糟（RuoYi 的 `selectPostsByUserId` 同样没标 `@DataPermission`）。
+`optionselect` 按部门取那条走列表同一套查询，跟着过滤。
 
 ## 部门有两种筛法
 

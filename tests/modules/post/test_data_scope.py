@@ -96,6 +96,17 @@ async def test_a_post_in_ones_own_department_can_be_created(service: PostService
     assert view.dept_id == MY_DEPT_ID
 
 
+async def test_a_post_out_of_scope_cannot_be_assigned_to_a_user(service: PostService) -> None:
+    """user 模块给人挂岗位前问这条，对应 RuoYi `insertUserPost` 里的 selectPostCount 校验。"""
+    with data_scope((RoleScope(dept_ids=(MY_DEPT_ID,)),)), pytest.raises(PostDataScopeDenied):
+        await service.ensure_assignable([1, 2])
+
+
+async def test_a_post_in_scope_can_be_assigned_to_a_user(service: PostService) -> None:
+    with data_scope((RoleScope(dept_ids=(MY_DEPT_ID,)),)):
+        await service.ensure_assignable([1])
+
+
 async def test_the_echo_entry_points_are_not_filtered(service: PostService) -> None:
     """回显某个人身上挂着什么，不过数据权限：凭空少一个岗位比看见别的部门的岗位名更糟。"""
     with data_scope((RoleScope(dept_ids=(MY_DEPT_ID,)),)):

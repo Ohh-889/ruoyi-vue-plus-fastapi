@@ -75,6 +75,23 @@ async def test_deleting_a_role_out_of_scope_is_rejected(admin: RoleAdminService)
         await admin.delete([THEIRS_ID])
 
 
+async def test_a_role_out_of_scope_cannot_be_assigned_to_a_user(service: RoleService) -> None:
+    """user 模块授权前问这条，对应 RuoYi `insertUserRole` 里的 selectRoleCount 校验。"""
+    with data_scope((RoleScope(dept_ids=(MY_DEPT_ID,)),)), pytest.raises(RoleDataScopeDenied):
+        await service.ensure_assignable_to([THEIRS_ID], user_id=None)
+
+
+async def test_a_role_in_scope_can_be_assigned_to_a_user(service: RoleService) -> None:
+    with data_scope((RoleScope(dept_ids=(MY_DEPT_ID,)),)):
+        await service.ensure_assignable_to([MINE_ID], user_id=None)
+
+
+async def test_an_unknown_role_is_refused_as_missing_not_as_denied(service: RoleService) -> None:
+    """数据权限那道排在存在性之后，否则打错一个 id 会报成没权限。"""
+    with data_scope((RoleScope(dept_ids=(MY_DEPT_ID,)),)), pytest.raises(RoleNotFound):
+        await service.ensure_assignable_to([999], user_id=None)
+
+
 async def test_granting_a_data_scope_drops_the_cached_departments(
     admin: RoleAdminService, service: RoleService, redis: FakePrefixedRedis
 ) -> None:

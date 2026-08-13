@@ -139,6 +139,20 @@ class PostService:
         """这批 id 里哪些是还在的岗位。user 模块给人挂岗位前要问它。"""
         return await self._repository.find_existing_ids(post_ids)
 
+    async def ensure_assignable(self, post_ids: Collection[int]) -> None:
+        """这批岗位够不够得着，够不着就抛。user 模块给人挂岗位前走这里。
+
+        对应 RuoYi `insertUserPost` 里那句 `selectPostCount(postIds) != postIds.size()`。
+        不判存在性：调用方拿这批 id 报的是"选中的岗位不存在，请刷新后重试"，混进来的话一个
+        打错的 id 会被说成越权。
+        """
+        if not post_ids:
+            return
+        visible = await self._repository.find_visible_ids(post_ids)
+        denied = [post_id for post_id in post_ids if post_id not in visible]
+        if denied:
+            raise PostDataScopeDenied(denied[0])
+
     async def get(self, post_id: int) -> PostView:
         """按 id 取一个岗位，没有就抛 `PostNotFound`，够不着就抛 `PostDataScopeDenied`。
 

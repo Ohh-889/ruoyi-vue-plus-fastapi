@@ -896,11 +896,13 @@ class UserAdminService:
             await self._depts.get(dept_id)
 
     async def _checked_post_ids(self, post_ids: Collection[int]) -> set[int]:
-        """勾中的岗位都得是真实存在的。"""
+        """勾中的岗位都得是真实存在、而且当前账号够得着的。"""
         existing = await self._posts.existing_ids(post_ids)
         missing = [post_id for post_id in post_ids if post_id not in existing]
         if missing:
             raise UnknownPostAssigned(missing[0])
+        # 够不够得着由岗位模块判：数据范围限在本部门的人，不能把别的部门的岗位挂到人身上。
+        await self._posts.ensure_assignable(post_ids)
         return set(post_ids)
 
 

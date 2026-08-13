@@ -260,6 +260,9 @@ class RoleService:
 
         超管角色只有超管本人能挂。RuoYi 是把它从提交的列表里静默剔掉，剔完为空才报错；这里
         直接拒：操作者在界面上勾了它、保存又提示成功，他没有任何办法知道那一项其实没生效。
+
+        三道判断的顺序是超管、存在性、数据权限，最后一道分不出"不存在"和"看不见"，排在存在
+        性之后才不会把打错的 id 报成没权限。
         """
         if not role_ids:
             return
@@ -272,6 +275,13 @@ class RoleService:
         missing = [role_id for role_id in role_ids if role_id not in existing]
         if missing:
             raise RoleNotFound(missing[0])
+
+        # 对应 RuoYi `insertUserRole` 里那句 selectRoleCount 校验：数据范围够不着的角色不能
+        # 拿来授权，否则等于绕开数据权限把别人的角色发出去。
+        visible = await self._repository.find_visible_ids(role_ids)
+        denied = [role_id for role_id in role_ids if role_id not in visible]
+        if denied:
+            raise RoleDataScopeDenied(denied[0])
 
     async def keys_of_user(self, user_id: int) -> list[str]:
         """这个人拿到了哪些角色标识，判角色的接口和前端的 `hasRole` 用它。

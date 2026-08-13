@@ -153,6 +153,17 @@ class RoleRepository:
         stmt = select(Role.id).where(Role.id.in_(role_ids), Role.del_flag == DelFlag.EXISTS)
         return set((await self._session.scalars(stmt)).all())
 
+    async def find_visible_ids(self, role_ids: Collection[int]) -> set[int]:
+        """这批 id 里当前账号够得着的那些，对应 RuoYi 的 `selectRoleCount`。
+
+        和上面那条分成两条查询：那条回答"这个角色还在不在"，打错的 id 该报不存在，报成越权
+        会让人以为自己权限不够，去找管理员加权限。
+        """
+        if not role_ids:
+            return set()
+        stmt = select(Role.id).where(Role.id.in_(role_ids), Role.del_flag == DelFlag.EXISTS)
+        return set((await self._session.scalars(apply_data_scope(stmt, _DATA_SCOPE))).all())
+
     async def find_keys(self, role_ids: Collection[int]) -> list[str]:
         """这些角色的权限字符串。停用和已删除的角色不算数。
 

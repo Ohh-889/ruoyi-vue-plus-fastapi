@@ -102,6 +102,17 @@ class PostRepository:
         stmt = select(Post.id).where(Post.id.in_(post_ids))
         return set((await self._session.scalars(stmt)).all())
 
+    async def find_visible_ids(self, post_ids: Collection[int]) -> set[int]:
+        """这批 id 里当前账号够得着的那些，对应 RuoYi 的 `selectPostCount`。
+
+        和 `find_existing_ids` 分成两条查询：那条回答"这个岗位还在不在"，打错的 id 该报不
+        存在，报成越权会让人以为自己权限不够，去找管理员加权限。
+        """
+        if not post_ids:
+            return set()
+        stmt = select(Post.id).where(Post.id.in_(post_ids))
+        return set((await self._session.scalars(apply_data_scope(stmt, _DATA_SCOPE))).all())
+
     async def find_selectable(self, post_ids: Collection[int]) -> list[Post]:
         """下拉框按 id 取岗位，停用的不给：那些岗位不该再出现在可选项里。"""
         if not post_ids:

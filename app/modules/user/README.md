@@ -322,6 +322,12 @@ service 是每请求一个，所以生命周期正好是一次导入。修完之
 角色都从 `_require_editable` 这一个口子进，批量删逐个校验。整套机制见
 [`app/modules/permission/README.md`](../permission/README.md)。
 
+**勾中的角色和岗位也过一道**：`ports.py` 那两个端口除了问"这批 id 在不在"，还问"够不够得着"
+（`RoleCatalog.ensure_assignable_to` / `PostCatalog.ensure_assignable`），对应 RuoYi
+`insertUserRole` / `insertUserPost` 里那两句 `selectRoleCount` / `selectPostCount` 校验。判定
+在对方模块里做，本模块只判存在性——那两张表的归属列在对方那边。少了这道，数据范围限在本部门
+的管理员能把别的部门的岗位、别人建的角色挂到人身上，绕开数据权限把权限发出去。
+
 **个人中心那几条不受影响**，它们按主键读写自己那一行，走的是没标数据权限的路径（RuoYi 在同一个
 位置用 `DataPermissionHelper.ignore(...)`）。反过来说：**别把管理端的用例入口搬到个人中心去
 用**，数据范围不是"全部"的人会因此改不了自己的资料。`UserService.get_profile` 和

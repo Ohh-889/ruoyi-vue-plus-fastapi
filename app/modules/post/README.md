@@ -72,6 +72,23 @@ HTTP 接口都在 `/api/v1/system/post` 下，路径沿用 RuoYi 的驼峰写法
 才知道某个岗位为什么选不了），按 id 取时只回正常的（用户表单回显，停用的岗位不该再出现在可选
 项里）。
 
+## 数据权限
+
+列表和导出在 `repository.py` 标了 `_DATA_SCOPE`（`dept_id` / `create_by`，对应 RuoYi
+`SysPostMapper` 上的 `@DataPermission`）。按 id 走的那几条 RuoYi 没管，这里管：详情、修改、
+删除进 `PostService._ensure_visible`，够不着回 403，语义对齐别的模块的 `checkXxxDataScope`。
+排在存在性校验之后，否则打错一个 id 会报成没权限。
+
+新增和改归属还要判一次新部门：判据是**写完之后自己还看得见这个岗位**，做法是先把行写进事务
+再问一次 `count_visible`，不通过就不提交。数据范围限在本部门的人因此塞不进别人的部门 ——
+那边的管理员会在自己的列表里看到一个不知道谁建的岗位。用的不是"这个部门看不看得见"：岗位的
+可见性除了部门还认 `create_by`，"仅本人"那档的人一个部门都够不着，按部门判会连自己的岗位都
+建不出来。
+
+**回显那两条入口是刻意不过滤的**：`views_of` 和 `existing_ids` 回答的是"这个人身上挂着什么"，
+挂着的岗位在界面上凭空少一个，比看见一个别的部门的岗位名更糟。`optionselect` 按部门取那条走
+列表同一套查询，跟着过滤。
+
 ## 部门有两种筛法
 
 列表接口的 `deptId` 和 `belongDeptId` 不是一回事：前者只查这一个部门的岗位，后者连子部门一起查
@@ -102,9 +119,6 @@ HTTP 接口都在 `/api/v1/system/post` 下，路径沿用 RuoYi 的驼峰写法
 
 ## 已知缺口
 
-- **数据权限只过滤列表，没有单条的越权校验。** 和 RuoYi 一致：`SysPostMapper` 上挂着
-  `@DataPermission`（`dept_id` / `create_by`，本项目在 `repository.py` 的 `_DATA_SCOPE` 上），
-  但几个控制器里没有 `checkPostDataScope`。所以按 id 改、删岗位这两条只卡到权限码这一层。
 - **删岗位不用清 `sys_user_post`**：有人挂着的岗位一开始就删不掉，不存在残留。
 - **岗位编码没有唯一约束**，靠用例查重，和 RuoYi 一致。并发建两个同编码的岗位能一起插进去。
 - `dept_id` 指向 `sys_dept.dept_id`，没有外键，那是另一个上下文的表。

@@ -21,6 +21,7 @@ from app.modules.post.constants import EXPORT_PAGE_SIZE
 from app.modules.post.exceptions import (
     PostAssignedToUser,
     PostCodeDuplicated,
+    PostDataScopeDenied,
     PostDisableRejected,
     PostNameDuplicated,
     PostNotFound,
@@ -139,7 +140,11 @@ class PostService:
         return await self._repository.find_existing_ids(post_ids)
 
     async def get(self, post_id: int) -> PostView:
-        """按 id 取一个岗位，没有就抛 `PostNotFound`。"""
+        """按 id 取一个岗位，没有就抛 `PostNotFound`，够不着就抛 `PostDataScopeDenied`。
+
+        管理端的详情走这里，所以它过数据权限。别的模块回显某个人身上挂着什么用 `views_of`，
+        那条不过：挂着的岗位在界面上凭空消失比看见一个别的部门的岗位名更糟。
+        """
         post = await self._require(post_id)
         return _view(post, await self._depts.name_of(post.dept_id))
 
@@ -149,6 +154,10 @@ class PostService:
         await self._ensure_unique(post, post_id=None)
 
         await self._repository.add(post)
+        # 建完自己得看得见：数据范围限在本部门的人往别的部门塞岗位，那边的管理员会在自己的
+        # 列表里看到一个不知道谁建的岗位。判定放在 add 之后，因为条件是一组 SQL，得先有行才
+        # 问得出来；没提交，抛出去这一行跟着回滚。
+        await self._ensure_visible(post.id)
         await self._session.commit()
         # 回读一次才有 created_at：它是数据库的 CURRENT_TIMESTAMP，MySQL 又不支持
         # INSERT ... RETURNING，写完这一列在实例上仍是空的。不显式取，读它的时候会触发一次
@@ -169,7 +178,12 @@ class PostService:
             # 停用等于把这个岗位从所有下拉框里摘掉，可挂着它的人还在。先把人调走再停用。
             raise PostDisableRejected(post_id, post.post_name)
 
+        moved = post.dept_id != draft.dept_id
         _apply(post, draft)
+        if moved:
+            # 改归属要对新部门再判一次，理由和新增那条一样。先 flush，条件读的是改完的 dept_id。
+            await self._session.flush()
+            await self._ensure_visible(post_id)
         await self._session.commit()
         return _view(post, await self._depts.name_of(post.dept_id))
 
@@ -185,6 +199,9 @@ class PostService:
         if missing:
             raise PostNotFound(missing[0])
 
+        for post in posts:
+            await self._ensure_visible(post.id)
+
         assigned = await self._users.assigned_post_ids(found)
         if assigned:
             blocked = next(post for post in posts if post.id in assigned)
@@ -194,10 +211,23 @@ class PostService:
         await self._session.commit()
 
     async def _require(self, post_id: int) -> Post:
+        """取一行够得着的岗位。详情和修改都从这里进。"""
         post = await self._repository.find_by_id(post_id)
         if post is None:
             raise PostNotFound(post_id)
+        # 排在存在性之后：`count_visible` 分不出"不存在"和"看不见"，先校验的话一个打错的 id
+        # 会报成没权限。
+        await self._ensure_visible(post_id)
         return post
+
+    async def _ensure_visible(self, post_id: int) -> None:
+        """这个岗位在不在当前账号的数据权限范围内，不在就抛。
+
+        权限码只回答"能不能改岗位"，回答不了"能不能改这个岗位"。超管不特判：他的数据权限
+        上下文本来就是空的，那条 count 不带任何过滤条件。
+        """
+        if await self._repository.count_visible(post_id) == 0:
+            raise PostDataScopeDenied(post_id)
 
     async def _ensure_unique(self, post: Post, *, post_id: int | None) -> None:
         """新增和修改共用的两条查重。`post_id` 为 None 表示这是新增。

@@ -23,6 +23,18 @@ class PostNotFound(PostError):
         self.post_id = post_id
 
 
+class PostDataScopeDenied(PostError):
+    """这个岗位不在当前账号的数据权限范围内。
+
+    和"不存在"不分开：分开等于告诉调用方"这个 id 是有的，只是你看不到"，能被拿来枚举别的
+    部门的岗位。新建和改归属把岗位放进一个自己看不见的部门时抛的也是它。
+    """
+
+    def __init__(self, post_id: int) -> None:
+        super().__init__(f"岗位 {post_id} 不在当前账号的数据权限范围内")
+        self.post_id = post_id
+
+
 class PostNameDuplicated(PostError):
     """同一个部门下已经有同名岗位了。"""
 
@@ -68,10 +80,11 @@ class PostDisableRejected(PostError):
 
 # 由 app/main.py 在启动时登记进全局映射表。
 #
-# 除了"不存在"，其余都是 409：请求本身合法，是和库里已有的数据冲突，把那边的岗位改名、或者
-# 先把人从岗位上摘下来，同一个请求就能过。
+# 除了"不存在"和"越权"，其余都是 409：请求本身合法，是和库里已有的数据冲突，把那边的岗位
+# 改名、或者先把人从岗位上摘下来，同一个请求就能过。
 POST_ERROR_MAPPINGS: dict[type[Exception], ErrorMapping] = {
     PostNotFound: ErrorMapping(HTTPStatus.NOT_FOUND, "岗位不存在"),
+    PostDataScopeDenied: ErrorMapping(HTTPStatus.FORBIDDEN, "没有权限访问岗位数据"),
     PostNameDuplicated: ErrorMapping(HTTPStatus.CONFLICT, "同一部门下已存在同名岗位"),
     PostCodeDuplicated: ErrorMapping(HTTPStatus.CONFLICT, "岗位编码已存在"),
     PostAssignedToUser: ErrorMapping(HTTPStatus.CONFLICT, "岗位已分配用户，不允许删除"),

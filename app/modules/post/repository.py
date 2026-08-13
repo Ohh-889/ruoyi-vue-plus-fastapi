@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Collection
 
-from sqlalchemy import Select, delete, exists, select
+from sqlalchemy import Select, delete, exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.pagination import PageResult, PageWindow, SortItem
@@ -23,7 +23,8 @@ from app.modules.post.models import Post
 from app.shared.enums import Status
 
 # 对应 RuoYi `SysPostMapper` 上的 `@DataPermission({deptName → dept_id, userName → create_by})`。
-# RuoYi 的几个控制器里没有 checkPostDataScope，岗位只过滤列表，不做单条的越权校验。
+# 列表按它过滤，按 id 改删由用例入口的 `_ensure_visible` 走 `count_visible` 挡（RuoYi 的几个
+# 控制器里没有 checkPostDataScope，那边按 id 改删是够得着别人的岗位的）。
 _DATA_SCOPE = DataScopeColumns(dept=Post.dept_id, user=Post.create_by)
 
 _SORT_COLUMNS = {
@@ -137,6 +138,18 @@ class PostRepository:
             return PageResult(records=[], total=0)
         stmt = _ordered(_filtered(criteria, dept_ids), criteria.sort)
         return await paginate_scalars(self._session, apply_data_scope(stmt, _DATA_SCOPE), window)
+
+    async def count_visible(self, post_id: int) -> int:
+        """按数据权限过滤之后还看不看得见这个岗位。
+
+        不存在和看不见都是 0。用"过滤完还剩几行"反推越权，判定和列表用的是同一套条件，不会
+        出现列表里看得见、点进去说没权限。
+
+        `find_by_id` 不带这个条件：那条是取行本身，用例已经先过了这里，再过滤一次只会把
+        "看不见"报成"不存在"。
+        """
+        stmt = select(func.count()).select_from(Post).where(Post.id == post_id)
+        return await self._session.scalar(apply_data_scope(stmt, _DATA_SCOPE)) or 0
 
     async def exists_name(self, *, dept_id: int, post_name: str, exclude_id: int | None) -> bool:
         """同一个部门下有没有重名的岗位。改自己的时候要把自己排除掉。"""

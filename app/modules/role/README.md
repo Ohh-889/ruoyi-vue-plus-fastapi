@@ -154,8 +154,3 @@ RuoYi `insertUserRole` 里的 `selectRoleCount` 校验：够不着的角色不�
 
 **改完数据权限、删完角色要清 `sys_role_custom` 缓存**（`cache.py`），漏了的话改动最长 30 天不
 生效。
-
-## 已知缺口
-
-- `menu_ids_of_user` 每次都查库，没有缓存。RuoYi 把权限串缓存在登录会话里，菜单一改要等换发令
-  牌才生效；这里选了每次查，代价是每次 `/getRouters` 多两条小查询。

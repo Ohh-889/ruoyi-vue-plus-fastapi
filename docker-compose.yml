@@ -1,0 +1,147 @@
+# 单机全套：MySQL、Redis、MinIO、迁移、API、后台 worker、Nginx。
+#
+# 首次部署：
+#   cp .env.example .env       # 改掉里面标了"必须改"的几项，尤其是最后一段 compose 专用的
+#   docker compose up -d --build
+#
+# 数据库、Redis 都不映射端口到宿主机，只走 compose 的内部网络。要看库就 docker compose exec
+# 进去看，别为了图方便把 3306 开到公网 —— 阿里云上暴露的 MySQL 通常几小时内就会被扫到。
+
+name: skroc
+
+# api / worker / migrate 是同一个镜像换 command，构建配置和环境变量在这里写一份。
+x-app: &app
+  image: skroc-fast:${IMAGE_TAG:-latest}
+  build:
+    context: .
+    # 服务器是 x86 实例。在 Apple Silicon 上不写这行会构出 arm64 镜像，构建全程不报错，
+    # 推上去启动时才失败。在 x86 机器上构建时这行是空操作。
+    platforms:
+      - linux/amd64
+  # 容器里没有 .env（.dockerignore 排掉了），配置全靠注入。
+  env_file:
+    - .env
+  environment:
+    # 覆盖 .env 里的 localhost：容器之间按服务名互访。
+    DATABASE_URL: mysql+asyncmy://root:${MYSQL_ROOT_PASSWORD:?请在 .env 里设置 MYSQL_ROOT_PASSWORD}@mysql:3306/${MYSQL_DATABASE:-skroc}?charset=utf8mb4
+    REDIS_URL: redis://redis:6379/0
+    # 挪出 /tmp，见 Dockerfile 里建这个目录的地方
+    EXCEL_TMP_DIR: /var/tmp/skroc
+  volumes:
+    - export-tmp:/var/tmp/skroc
+  restart: unless-stopped
+
+services:
+  mysql:
+    image: mysql:8.4
+    # MySQL 的 utf8 只有 3 字节，存 emoji 会直接报错。这两个参数同时决定 MYSQL_DATABASE
+    # 自动建出来的那个库用什么字符集，建完再改就晚了。
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?请在 .env 里设置 MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-skroc}
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      # 必须走 TCP（-h 127.0.0.1）。镜像初始化时会先起一个只监听 unix socket 的临时实例，
+      # 走 socket 探的话那会儿就报健康了，迁移容器接着连过去会连不上。
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-p${MYSQL_ROOT_PASSWORD}"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    # 会话、验证码、限流计数、雪花机器号都在 redis 里，丢了等于全员掉线并且重新发号。
+    # appendonly 每秒刷一次盘，重启最多丢一秒。
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  # 对象存储。桶名、endpoint、access key 配在管理端的"对象存储配置"页里（存 sys_oss_config
+  # 表），不走环境变量，所以这里只负责把服务跑起来。
+  # 换成阿里云 OSS 的话整个服务可以删掉，在那张表里填 OSS 的 endpoint 和子账号密钥即可。
+  minio:
+    image: minio/minio:latest
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?请在 .env 里设置 MINIO_ROOT_PASSWORD}
+    ports:
+      # 前端直传的字节不经过后端，浏览器要能直接连上这个端口，所以它必须对外
+      - "9000:9000"
+      # 控制台只开在本机，要用就 ssh -L 隧道转出来
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # 一次性容器，跑完就退。别把 alembic upgrade 塞进 api 的启动命令：api 一起两个副本就是
+  # 两个进程同时 upgrade，alembic 没有锁，撞上的表现是其中一个报重复建表然后起不来。
+  migrate:
+    <<: *app
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+    # 镜像里的 HEALTHCHECK 探的是 8000 端口，这个容器不听端口
+    healthcheck:
+      disable: true
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+  api:
+    <<: *app
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  # NOTIFY_ENABLED=true 时必须起。不起的话扇出的任务躺在 Redis Stream 里没人领，接口正常
+  # 返回、日志一切正常，只是通知永远不到达。
+  worker:
+    <<: *app
+    command: ["taskiq", "worker", "app.core.taskqueue.worker:broker", "--workers", "2"]
+    healthcheck:
+      disable: true
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  nginx:
+    image: nginx:1.27-alpine
+    ports:
+      # 容器内固定听 80，对外用哪个端口由 HTTP_PORT 决定。国内地域的服务器换成 90 这类
+      # 非标端口是为了绕开备案，阿里云不拦非标端口，但安全组要单独放行。
+      - "${HTTP_PORT:-80}:80"
+      # - "443:443"
+    volumes:
+      - ./docker/nginx/conf.d:/etc/nginx/conf.d:ro
+      # 前端打包产物。没有就先别挂，接口照样通，只是访问 / 会看到 nginx 的欢迎页。
+      # - ./dist:/usr/share/nginx/html:ro
+    depends_on:
+      - api
+    restart: unless-stopped
+
+volumes:
+  mysql-data:
+  redis-data:
+  minio-data:
+  export-tmp:

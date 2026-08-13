@@ -1,0 +1,31 @@
+# .venv 是这里面最要紧的一条：本地那份是 macOS 的二进制，拷进 linux 镜像装得进去，
+# 一 import 就炸，报的错跟"拷错了平台"看不出关系。
+.venv/
+
+# 私钥和配置只能靠环境变量注入。镜像会被推到 registry，谁能 pull 谁就拿到里面的东西。
+.env
+keys/
+
+.git/
+.github/
+.vscode/
+
+# 镜像里跑不到的东西：测试、文档、编排文件自己
+tests/
+conftest.py
+docs/
+docker/
+docker-compose.yml
+*.md
+
+__pycache__/
+*.py[cod]
+*.egg-info/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.import_linter_cache/
+.dmypy.json
+dist/
+build/
+.DS_Store

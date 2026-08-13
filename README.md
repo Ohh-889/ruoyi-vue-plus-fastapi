@@ -158,6 +158,95 @@ uvicorn 自带的访问日志是同一件事的弱化版（没有耗时、没有
 给的是"文件太大请拆分"这类具体文案。**全局上限必须大于每一个单项上限**，小了的话那些配置会
 静默失效 —— 这条在启动时直接报错拦住，不留到线上。
 
+## 容器部署
+
+`Dockerfile` + `docker-compose.yml` 是一套单机部署：MySQL、Redis、MinIO、迁移、API、后台
+worker、Nginx 全在一台机器上。宿主机推荐 **Ubuntu 22.04 / 24.04 LTS，x86_64**，除 Docker
+之外什么都不用装。
+
+架构必须是 x86_64：`asyncmy` 在 PyPI 上只发了 x86_64 的 manylinux wheel，arm 机器（阿里云的
+倚天实例）每次构建都要现编 Cython 扩展。
+
+```bash
+cp .env.example .env      # 改掉标了"必须改"的几项，尤其末尾那段 compose 专用变量
+docker compose up -d --build
+docker compose logs -f api
+```
+
+### 三个进程，一个镜像
+
+`api` / `worker` / `migrate` 用的是同一个镜像，只换 `command`：
+
+| 服务 | 命令 | 说明 |
+| --- | --- | --- |
+| `api` | `uvicorn app.main:app` | HTTP 入口 |
+| `worker` | `taskiq worker app.core.taskqueue.worker:broker` | `NOTIFY_ENABLED=true` 时必须起 |
+| `migrate` | `alembic upgrade head` | 一次性容器，跑完退出，`api` 等它成功才起 |
+
+**迁移不要塞进 `api` 的启动命令。** api 一起两个副本就是两个进程同时 `upgrade head`，alembic
+没有锁。
+
+**`worker` 不起的症状是没有症状**：接口正常返回、日志没有报错，扇出的任务躺在 Redis Stream
+里没人领，只是通知永远不到达。
+
+### 部署前必须确认的几项
+
+| 配置 | 值 | 不改的后果 |
+| --- | --- | --- |
+| `APP_DEBUG` | `false` | starlette 会绕过异常处理器直接回 traceback 页面 |
+| `LOG_JSON` | `true` | 结构化字段退化成一行文本，只能写正则去查 |
+| `API_CRYPTO_PRIVATE_KEY` | 环境变量注入 | 登录接口标了 `@api_encrypt`，留空应用起不来 |
+| `SMS_PROVIDER` | 真实服务商 | `log` 通道把验证码明文写进日志 |
+| `TENANT_ENABLED` | 装数据前定死 | 两个方向都不能改回去，见"多租户"一节 |
+| `TRUST_PROXY` | 走反代就 `true` | 关着时审计日志记的是 nginx 容器的内网 IP |
+| `USER_IMPORT_DEFAULT_PASSWORD` | 改掉 | 导入的账号共用一个密码 |
+
+`keys/` 目录在 `.gitignore` 和 `.dockerignore` 里，**RSA 私钥不进镜像**，靠
+`API_CRYPTO_PRIVATE_KEY` 注入（PEM 换行写成 `\n`）。镜像会被推到 registry，谁能 pull 谁就
+拿到里面的东西。
+
+### 时区
+
+镜像里装了 tzdata 并设了 `TZ=Asia/Shanghai`。`python:3.12-slim` 默认是 UTC 且不带时区库，
+只设 `TZ` 是不生效的，症状是日志和审计时间统一差 8 小时。**多节点部署时各节点必须一致**。
+
+### Nginx
+
+配置在 `docker/nginx/conf.d/default.conf`，三件事是为这个项目专门配的：
+
+- `client_max_body_size 64m` 对齐 `MAX_REQUEST_BODY_SIZE`。nginx 默认 1MB，不改的话上传被它
+  先拦掉，返回的 HTML 错误页不带业务信封。
+- `proxy_read_timeout 86400s` + `Upgrade` 头，否则 WebSocket 和 SSE 每 60 秒断一次。
+- `proxy_buffering off`，否则事件流被攒在反代里，表现为"本地正常、生产收不到"。
+
+**演示模式**在同一个文件里，默认注释着，去掉注释即生效：拦掉 GET / POST 之外的所有请求，
+返回 `{"code":"403","msg":"演示模式，不允许操作"}`。按 RESTful 的分法拦住的是改和删；新增走
+POST 拦不住，而 POST 必须放行（登录接口就是 POST）。
+
+### 端口
+
+只有 Nginx（`HTTP_PORT`，默认 80）和 9000（MinIO，前端直传要浏览器直连）对外。MySQL、Redis
+不映射到宿主机，只走 compose 的内部网络，MinIO 控制台绑在 `127.0.0.1`。阿里云安全组只开
+22 和这两个端口。
+
+国内地域没备案的话 `HTTP_PORT` 换成 90 这类非标端口即可，容器内部仍然听 80。**改了端口就要
+同步改 `WEBSOCKET_ALLOWED_ORIGINS` / `SSE_ALLOWED_ORIGINS`**：那两处是精确字符串匹配，
+`http://1.2.3.4` 和 `http://1.2.3.4:90` 是两个不同的值，写错的表现是握手当场被关，
+前端只看到连接断了。
+
+暴露到公网的 MySQL 和 Redis 通常几小时内就会被扫到，而这个部署里 Redis 没有密码 —— 会话、
+验证码、限流计数全在里面。
+
+### 更新
+
+```bash
+git pull
+docker compose up -d --build     # migrate 先跑，api / worker 再滚
+```
+
+推到镜像仓库时把 `IMAGE_TAG` 改成版本号或 git sha。一直用 `latest` 的代价出现在要回滚的时候：
+那时 `latest` 指向的已经是出问题的那个。
+
 ## 目录结构
 
 接口按版本划分，新增版本时在 `app/api/` 下新建 `v2/`，并在 `app/api/router.py` 中挂载即可，v1 保持不变。

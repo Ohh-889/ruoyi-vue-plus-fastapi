@@ -4,12 +4,14 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.menu.constants import MenuType
 from app.modules.role.constants import DataScope
 from app.modules.role.exceptions import (
     BuiltinRoleKeyReserved,
     RoleAssignedToUser,
     RoleDisableRejected,
     RoleKeyDuplicated,
+    RoleMenuAncestorsMissing,
     RoleNameDuplicated,
     RoleNotFound,
     SelfRoleChangeRejected,
@@ -19,7 +21,7 @@ from app.modules.role.models import Role, RoleDept, RoleMenu
 from app.modules.role.service import DataScopeDraft, RoleAdminService, RoleDraft
 from app.modules.user.models import UserRole
 from app.shared.enums import Status
-from tests.modules.role.conftest import a_role, assign_roles
+from tests.modules.role.conftest import a_menu, a_role, assign_roles
 
 OPERATOR_ID = 1
 
@@ -47,6 +49,59 @@ async def menu_ids_of(session: AsyncSession, role_id: int) -> list[int]:
 async def dept_ids_of(session: AsyncSession, role_id: int) -> list[int]:
     stmt = select(RoleDept.dept_id).where(RoleDept.role_id == role_id).order_by(RoleDept.dept_id)
     return list((await session.scalars(stmt)).all())
+
+
+async def test_menu_grants_without_their_parent_directory_are_rejected(
+    admin: RoleAdminService, session: AsyncSession
+) -> None:
+    """漏了上级目录的授权存进去之后，这个角色的路由表是空的，而保存那一刻什么都不报。"""
+    await a_menu(session, 1, menu_type=MenuType.DIRECTORY)
+    await a_menu(session, 100, parent_id=1)
+
+    with pytest.raises(RoleMenuAncestorsMissing) as caught:
+        await admin.create(a_draft(menu_ids=(100,)))
+
+    assert caught.value.menu_ids == (1,)
+    assert await roles_in(session) == []
+
+
+async def test_the_whole_chain_of_parents_has_to_be_there(
+    admin: RoleAdminService, session: AsyncSession
+) -> None:
+    """一级一级往上找齐，只报直接父级的话操作者补完再存一次还是不通过。"""
+    await a_menu(session, 1, menu_type=MenuType.DIRECTORY)
+    await a_menu(session, 108, parent_id=1, menu_type=MenuType.DIRECTORY)
+    await a_menu(session, 500, parent_id=108)
+
+    with pytest.raises(RoleMenuAncestorsMissing) as caught:
+        await admin.create(a_draft(menu_ids=(500,)))
+
+    assert caught.value.menu_ids == (1, 108)
+
+
+async def test_menu_grants_that_carry_their_parents_pass(
+    admin: RoleAdminService, session: AsyncSession
+) -> None:
+    await a_menu(session, 1, menu_type=MenuType.DIRECTORY)
+    await a_menu(session, 100, parent_id=1)
+
+    view = await admin.create(a_draft(menu_ids=(1, 100)))
+
+    assert await menu_ids_of(session, view.id) == [1, 100]
+
+
+async def test_updating_a_role_is_checked_the_same_way(
+    admin: RoleAdminService, session: AsyncSession
+) -> None:
+    """修改走的是另一条分支，只在新增那边校验的话改一次就又能存进缺父级的授权。"""
+    await a_menu(session, 1, menu_type=MenuType.DIRECTORY)
+    await a_menu(session, 100, parent_id=1)
+    await a_role(session, 5, key="ops", menu_ids=[1, 100])
+
+    with pytest.raises(RoleMenuAncestorsMissing):
+        await admin.update(5, a_draft(menu_ids=(100,)))
+
+    assert await menu_ids_of(session, 5) == [1, 100]
 
 
 async def test_a_created_role_stores_its_menu_grants(

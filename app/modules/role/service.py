@@ -38,6 +38,7 @@ from app.modules.role.exceptions import (
     RoleDataScopeDenied,
     RoleDisableRejected,
     RoleKeyDuplicated,
+    RoleMenuAncestorsMissing,
     RoleNameDuplicated,
     RoleNotFound,
     SelfRoleChangeRejected,
@@ -46,6 +47,7 @@ from app.modules.role.exceptions import (
 )
 from app.modules.role.listing import RoleCriteria
 from app.modules.role.models import Role
+from app.modules.role.ports import MenuHierarchy
 from app.modules.role.repository import RoleRepository
 from app.modules.user.service import UserService
 from app.shared.enums import Status
@@ -352,12 +354,27 @@ class RoleAdminService:
         session: AsyncSession,
         repository: RoleRepository,
         users: UserService,
+        menus: MenuHierarchy,
         redis: PrefixedRedis,
     ) -> None:
         self._session = session
         self._repository = repository
         self._users = users
+        self._menus = menus
         self._redis = redis
+
+    async def _ensure_menu_tree_closed(self, menu_ids: Sequence[int]) -> None:
+        """菜单授权必须连着上级目录一起给，漏了就拒掉整次保存。
+
+        拦在写入这一刻，而不是查路由表时自动把上级补上：补了之后"界面上配的"和"实际生效的"
+        就是两份，下次谁按界面显示的重新保存一遍又变回缺的那份，问题会周期性复发。
+
+        前端那棵树提交的是勾中的加半勾中的，正常点界面出不了这个错。会踩到的是脚本、直接
+        写 SQL、以及从别处导进来的授权数据。
+        """
+        missing = await self._menus.find_missing_ancestors(menu_ids)
+        if missing:
+            raise RoleMenuAncestorsMissing(missing)
 
     async def create(self, draft: RoleDraft) -> RoleView:
         """新增角色，连同它的菜单授权。"""
@@ -367,6 +384,8 @@ class RoleAdminService:
         role = _apply(Role(), draft)
         role.data_scope = draft.data_scope
         role.dept_check_strictly = draft.dept_check_strictly
+        await self._ensure_menu_tree_closed(draft.menu_ids)
+
         await self._repository.add(role)
         await self._repository.replace_menu_bindings(role.id, draft.menu_ids)
 
@@ -388,6 +407,8 @@ class RoleAdminService:
         await self._ensure_unique(draft, role_id=role_id)
         if draft.status == Status.DISABLED:
             await self._ensure_can_disable(role)
+
+        await self._ensure_menu_tree_closed(draft.menu_ids)
 
         _apply(role, draft)
         await self._repository.replace_menu_bindings(role_id, draft.menu_ids)

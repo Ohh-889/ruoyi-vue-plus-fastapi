@@ -10,6 +10,9 @@ from app.infra.db import Base
 from app.modules.dept.models import Dept
 from app.modules.dept.repository import DeptRepository
 from app.modules.dept.service import DeptService
+from app.modules.menu.constants import MenuType
+from app.modules.menu.hierarchy import MenuHierarchy
+from app.modules.menu.models import Menu
 from app.modules.role.constants import DataScope
 from app.modules.role.models import Role, RoleDept, RoleMenu
 from app.modules.role.repository import RoleRepository
@@ -58,7 +61,30 @@ async def redis() -> AsyncIterator[FakePrefixedRedis]:
 def admin(session: AsyncSession, redis: FakePrefixedRedis) -> RoleAdminService:
     depts = DeptService(DeptRepository(session), UserDirectory(UserRepository(session)))
     users = UserService(session, UserRepository(session), depts)
-    return RoleAdminService(session, RoleRepository(session), users, redis)
+    # menu 模块的实现用真的：菜单授权闭不闭合要照着 sys_menu 的树判，替身只会把这条规则
+    # 复述一遍，改错了两边一起错。
+    return RoleAdminService(session, RoleRepository(session), users, MenuHierarchy(session), redis)
+
+
+async def a_menu(
+    session: AsyncSession,
+    menu_id: int,
+    *,
+    parent_id: int = 0,
+    name: str | None = None,
+    menu_type: MenuType = MenuType.MENU,
+) -> Menu:
+    """一条菜单。角色这边只关心它在树上挂在谁下面。"""
+    menu = Menu(
+        id=menu_id,
+        parent_id=parent_id,
+        menu_name=name or f"菜单{menu_id}",
+        menu_type=menu_type,
+        path=f"m{menu_id}",
+    )
+    session.add(menu)
+    await session.flush()
+    return menu
 
 
 async def a_role(

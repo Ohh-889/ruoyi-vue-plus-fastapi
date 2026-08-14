@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from http import HTTPStatus
 
 from app.core.exceptions import ErrorMapping
@@ -101,6 +102,19 @@ class RoleDisableRejected(RoleError):
         self.role_name = role_name
 
 
+class RoleMenuAncestorsMissing(RoleError):
+    """提交的菜单授权漏了上级目录。
+
+    漏了之后这个角色的路由表是空的：路由树从 `parent_id == 0` 的菜单开始建，父级不在授权里
+    的节点整支不出现，十几个菜单一个都渲染不出来。不拦的话保存成功、界面无提示，要等挂着
+    这个角色的人登进去看见空白侧边栏才发现，那时离操作已经很远了。
+    """
+
+    def __init__(self, menu_ids: Sequence[int]) -> None:
+        super().__init__(f"菜单授权缺少上级目录：{list(menu_ids)}")
+        self.menu_ids = tuple(menu_ids)
+
+
 class SelfRoleChangeRejected(RoleError):
     """有人在给自己加减角色。
 
@@ -130,6 +144,10 @@ ROLE_ERROR_MAPPINGS: dict[type[Exception], ErrorMapping] = {
         HTTPStatus.FORBIDDEN, "不允许为普通用户分配超级管理员角色"
     ),
     BuiltinRoleKeyReserved: ErrorMapping(HTTPStatus.CONFLICT, "不允许使用系统内置管理员角色标识符"),
+    # 400 而不是 409：不和任何已有数据冲突，是提交上来的这份授权自己就不完整。
+    RoleMenuAncestorsMissing: ErrorMapping(
+        HTTPStatus.BAD_REQUEST, "菜单授权缺少上级目录，请连同上级目录一起勾选"
+    ),
     RoleAssignedToUser: ErrorMapping(HTTPStatus.CONFLICT, "角色已分配用户，不允许删除"),
     RoleDisableRejected: ErrorMapping(HTTPStatus.CONFLICT, "角色已分配用户，不允许停用"),
     SelfRoleChangeRejected: ErrorMapping(HTTPStatus.CONFLICT, "不允许修改当前用户的角色"),

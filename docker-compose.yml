@@ -146,8 +146,8 @@ services:
       # - "443:443"
     volumes:
       - ./docker/nginx/conf.d:/etc/nginx/conf.d:ro
-      # 前端打包产物。没有就先别挂，接口照样通，只是访问 / 会看到 nginx 的欢迎页。
-      # - ./dist:/usr/share/nginx/html:ro
+      # 前端打包产物。目录不存在时 compose 会建一个空的，接口照样通，访问 / 是 403。
+      - ./dist:/usr/share/nginx/html:ro
     depends_on:
       - api
     restart: unless-stopped

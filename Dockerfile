@@ -68,6 +68,9 @@ COPY --from=builder /app/.venv ./.venv
 COPY app ./app
 COPY migrations ./migrations
 COPY alembic.ini ./
+# 运维脚本。跟 migrate 一样，用同一个镜像换个 command 起一次性容器就能跑，不用往服务器上
+# 拷代码。它们只在被显式调用时才做事，不参与任何服务的启动命令。
+COPY scripts ./scripts
 
 # 导出用的临时目录。容器的 /tmp 常常是很小的 tmpfs，十万行的导出会把它撑爆。
 # 先建好并给到 app 用户，compose 把卷挂在这里时才会继承这个属主。

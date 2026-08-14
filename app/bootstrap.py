@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.error_mappings import all_error_mappings
 from app.api.exception_handlers import register_exception_handlers
@@ -76,12 +77,23 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
-    # add_middleware 是后加的包在外面，所以这几行的顺序和执行顺序相反。请求 id 那层放最外，
-    # 之后再加的中间件不用关心自己排在哪，打出来的日志都带得上 id。
+    # add_middleware 是后加的包在外面，所以这几行的顺序和执行顺序相反。请求 id 那层放在业务
+    # 中间件的最外面，之后再加的中间件不用关心自己排在哪，打出来的日志都带得上 id。
     app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.max_request_body_size)
     if settings.access_log_enabled:
         app.add_middleware(AccessLogMiddleware, slow_ms=settings.access_log_slow_ms)
     app.add_middleware(RequestIdMiddleware)
+
+    # CORS 放在最外层（最后加）：里面任何一层提前返回 —— 体积超限的 413、异常处理器兜出来的
+    # 500 —— 响应也带得上跨域头，否则浏览器只会报一个跨域错，真正的状态码前端看不见。
+    # 这里不看环境、不读配置，一律放开；要收窄时把 allow_origins 换成来源列表即可。
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
     register_exception_handlers(app)
 

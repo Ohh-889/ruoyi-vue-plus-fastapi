@@ -59,6 +59,17 @@ async def test_an_admin_sees_someone_elses_devices(
     assert devices[0].device.username == ALICE.username
 
 
+async def test_a_device_remembers_which_department_logged_in(
+    service: AuthService, online: OnlineService
+) -> None:
+    """登录时不把部门记进设备，在线列表就只能从查询者身上取，管理端那张表整列是空的。"""
+    await service.login(a_login())
+
+    devices = await online.list_user_devices(ALICE.tenant_id, ALICE.id)
+
+    assert devices[0].device.dept_name == ALICE.dept_name
+
+
 # --- 全站在线列表 -------------------------------------------------------------
 
 

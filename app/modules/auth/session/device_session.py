@@ -19,6 +19,9 @@ class DeviceSession(BaseModel):
     tenant_id: str
     # 账号名。管理员查别人的在线设备时，那张列表里只有 sid 和 user_id，得有个能看的名字。
     username: str = ""
+    # 部门名，在线列表要显示。和 username 一样是登录时复制的一份，调岗要等换发令牌才更新。
+    # 加这个字段之前签发的老会话反序列化时不能因此炸掉，它们这一列是空的。
+    dept_name: str = ""
     access_digest: str
     refresh_digest: str
     client_id: str | None = None

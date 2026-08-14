@@ -43,7 +43,9 @@ class UserOnline(BaseModel):
         device = online.device
         return cls(
             token_id=online.sid,
-            dept_name=(me.dept_name or None) if me else None,
+            # 取会话上存的那份，不是查询者自己的部门：管理端列表里每一行是不同的人。
+            # 加 dept_name 之前签发的老会话这一列是空的，显示成 null。
+            dept_name=device.dept_name or None,
             username=device.username,
             client_key=device.client_key,
             device_type=device.device_type,

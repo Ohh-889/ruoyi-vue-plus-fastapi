@@ -465,6 +465,7 @@ class AuthService:
             user_id=user.id,
             tenant_id=user.tenant_id,
             username=user.username,
+            dept_name=user.dept_name,
             access_digest=access_digest,
             refresh_digest=refresh_digest,
             client_id=client.client_id if client else None,

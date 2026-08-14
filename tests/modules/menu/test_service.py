@@ -238,7 +238,7 @@ async def test_the_package_tree_drops_the_tenant_management_branch(
         session,
         a_menu(1, name="系统管理", menu_type=MenuType.DIRECTORY, path="system"),
         a_menu(6, name="租户管理", menu_type=MenuType.DIRECTORY, path="tenant"),
-        a_menu(121, parent_id=6, name="租户管理", path="tenant"),
+        a_menu(121, parent_id=6, name="租户列表", path="list"),
     )
     await a_package(session, 3, menu_ids="1,121")
 

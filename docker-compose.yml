@@ -1,8 +1,9 @@
 # 单机全套：MySQL、Redis、MinIO、迁移、API、后台 worker、Nginx。
 #
 # 首次部署：
-#   cp .env.example .env       # 改掉里面标了"必须改"的几项，尤其是最后一段 compose 专用的
-#   docker compose up -d --build
+#   uv run python -m scripts.init_env
+#   docker compose up -d --build api nginx
+#   docker compose exec api python -m scripts.init_admin
 #
 # 数据库、Redis 都不映射端口到宿主机，只走 compose 的内部网络。要看库就 docker compose exec
 # 进去看，别为了图方便把 3306 开到公网 —— 阿里云上暴露的 MySQL 通常几小时内就会被扫到。
@@ -12,6 +13,7 @@ name: skroc
 # api / worker / migrate 是同一个镜像换 command，构建配置和环境变量在这里写一份。
 x-app: &app
   image: skroc-fast:${IMAGE_TAG:-latest}
+  platform: linux/amd64
   build:
     context: .
     # 服务器是 x86 实例。在 Apple Silicon 上不写这行会构出 arm64 镜像，构建全程不报错，
@@ -90,7 +92,7 @@ services:
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?请在 .env 里设置 MINIO_ROOT_PASSWORD}
     ports:
       # 前端直传的字节不经过后端，浏览器要能直接连上这个端口，所以它必须对外
-      - "9000:9000"
+      - "${PUBLISH_HOST:-0.0.0.0}:9000:9000"
       # 控制台只开在本机，要用就 ssh -L 隧道转出来
       - "127.0.0.1:9001:9001"
     volumes:
@@ -140,9 +142,8 @@ services:
   nginx:
     image: nginx:alpine
     ports:
-      # 容器内固定听 80，对外用哪个端口由 HTTP_PORT 决定。国内地域的服务器换成 90 这类
-      # 非标端口是为了绕开备案，阿里云不拦非标端口，但安全组要单独放行。
-      - "${HTTP_PORT:-80}:80"
+      # 新配置只监听回环地址。旧部署没设 PUBLISH_HOST 时保留原来的监听范围。
+      - "${PUBLISH_HOST:-0.0.0.0}:${HTTP_PORT:-80}:80"
       # - "443:443"
     volumes:
       - ./docker/nginx/conf.d:/etc/nginx/conf.d:ro

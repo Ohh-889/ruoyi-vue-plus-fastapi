@@ -23,7 +23,7 @@ jobs:
         run: uv sync --locked --all-groups
 
       - name: ruff
-        run: uv run ruff check app tests
+        run: uv run ruff check app tests scripts conftest.py migrations/env.py
 
       - name: ruff format
         run: uv run ruff format --check .
@@ -37,3 +37,23 @@ jobs:
       # import-linter 看不见"文件放在哪"，所以那三条走 pytest。
       - name: pytest
         run: uv run pytest -q
+
+      - name: mypy
+        run: uv run mypy app scripts/init_admin.py scripts/init_env.py migrations/env.py
+
+  bootstrap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: 验证首次部署与 MySQL 迁移
+        run: |
+          uv run --locked python -m scripts.init_env
+          docker compose up -d --build --wait api nginx
+          docker compose exec -T api alembic check
+          openssl rand -hex 10 | docker compose exec -T api python -m scripts.init_admin --password-stdin
+          curl --fail --silent --show-error --retry 5 --retry-connrefused http://127.0.0.1:8080/api/v1/health
+          curl --fail --silent --show-error http://127.0.0.1:8080/openapi.json -o /dev/null

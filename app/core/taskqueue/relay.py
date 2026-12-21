@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.modules.notification.constants import TaskKind
+from app.modules.notification.delivery import queue_due_deliveries
 from app.modules.notification.ingest import DIRTY_FLAG
 from app.modules.notification.repository import TaskRepository
 
@@ -115,6 +116,7 @@ class TaskRelay:
 
         async with self._session_factory() as session:
             repo = TaskRepository(session)
+            await queue_due_deliveries(session, limit=self._batch)
             await self._reclaim_if_due(repo)
             tasks = await repo.claim_due(instance_id=self._instance_id, limit=self._batch)
             # 先提交领取，再 kiq。反过来的话 worker 可能在领取提交之前就跑完并试图

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Collection
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import Insert, Select, case, func, or_, select, update
 from sqlalchemy.dialects.mysql import insert as mysql_insert
@@ -78,6 +78,9 @@ def _on_conflict_nothing(
 
 
 # --- 收件箱 -----------------------------------------------------------------
+
+# 收件人可对自己的收件箱条目执行的状态变更。
+type InboxChange = Literal["read", "unread", "dismiss"]
 
 _INBOX_SORT_COLUMNS = {
     "publishTime": NotifyInbox.publish_time,
@@ -216,70 +219,68 @@ class InboxRepository:
 
     # -- 写 --
 
-    async def insert_entries(self, rows: list[dict]) -> int:
-        """批量插入收件箱行，主键冲突跳过。
-
-        `PRIMARY KEY (user_id, msg_id)` 就是扇出的幂等保证 —— 重跑一整块是安全的，
-        所以扇出可以放心地"崩了从 fanout_cursor 接着来"。
-
-        返回实际影响行数。它可能小于 len(rows)（重跑时），调用方据此决定计数器加多少。
-        """
+    async def insert_entries(
+        self, msg_id: int, rows: list[dict], seqs: dict[int, int]
+    ) -> dict[int, int]:
+        """返回本次实际插入的收件人及其序号。调用前必须已锁住这批人的游标。"""
         if not rows:
-            return 0
-        stmt = _on_conflict_nothing(self._session, NotifyInbox, rows, ["user_id", "msg_id"])
-        result = await self._session.execute(stmt)
-        return affected_rows(result) or 0
-
-    async def mark_read(self, user_id: int, msg_ids: Collection[int], seq: int) -> int:
-        """标记已读并推进 change_seq。返回实际改动的行数。
-
-        已读**也要**推进 change_seq，否则这个人的其他设备不知道他标了已读。
-        entry_seq 不动 —— 动了列表位置就会跳。
-        """
-        if not msg_ids:
-            return 0
-        stmt = (
-            update(NotifyInbox)
-            .where(
-                NotifyInbox.user_id == user_id,
-                NotifyInbox.msg_id.in_(set(msg_ids)),
-                NotifyInbox.read_time.is_(None),
-                NotifyInbox.dismiss_time.is_(None),
-            )
-            .values(read_time=_now(), change_seq=seq)
+            return {}
+        await self._session.execute(
+            _on_conflict_nothing(self._session, NotifyInbox, rows, ["user_id", "msg_id"])
         )
-        return affected_rows(await self._session.execute(stmt)) or 0
-
-    async def mark_unread(self, user_id: int, msg_ids: Collection[int], seq: int) -> int:
-        """取消已读。用户会拿它当"稍后处理"，所以已读是可逆的。"""
-        if not msg_ids:
-            return 0
+        # MySQL 的空更新也可能算进 rowcount，且总行数无法区分同一块里的新旧收件人。
+        # entry_seq 永不变，只有新行会带本次分配的号。锁定读能看到并发重跑刚提交的行。
         stmt = (
-            update(NotifyInbox)
-            .where(
-                NotifyInbox.user_id == user_id,
-                NotifyInbox.msg_id.in_(set(msg_ids)),
-                NotifyInbox.read_time.is_not(None),
-                NotifyInbox.dismiss_time.is_(None),
-            )
-            .values(read_time=None, change_seq=seq)
+            select(NotifyInbox.user_id, NotifyInbox.entry_seq)
+            .where(NotifyInbox.msg_id == msg_id, NotifyInbox.user_id.in_(seqs.keys()))
+            .with_for_update()
         )
-        return affected_rows(await self._session.execute(stmt)) or 0
+        return {uid: seq for uid, seq in await self._session.execute(stmt) if seqs[uid] == seq}
 
-    async def dismiss(self, user_id: int, msg_ids: Collection[int], seq: int) -> int:
-        """从用户视图移除。不删数据 —— 审计和统计还要用。"""
-        if not msg_ids:
-            return 0
-        stmt = (
-            update(NotifyInbox)
-            .where(
-                NotifyInbox.user_id == user_id,
-                NotifyInbox.msg_id.in_(set(msg_ids)),
-                NotifyInbox.dismiss_time.is_(None),
-            )
-            .values(dismiss_time=_now(), change_seq=seq)
+    async def change_entries(
+        self, user_id: int, msg_ids: Collection[int] | None, change: InboxChange, first_seq: int
+    ) -> tuple[int, int | None]:
+        """在游标锁下更新可见条目，返回变更行数和未读增量。涉及折叠会话时用 None 提示重算。"""
+        stmt = select(NotifyInbox.msg_id, NotifyInbox.read_time, NotifyInbox.collapse_key).where(
+            NotifyInbox.user_id == user_id, NotifyInbox.dismiss_time.is_(None)
         )
-        return affected_rows(await self._session.execute(stmt)) or 0
+        if msg_ids is not None:
+            stmt = stmt.where(NotifyInbox.msg_id.in_(set(msg_ids)))
+        if change == "read":
+            stmt = stmt.where(NotifyInbox.read_time.is_(None))
+        elif change == "unread":
+            stmt = stmt.where(NotifyInbox.read_time.is_not(None))
+
+        # MySQL 可重复读下，普通查询可能来自等待游标锁之前的快照。
+        rows = (
+            await self._session.execute(stmt.order_by(NotifyInbox.msg_id).with_for_update())
+        ).all()
+        ids = [row.msg_id for row in rows]
+        if change == "dismiss":
+            await self._update_with_seqs(user_id, ids, first_seq, dismiss_time=_now())
+        else:
+            read_time = _now() if change == "read" else None
+            await self._update_with_seqs(user_id, ids, first_seq, read_time=read_time)
+
+        if any(row.collapse_key is not None for row in rows):
+            return len(ids), None
+        delta = len(ids) if change == "unread" else -sum(row.read_time is None for row in rows)
+        return len(ids), delta
+
+    async def _update_with_seqs(
+        self, user_id: int, msg_ids: list[int], first_seq: int, **values: str | datetime | None
+    ) -> None:
+        """给每条变更独立的序号，保证同步分页恰好落在一批变更中间时仍能读到后半批。"""
+        # 全部已读没有请求条数上限。控制每条 CASE 的占位符数量，仍在同一事务内提交。
+        batch_size = 200
+        for start in range(0, len(msg_ids), batch_size):
+            batch = msg_ids[start : start + batch_size]
+            seqs = {mid: first_seq + i for i, mid in enumerate(batch, start)}
+            await self._session.execute(
+                update(NotifyInbox)
+                .where(NotifyInbox.user_id == user_id, NotifyInbox.msg_id.in_(batch))
+                .values(change_seq=case(seqs, value=NotifyInbox.msg_id), **values)
+            )
 
     async def bump_change_seq(self, msg_id: int, seqs: dict[int, int], *, retracted: bool) -> None:
         """修订/撤回传播：给这批收件人推进 change_seq，让在线客户端下次 sync 拿到变化。
@@ -300,22 +301,27 @@ class InboxRepository:
 
     async def resolve_action(
         self, msg_ids: Collection[int], state: ActionState, seqs: dict[int, int]
-    ) -> None:
-        """按业务对象把待办标成已处理/已取消。
-
-        入口是 (ref_type, ref_id) 反查出来的 msg_ids —— 业务域不该知道通知 id。
-        依赖方向必须单向：通知模块认识业务对象的坐标，业务域只知道自己的坐标。
-        """
-        for user_id, seq in sorted(seqs.items()):
-            await self._session.execute(
-                update(NotifyInbox)
-                .where(
-                    NotifyInbox.user_id == user_id,
-                    NotifyInbox.msg_id.in_(set(msg_ids)),
-                    NotifyInbox.action_state == ActionState.PENDING.value,
-                )
-                .values(action_state=state.value, action_time=_now(), change_seq=seq)
+    ) -> dict[int, int]:
+        """游标锁下重新确认仍待处理的条目，返回每个用户实际处理的行数。"""
+        stmt = (
+            select(NotifyInbox.user_id, NotifyInbox.msg_id)
+            .where(
+                NotifyInbox.user_id.in_(seqs.keys()),
+                NotifyInbox.msg_id.in_(msg_ids),
+                NotifyInbox.action_state == ActionState.PENDING.value,
             )
+            .order_by(NotifyInbox.user_id, NotifyInbox.msg_id)
+            .with_for_update()
+        )
+        pending: dict[int, list[int]] = {}
+        for uid, mid in await self._session.execute(stmt):
+            pending.setdefault(uid, []).append(mid)
+        now = _now()
+        for uid, ids in pending.items():
+            await self._update_with_seqs(
+                uid, ids, seqs[uid], action_state=state.value, action_time=now
+            )
+        return {uid: len(ids) for uid, ids in pending.items()}
 
 
 # --- 游标与计数器 -------------------------------------------------------------
@@ -394,7 +400,7 @@ class CursorRepository:
                 NotifyInbox.read_time.is_(None),
                 NotifyInbox.dismiss_time.is_(None),
             )
-            .distinct()
+            .with_for_update()
         )
         return set((await self._session.scalars(stmt)).all())
 
@@ -658,6 +664,14 @@ class TaskRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
+    async def active_keys(self, keys: Collection[str]) -> set[str]:
+        """启动时保留已排期或正在执行的周期任务。"""
+        stmt = select(NotifyTask.dedupe_key).where(
+            NotifyTask.dedupe_key.in_(keys),
+            NotifyTask.state.in_([TaskState.PENDING.value, TaskState.SENT.value]),
+        )
+        return set(await self._session.scalars(stmt))
+
     async def upsert(self, task: dict) -> None:
         """按 dedupe_key 排一个任务；已存在就改期并重置为待处理。
 
@@ -721,8 +735,11 @@ class TaskRepository:
         return tasks
 
     async def mark_done(self, task_id: int) -> None:
+        """只确认仍在执行的任务，保留已撤回或已重排的状态。"""
         await self._session.execute(
-            update(NotifyTask).where(NotifyTask.id == task_id).values(state=TaskState.DONE.value)
+            update(NotifyTask)
+            .where(NotifyTask.id == task_id, NotifyTask.state == TaskState.SENT.value)
+            .values(state=TaskState.DONE.value)
         )
 
     async def mark_failed(self, task_id: int, error: str, *, retry_at: datetime | None) -> None:
@@ -819,10 +836,20 @@ class DeliveryRepository:
         )
         return affected_rows(await self._session.execute(stmt)) or 0
 
-    async def find_by_id(self, delivery_id: int) -> NotifyDelivery | None:
-        return await self._session.get(NotifyDelivery, delivery_id)
+    async def lock_for_send(self, delivery_id: int, attempt: int) -> NotifyDelivery | None:
+        """同一轮重投串行检查状态，旧指令不能消费新一轮的发送资格。"""
+        return await self._session.scalar(
+            select(NotifyDelivery)
+            .where(
+                NotifyDelivery.id == delivery_id,
+                NotifyDelivery.state == DeliveryState.SENDING.value,
+                NotifyDelivery.attempts == attempt,
+            )
+            .with_for_update()
+        )
 
     async def claim_pending(self, *, limit: int) -> list[NotifyDelivery]:
+        """relay 领取到期投递，和写入对应的任务在同一事务里完成。"""
         stmt = (
             select(NotifyDelivery)
             .where(
@@ -877,7 +904,13 @@ class DeliveryRepository:
             update(NotifyDelivery)
             .where(
                 NotifyDelivery.msg_id == msg_id,
-                NotifyDelivery.state.in_([DeliveryState.PENDING.value, DeliveryState.FAILED.value]),
+                NotifyDelivery.state.in_(
+                    [
+                        DeliveryState.PENDING.value,
+                        DeliveryState.FAILED.value,
+                        DeliveryState.SENDING.value,
+                    ]
+                ),
             )
             .values(state=DeliveryState.CANCELLED.value, finish_time=_now())
         )

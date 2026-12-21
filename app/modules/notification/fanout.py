@@ -44,7 +44,7 @@ from app.modules.notification.rules import (
     AudienceSpec,
     NotifyRule,
 )
-from app.modules.notification.sequence import allocate_seqs
+from app.modules.notification.sequence import advance_sequences, lock_sequences
 from app.modules.notification.signal import signal_inbox_changed
 from app.modules.notification.snowflake import next_id
 
@@ -116,8 +116,9 @@ class Fanout:
         chunk = sorted(chunk)
         user_ids = [user_id for user_id, _ in chunk]
 
-        seqs = await allocate_seqs(self._session, user_ids)
+        seqs = await lock_sequences(self._session, user_ids)
         inserted = await self._inbox.insert_entries(
+            msg.id,
             [
                 {
                     "user_id": user_id,
@@ -137,18 +138,21 @@ class Fanout:
                     "collapse_key": msg.collapse_key,
                 }
                 for user_id in user_ids
-            ]
+            ],
+            seqs,
         )
 
-        await self._bump_counters(msg, user_ids)
+        await advance_sequences(self._session, inserted.keys())
+        await self._bump_counters(msg, list(inserted))
         await self._queue_external(msg, chunk, rule=rule)
         await self._msgs.set_fanout_cursor(msg.id, user_ids[-1])
         await self._session.commit()
 
         # ★ 提交之后才推。提交前推的话，事务回滚后客户端会把游标推进到一个不存在的值，
         #   然后永久跳过那条消息。
-        await signal_inbox_changed(seqs)
-        return inserted
+        if inserted:
+            await signal_inbox_changed(inserted)
+        return len(inserted)
 
     async def _bump_counters(self, msg: NotifyMsg, user_ids: list[int]) -> None:
         """维护两个未读数。

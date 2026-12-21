@@ -46,10 +46,12 @@ MySQL 的 `UPDATE ... SET next_seq = LAST_INSERT_ID(next_seq+1)` 少一次往返
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection
 
-from sqlalchemy import bindparam, text
+from sqlalchemy import bindparam, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.modules.notification.models import NotifyCursor
 
 
 class SeqAllocationFailed(RuntimeError):
@@ -87,13 +89,9 @@ _LOCK_AND_READ_SQLITE = text(
     "SELECT user_id, next_seq FROM sys_notify_cursor WHERE user_id IN :uids ORDER BY user_id"
 ).bindparams(bindparam("uids", expanding=True))
 
-_ADVANCE = text(
-    "UPDATE sys_notify_cursor SET next_seq = next_seq + 1 WHERE user_id IN :uids"
-).bindparams(bindparam("uids", expanding=True))
 
-
-async def allocate_seqs(session: AsyncSession, user_ids: Sequence[int]) -> dict[int, int]:
-    """给这批用户各取一个序号，返回 {user_id: seq}。
+async def lock_sequences(session: AsyncSession, user_ids: Collection[int]) -> dict[int, int]:
+    """按用户锁住游标并返回起始序号，确定实际变更行数后在同一事务里调 advance_sequences。
 
     调用方必须在同一个事务里用掉这些号并提交 —— 论证的第 3 步依赖"锁持有到提交"。
     提前 commit 会把锁放掉，另一个事务就能在你写入行之前取到下一个号，虽然号不会重复，
@@ -126,11 +124,28 @@ async def allocate_seqs(session: AsyncSession, user_ids: Sequence[int]) -> dict[
     if len(rows) != len(ordered):
         raise SeqAllocationFailed(expected=len(ordered), actual=len(rows))
 
-    seqs = {int(user_id): int(seq) for user_id, seq in rows}
+    return {int(user_id): int(seq) for user_id, seq in rows}
 
-    # 4. 推进。计数器（unread_count 等）不在这里动：调用方才知道这次变更该不该加未读数
-    #    —— 插入要加，标记已读要减，撤回传播不动。
-    await session.execute(_ADVANCE, {"uids": ordered})
+
+async def advance_sequences(
+    session: AsyncSession, user_ids: Collection[int], *, count: int = 1
+) -> None:
+    """锁定后按实际变更行数推进游标。每个用户独立占用一段连续的序号。"""
+    if count < 0:
+        raise ValueError("游标不能后退")
+    if not user_ids or count == 0:
+        return
+    await session.execute(
+        update(NotifyCursor)
+        .where(NotifyCursor.user_id.in_(user_ids))
+        .values(next_seq=NotifyCursor.next_seq + count)
+    )
+
+
+async def allocate_seqs(session: AsyncSession, user_ids: Collection[int]) -> dict[int, int]:
+    """每个用户恰好更新一行时，在当前事务里一次性取号。"""
+    seqs = await lock_sequences(session, user_ids)
+    await advance_sequences(session, seqs.keys())
     return seqs
 
 

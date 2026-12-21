@@ -36,6 +36,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
+from html import escape
 from pathlib import Path
 from string import Template
 from typing import Any
@@ -145,10 +146,14 @@ class TemplateRegistry:
         self._check(key, declared, variables)
 
         if channel is Channel.EMAIL:
+            # 只转义 HTML 正文里的外部文案，邮件主题和纯文本仍用原值。
+            html = variant.get("html")
             return MailPayload(
                 subject=_fill(variant["subject"], variables),
                 text=_fill(variant["text"], variables),
-                html=_fill(variant["html"], variables) if variant.get("html") else None,
+                html=_fill(html, {k: escape(str(v)) for k, v in variables.items()})
+                if html
+                else None,
             )
         if channel is Channel.SMS:
             return SmsPayload(

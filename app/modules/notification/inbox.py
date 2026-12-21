@@ -25,10 +25,11 @@ from app.modules.notification.listing import InboxCriteria
 from app.modules.notification.models import NotifyInbox, NotifyMsg
 from app.modules.notification.repository import (
     CursorRepository,
+    InboxChange,
     InboxRepository,
     MsgRepository,
 )
-from app.modules.notification.sequence import allocate_seq
+from app.modules.notification.sequence import advance_sequences, lock_sequences
 from app.modules.notification.signal import signal_inbox_changed
 
 logger = structlog.get_logger(__name__)
@@ -206,50 +207,40 @@ class InboxService:
     # -- 写 --
 
     async def mark_read(self, user_id: int, msg_ids: list[int]) -> WriteResult:
-        """批量标记已读。一次往返，不是 for 循环里查一条改一条。"""
-        seq = await allocate_seq(self._session, user_id)
-        affected = await self._inbox.mark_read(user_id, msg_ids, seq)
-        await self._adjust_counters(user_id, delta=-affected)
-        await self._session.commit()
-        if affected:
-            await signal_inbox_changed({user_id: seq})
-        return WriteResult(affected, seq, await self.counts(user_id))
+        """批量标记已读，忽略已读和已移除的条目。"""
+        return await self._change(user_id, msg_ids, "read")
 
     async def mark_unread(self, user_id: int, msg_ids: list[int]) -> WriteResult:
-        """取消已读。用户拿它当"稍后处理"，所以已读是可逆的。"""
-        seq = await allocate_seq(self._session, user_id)
-        affected = await self._inbox.mark_unread(user_id, msg_ids, seq)
-        await self._adjust_counters(user_id, delta=affected)
-        await self._session.commit()
-        if affected:
-            await signal_inbox_changed({user_id: seq})
-        return WriteResult(affected, seq, await self.counts(user_id))
+        """取消已读。用户拿它当稍后处理，所以已读是可逆的。"""
+        return await self._change(user_id, msg_ids, "unread")
 
     async def mark_all_read(self, user_id: int) -> WriteResult:
-        """全部已读。计数器直接归零，不逐条减 —— 这是唯一能安全归零的场景。"""
-        seq = await allocate_seq(self._session, user_id)
-        unread = await self._unread_msg_ids(user_id)
-        affected = await self._inbox.mark_read(user_id, unread, seq)
-        await self._cursors.set_counts(user_id, rows=0, threads=0)
-        await self._session.commit()
-        if affected:
-            await signal_inbox_changed({user_id: seq})
-        return WriteResult(affected, seq, await self.counts(user_id))
+        """全部已读覆盖用户的所有可见条目，不受列表分页限制。"""
+        return await self._change(user_id, None, "read")
 
     async def dismiss(self, user_id: int, msg_ids: list[int]) -> WriteResult:
-        """从视图移除。不删数据 —— 审计和统计还要用。
+        """从视图移除。审计和统计仍需保留原始记录。"""
+        return await self._change(user_id, msg_ids, "dismiss")
 
-        未读的被移除时也要减未读数，否则徽标显示的数字对应不上任何看得见的东西。
-        """
-        unread_before = set(await self._unread_msg_ids(user_id)) & set(msg_ids)
-        seq = await allocate_seq(self._session, user_id)
-        affected = await self._inbox.dismiss(user_id, msg_ids, seq)
-        if unread_before:
-            await self._adjust_counters(user_id, delta=-len(unread_before))
+    async def _change(
+        self, user_id: int, msg_ids: list[int] | None, change: InboxChange
+    ) -> WriteResult:
+        first = (await lock_sequences(self._session, [user_id]))[user_id]
+        affected, delta = await self._inbox.change_entries(user_id, msg_ids, change, first)
+        await advance_sequences(self._session, [user_id], count=affected)
+        if msg_ids is None:
+            await self._cursors.set_counts(user_id, rows=0, threads=0)
+        elif delta is None:
+            # 同一会话的多条消息只占一个徽标，部分已读时会话数可能完全不变。
+            rows, threads = await self._cursors.recount(user_id)
+            await self._cursors.set_counts(user_id, rows=rows, threads=threads)
+        elif delta:
+            await self._cursors.add_unread_for(user_id, rows=delta, threads=delta)
         await self._session.commit()
+        last = first + affected - 1
         if affected:
-            await signal_inbox_changed({user_id: seq})
-        return WriteResult(affected, seq, await self.counts(user_id))
+            await signal_inbox_changed({user_id: last})
+        return WriteResult(affected, last, await self.counts(user_id))
 
     async def read_broadcast(self, user_id: int, msg_id: int) -> None:
         """标记一条全员公告已读。惰性插入 —— 只有真的操作过才有行。"""
@@ -259,29 +250,9 @@ class InboxService:
             await self._cursors.advance_bcast(user_id, msg.bcast_seq)
         await self._session.commit()
 
-    async def _adjust_counters(self, user_id: int, *, delta: int) -> None:
-        """按行数增减两个计数器。
-
-        会话数这里按行数同步加减，是个**已知的近似**：一篇文档的 3 条评论全标已读时，
-        会话数会减 3 而实际只该减 1。对账任务（reconcile）会把它纠回来，而 unread_drift
-        指标会显示这个漂移量。精确维护要在每次标已读时查"这个 collapse_key 下还有没有未读"，
-        那是给最高频的写路径加一次查询，不划算。
-        """
-        if delta == 0:
-            return
-        await self._cursors.add_unread_for(user_id, rows=delta, threads=delta)
-
-    async def _unread_msg_ids(self, user_id: int) -> list[int]:
-        stmt = select(NotifyInbox.msg_id).where(
-            NotifyInbox.user_id == user_id,
-            NotifyInbox.read_time.is_(None),
-            NotifyInbox.dismiss_time.is_(None),
-        )
-        return list((await self._session.scalars(stmt)).all())
-
 
 def _op_of(entry: NotifyInbox) -> str:
-    if entry.retracted:
+    if entry.retracted or entry.dismiss_time is not None:
         return "retract"
     return "patch" if entry.entry_seq != entry.change_seq else "upsert"
 

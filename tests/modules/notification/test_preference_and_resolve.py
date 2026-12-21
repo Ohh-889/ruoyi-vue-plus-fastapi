@@ -23,7 +23,7 @@ from app.modules.notification.constants import (
 from app.modules.notification.exceptions import PreferenceLocked
 from app.modules.notification.fanout import Fanout
 from app.modules.notification.inbox import InboxService
-from app.modules.notification.models import NotifyCursor, NotifyInbox
+from app.modules.notification.models import NotifyCursor, NotifyInbox, NotifyMsg
 from app.modules.notification.preference import PreferenceService
 from app.modules.notification.publish import MsgDraft, PublishService
 from app.modules.notification.repository import PreferenceRepository
@@ -155,8 +155,12 @@ async def test_putting_returns_the_whole_matrix(session: AsyncSession, users: li
 
 
 @pytest.fixture
-async def actionable(session: AsyncSession, users: list[int]):
+async def actionable(session: AsyncSession, users: list[int]) -> NotifyMsg:
     """一条带 action 的待办，已经扇出给两个人。"""
+    return await _send_actionable(session, users)
+
+
+async def _send_actionable(session: AsyncSession, users: list[int]) -> NotifyMsg:
     pub = PublishService(session, audience=AudienceResolver(session, DeptRepository(session)))
     msg = await pub.create_draft(
         MsgDraft(
@@ -227,6 +231,23 @@ async def test_resolving_drops_the_pending_count(
     cursor = await session.get(NotifyCursor, 1)
     await session.refresh(cursor)
     assert cursor.pending_count == 0
+
+
+async def test_resolving_a_reminder_and_original_counts_each_pending_row(
+    session: AsyncSession, actionable: NotifyMsg, users: list[int]
+) -> None:
+    """同一审批有两条提醒，只有第一个用户收到第二条。"""
+    await _send_actionable(session, [1])
+
+    affected = await resolve_action(session, ref_type="flow", ref_id="1")
+    await session.commit()
+
+    assert affected == 2
+    for uid in users:
+        view = await InboxService(session).sync(uid, DEFAULT_TENANT_ID, inbox=0, bcast=0)
+        assert view.counts.pending == 0
+        assert [c.change_seq for c in view.changes] == ([3, 4] if uid == 1 else [2])
+        assert all(c.item.action_state == ActionState.DONE for c in view.changes)
 
 
 async def test_resolving_twice_does_not_go_negative(

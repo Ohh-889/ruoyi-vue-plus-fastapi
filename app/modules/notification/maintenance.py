@@ -95,25 +95,19 @@ class Maintenance:
 
 
 async def ensure_periodic_tasks(session: AsyncSession) -> None:
-    """启动时兜底补排周期任务。
-
-    幂等（dedupe_key upsert），所以每个进程启动都调没问题 —— 多实例下大家 upsert 同一行。
-    不做这个的话，某次数据库清理把任务行删了这条链就永久停了，且没有任何报错。
-    """
-    await schedule(
-        session,
-        kind=TaskKind.RECONCILE,
-        payload={},
-        fire_at=_now() + RECONCILE_INTERVAL,
-        dedupe_key=RECONCILE_KEY,
-        max_attempts=3,
-    )
-    await schedule(
-        session,
-        kind=TaskKind.SWEEP,
-        payload={},
-        fire_at=_now() + SWEEP_INTERVAL,
-        dedupe_key=SWEEP_KEY,
-        max_attempts=3,
-    )
+    """只补缺失或已终止的任务，避免 API 频繁重启让真正的执行日期不断推迟。"""
+    active = await TaskRepository(session).active_keys([RECONCILE_KEY, SWEEP_KEY])
+    for kind, key, interval in (
+        (TaskKind.RECONCILE, RECONCILE_KEY, RECONCILE_INTERVAL),
+        (TaskKind.SWEEP, SWEEP_KEY, SWEEP_INTERVAL),
+    ):
+        if key not in active:
+            await schedule(
+                session,
+                kind=kind,
+                payload={},
+                fire_at=_now() + interval,
+                dedupe_key=key,
+                max_attempts=3,
+            )
     await session.commit()

@@ -1,9 +1,10 @@
 # 通知模块
 
-站内收件箱 + 实时信号 + 邮件。设计文档在
-`soybean-admin-react/design/ruoyi-plus-fast/pages/notification/`（`review.md` 是权威结论）。
+提供站内收件箱、实时更新提示和邮件投递。收件人接口在 `/notification/*`，
+管理端的草稿、发布和撤回在 `/notification/msg/*`，都使用服务配置的 v1 前缀。
+管理端仅开放给超级管理员。
 
-## 一句话架构
+## 投递流程
 
 ```
 业务域 emit 事件 ──┐
@@ -18,6 +19,13 @@
                             ↓ commit 之后
                     实时信号 {change_seq} → 客户端 sync
 ```
+
+扇出将邮件写入 `sys_notify_delivery`。relay 在同一个事务里领取到期投递、增加尝试次数并写入
+`deliver` 任务。临时失败会按退避时间重试，达到次数上限或遇到永久错误时进入 `dead`。
+邮件渠道关闭时，新领取的投递记为 `cancelled`。撤回公告会取消该公告尚未发送的投递。
+
+每次尝试有独立任务，旧任务重复到达时会检查投递状态和尝试次数。SMTP 已接受邮件、服务却在保存回执前
+退出的情况下，任务恢复后仍有可能重复发信。
 
 ## 三个不可妥协的机制
 
@@ -54,9 +62,12 @@ unread_thread_count   会话数  ★ 徽标显示这个
 
 ## 怎么加一种通知
 
-业务团队在**自己的模块里**写，平台代码一行不用动：
+在业务模块注册规则，确保 worker 进程也会导入该模块。通知模块启用后，在业务事务中调用 `emit`。
 
 ```python
+from app.modules import notification as notify
+from app.modules.notification.constants import Category, Channel, Intent, Reason
+
 # 1. 规则（自己模块的 notifications.py，import 一下就注册）
 from app.modules.notification.rules import (
     DeptsAudience,
@@ -85,7 +96,13 @@ await notify.emit(
     session,
     event_type="contract.expiring",
     dedupe_key=f"contract.expiring:{contract_id}:{date}",
-    payload={"title": ..., "summary": ..., "owner_id": ..., "dept_id": ...},
+    payload={
+        "contract_id": contract_id,
+        "title": "合同即将到期",
+        "summary": f"请在 {date} 前确认续约安排。",
+        "owner_id": owner_id,
+        "dept_id": dept_id,
+    },
     produced_by="contract",
 )
 await session.commit()  # ← 忘了这句通知会静默不发
@@ -101,12 +118,11 @@ P0 只实现了邮件，但短信的类型和注册点都已就位：
 1. `templates.py` 的 `SmsPayload` 已定义（模板制：`template_id + params`，不是自由文本）
 2. 模板 JSON 里给 `sms` 变体填 `templateId` 和 `params`
 3. 写 `channels/sms.py`，包一层现成的 `app.infra.sms.SmsSender`
-4. 在 `core/taskqueue/handlers.py` 的 `_adapters()` 里加一行
+4. 在 `wiring.py` 的 `build_channel_adapters()` 中注册适配器
 
 **投递器、重试、退避、delivery 表、偏好求交一行都不用改。**
 
-在那之前，规则里出现 `sms` 时投递器会把那条标成 `cancelled` 并记"渠道未启用"——不报错，
-也不占重试额度。
+当前没有短信适配器，短信投递会标为 `cancelled`，不再重试。
 
 ## 运行
 
@@ -115,12 +131,15 @@ P0 只实现了邮件，但短信的类型和注册点都已就位：
 NOTIFY_ENABLED=true uv run uvicorn app.main:app --workers 4
 
 # 后台任务
-uv run taskiq worker app.core.taskqueue.broker:broker --workers 2
+NOTIFY_ENABLED=true uv run taskiq worker app.core.taskqueue.worker:broker --workers 2
 ```
 
-`NOTIFY_ENABLED` 默认 **false**，和 `WEBSOCKET_ENABLED`/`SSE_ENABLED` 一个道理：打开它
-意味着启动时要真连一次 Redis（租雪花机器号），而项目其余地方在 lifespan 里只建连接池
-不真连。各环境自己决定。
+`NOTIFY_ENABLED` 默认 **false**。关闭时 API 不挂载通知路由，也不启动 relay 和雪花发号器。
+启用前请先完成数据库迁移，确保 API 和 worker 连接同一个 MySQL 和 Redis 实例。
+发送邮件需要在 worker 启用 `MAIL_ENABLED` 并配置 SMTP。实时提示依赖 WebSocket 或 SSE。
+
+升级已有实例时，先检查 `sys_notify_delivery` 中积压的 `pending` 和 `failed` 记录。
+启用通知后，relay 会把到期的历史记录一并交给 worker。
 
 **worker 进程要用 `start_realtime(redis, subscribe=False)`**：它要往用户连接上推信号
 （发布），但自己不持有任何连接（不需要订阅）。不给这个参数的话，不调就是信号静默发不出去，
@@ -129,15 +148,10 @@ uv run taskiq worker app.core.taskqueue.broker:broker --workers 2
 部署前提：**MySQL 的 `time_zone` 必须是 `'+00:00'`**（项目已有要求，见
 `infra/db/mixins.py`）。所有 `datetime(3)` 存 UTC，`now(3)` 依赖这个。
 
-## 最该看的一个指标
+## 后台维护
 
-```
-notify_unread_drift
-```
-
-计数器对账（`maintenance.py`，每小时）算出来的漂移量。漂移不可能为零（进程被 kill、
-迁移脚本直接改表、代码 bug），**重要的不是修好它，是知道它在漂**：非零且稳定 = 正常，
-开始增长 = 刚上线的改动破坏了计数器维护。
+`maintenance.py` 每小时对账未读数，每天清理已结束 30 天的任务。对账日志中 `drift` 是校正前的
+累计差值。重启 API 会补排缺失或已终止的维护任务，保留已有排期。
 
 ## P0 没做的（字段先存着不用）
 

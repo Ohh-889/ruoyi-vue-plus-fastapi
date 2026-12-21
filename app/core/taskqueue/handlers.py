@@ -88,8 +88,11 @@ async def fanout_msg(task_id: int) -> None:
         if msg is None:
             logger.warning("消息不存在，跳过扇出", msg_id=msg_id)
             return
+        if msg.revoke_time is not None:
+            return
         with tenant_scope(msg.tenant_id):
-            await build_fanout(session).run(msg, service.audience_specs(msg))
+            specs, rule = await service.resolve_audience(msg)
+            await build_fanout(session).run(msg, specs, rule=rule)
 
     await _with_session(work)
     await _finish(task_id)
@@ -102,7 +105,7 @@ async def deliver(task_id: int) -> None:
     async def work(session: AsyncSession) -> None:
         payload = await _payload_of(session, task_id)
         service = build_delivery_service(session)
-        await service.deliver(int(payload["delivery_id"]))
+        await service.deliver(int(payload["delivery_id"]), attempt=int(payload["attempt"]))
 
     await _with_session(work)
     await _finish(task_id)
@@ -157,8 +160,8 @@ async def reconcile(task_id: int) -> None:
     async def work(session: AsyncSession) -> None:
         await Maintenance(session).reconcile_counters()
 
+    # 对账和清理会把同一条任务改期，不能再对这条记录做完成确认。
     await _with_session(work)
-    await _finish(task_id)
 
 
 @broker.task(task_name="notify.sweep", retry_on_error=True, max_retries=2)
@@ -170,7 +173,6 @@ async def sweep(task_id: int) -> None:
         await Maintenance(session).sweep()
 
     await _with_session(work)
-    await _finish(task_id)
 
 
 async def _payload_of(session: AsyncSession, task_id: int) -> dict[str, Any]:

@@ -136,6 +136,37 @@ async def test_running_it_twice_writes_nothing_new(
 
     assert second == 0
     assert await session.scalar(select(func.count()).select_from(NotifyInbox)) == 3
+    cursors = (await session.scalars(select(NotifyCursor))).all()
+    assert all((c.next_seq, c.unread_count, c.unread_thread_count) == (2, 1, 1) for c in cursors)
+
+
+async def test_replaying_a_partial_chunk_only_counts_new_recipients(
+    session: AsyncSession, fanout: Fanout, users: list[int]
+) -> None:
+    """重跑的块里有新旧收件人，不能用整块的插入行数给所有人加计数。"""
+    from app.modules.notification.inbox import InboxService
+
+    msg = await _make_msg(
+        session,
+        intent=Intent.ACTIONABLE.value,
+        action={"kind": "navigate", "label": "去审批", "target": "/flow/1"},
+    )
+    await fanout.run(msg, [UsersAudience(user_ids=[1], reason=Reason.ASSIGNED)])
+    await InboxService(session).mark_read(1, [msg.id])
+    msg.fanout_cursor = None
+
+    written = await fanout.run(msg, [UsersAudience(user_ids=users, reason=Reason.ASSIGNED)])
+
+    assert written == 2
+    cursors = (await session.scalars(select(NotifyCursor).order_by(NotifyCursor.user_id))).all()
+    assert [
+        (c.next_seq, c.unread_count, c.unread_thread_count, c.pending_count) for c in cursors
+    ] == [
+        (3, 0, 0, 1),
+        (2, 1, 1, 1),
+        (2, 1, 1, 1),
+    ]
+    assert await session.scalar(select(func.count()).select_from(NotifyDelivery)) == 3
 
 
 async def test_it_resumes_from_the_cursor(

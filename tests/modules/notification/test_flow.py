@@ -301,11 +301,73 @@ async def test_marking_read_twice_only_counts_once(
     await publish.publish(msg.id)
     await _fanout(session, publish, msg)
 
-    await inbox.mark_read(1, [msg.id])
+    first = await inbox.mark_read(1, [msg.id])
     second = await inbox.mark_read(1, [msg.id])
 
     assert second.affected == 0
     assert second.counts.unread == 0
+    assert second.change_seq == first.change_seq
+
+
+@pytest.mark.parametrize("operation", ["read", "unread", "read_all", "dismiss"])
+async def test_each_changed_row_is_returned_once_across_sync_pages(
+    session: AsyncSession,
+    publish: PublishService,
+    inbox: InboxService,
+    users: list[int],
+    monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+) -> None:
+    """一批写入跨两页同步，第二页必须还能拿到另一条变更。"""
+    ids: list[int] = []
+    for _ in range(2):
+        msg = await publish.create_draft(_draft())
+        await publish.publish(msg.id)
+        await _fanout(session, publish, msg)
+        ids.append(msg.id)
+        if operation == "unread":
+            await inbox.mark_read(1, [msg.id])
+    before = (await inbox.sync(1, DEFAULT_TENANT_ID, inbox=0, bcast=0)).inbox_cursor
+    monkeypatch.setattr("app.modules.notification.inbox.SYNC_PAGE_SIZE", 1)
+    requested = [*ids, ids[0], 999]
+
+    if operation == "read":
+        result = await inbox.mark_read(1, requested)
+    elif operation == "unread":
+        result = await inbox.mark_unread(1, requested)
+    elif operation == "read_all":
+        result = await inbox.mark_all_read(1)
+    else:
+        result = await inbox.dismiss(1, requested)
+    first = await inbox.sync(1, DEFAULT_TENANT_ID, inbox=before, bcast=0)
+    second = await inbox.sync(1, DEFAULT_TENANT_ID, inbox=first.inbox_cursor, bcast=0)
+
+    assert result.affected == 2
+    assert result.counts.unread == (2 if operation == "unread" else 0)
+    assert (first.inbox_cursor, second.inbox_cursor) == (before + 1, before + 2)
+    assert result.change_seq == second.inbox_cursor
+    assert {change.item.msg_id for change in first.changes + second.changes} == set(ids)
+    assert (await inbox.counts(2)).unread == 2
+    if operation == "dismiss":
+        assert [change.op for change in first.changes + second.changes] == ["retract", "retract"]
+
+
+async def test_a_thread_stays_unread_until_the_last_visible_message_is_read(
+    session: AsyncSession, publish: PublishService, inbox: InboxService, users: list[int]
+) -> None:
+    ids: list[int] = []
+    for _ in range(2):
+        msg = await publish.create_draft(_draft(collapse_key="doc:42"))
+        await publish.publish(msg.id)
+        await _fanout(session, publish, msg)
+        ids.append(msg.id)
+
+    partial = await inbox.mark_read(1, ids[:1])
+    dismissed = await inbox.dismiss(1, ids)
+
+    assert (partial.counts.unread, partial.counts.unread_threads) == (1, 1)
+    assert dismissed.affected == 2
+    assert (dismissed.counts.unread, dismissed.counts.unread_threads) == (0, 0)
 
 
 async def test_unread_is_reversible(

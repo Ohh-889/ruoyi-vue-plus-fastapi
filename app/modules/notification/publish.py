@@ -51,6 +51,7 @@ from app.modules.notification.ingest import schedule
 from app.modules.notification.models import NotifyMsg, NotifyMsgRevision
 from app.modules.notification.repository import (
     DeliveryRepository,
+    EventRepository,
     InboxRepository,
     MsgRepository,
     TaskRepository,
@@ -195,10 +196,6 @@ class MsgFactory:
         await self._session.commit()
         return msg
 
-    @staticmethod
-    def specs_for(rule: NotifyRule, payload: dict[str, Any]) -> list[AudienceSpec]:
-        return list(rule.audience(payload))
-
 
 class PublishService:
     """公告的完整生命周期。"""
@@ -300,7 +297,7 @@ class PublishService:
 
     async def preview_audience(self, msg_id: int) -> AudiencePreview:
         msg = await self._require(msg_id)
-        specs = self.audience_specs(msg)
+        specs, _ = await self.resolve_audience(msg)
         kind = str(msg.audience.get("kind", AudienceKind.USERS.value))
 
         if kind == AudienceKind.ALL.value:
@@ -474,7 +471,7 @@ class PublishService:
         # 取消还没发出去的投递。不做的话撤回之后邮件还在慢慢往外发，
         # 而已经发出去的那些是撤不回来的，能少发一封就少一封。
         cancelled = await self._deliveries.cancel_pending_of(msg.id)
-        await self._tasks.cancel_by_prefix(f"{TaskKind.DELIVER.value}:")
+        await self._tasks.cancel_by_prefix(f"{TaskKind.DELIVER.value}:{msg.id}:")
 
         await schedule(
             self._session,
@@ -513,14 +510,22 @@ class PublishService:
     # -- 辅助 --
 
     def audience_specs(self, msg: NotifyMsg) -> list[AudienceSpec]:
-        """消息上的受众定义 → 声明列表。
-
-        规则驱动的消息（audience.kind='rule'）要回查事件载荷重算 —— 受众在每个块解析时求值，
-        不做发布时快照（快照要么存 N 行等于提前扇出，要么在长扇出中变得过时）。
-        """
-        if str(msg.audience.get("kind")) == "rule":
-            return []  # 由 handlers 那边按规则重算，见 MsgFactory.specs_for
+        """人工公告的受众直接存在消息上。"""
         return parse_audience(msg.audience)
+
+    async def resolve_audience(
+        self, msg: NotifyMsg
+    ) -> tuple[list[AudienceSpec], NotifyRule | None]:
+        """后台扇出还要按业务事件重算收件人和渠道。"""
+        if msg.event_id is None:
+            return self.audience_specs(msg), None
+        event = await EventRepository(self._session).find_by_id(msg.event_id)
+        if event is None:
+            raise RuntimeError(f"通知事件 {msg.event_id} 不存在")
+        rule = rule_for(event.event_type)
+        if rule is None:
+            raise RuntimeError(f"未注册通知规则 {event.event_type}")
+        return list(rule.audience(event.payload)), rule
 
     async def load_for_worker(self, msg_id: int) -> NotifyMsg | None:
         return await self._msgs.find_for_worker(msg_id)

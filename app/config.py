@@ -106,8 +106,7 @@ class Settings(BaseSettings):
     # 长连接期间定期重查 Redis 会话，登出、续签换 token、封号导致的令牌失效才能及时断开。
     websocket_auth_check_interval_seconds: float = Field(default=60.0, gt=0)
 
-    # 通知模块的后台任务。关闭时 relay 不启动，任务行仍然照常写进 sys_notify_task ——
-    # 打开之后它们会被领走执行，不会因为关过一段时间而丢。
+    # 通知关闭时不挂载通知路由，也不启动发号器和 relay。已有任务保留到重新启用。
     #
     # taskqueue_broker 关掉时用 taskiq 的 InMemoryBroker：任务同步执行，不需要真的起
     # Redis Stream。测试和单机开发用，生产必须打开 —— 同步执行会把扇出的耗时算进请求里。

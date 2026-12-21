@@ -31,7 +31,7 @@ from app.modules.notification.repository import (
     InboxRepository,
     MsgRepository,
 )
-from app.modules.notification.sequence import allocate_seqs
+from app.modules.notification.sequence import advance_sequences, lock_sequences
 from app.modules.notification.signal import signal_inbox_changed
 
 logger = structlog.get_logger(__name__)
@@ -74,13 +74,18 @@ async def resolve_action(
         user_ids = await _recipients(inbox, msg_ids, after=cursor, limit=FANOUT_CHUNK)
         if not user_ids:
             break
-        seqs = await allocate_seqs(session, user_ids)
-        await inbox.resolve_action(msg_ids, state, seqs)
-        # 待办数要跟着降，否则面板上"N 项待处理"永远不清零
-        await cursors.add_pending(user_ids, delta=-1)
+        seqs = await lock_sequences(session, user_ids)
+        counts = await inbox.resolve_action(msg_ids, state, seqs)
+        # 同一业务对象可以多次催办，每个人实际收到的提醒数可能不同。
+        by_count: dict[int, list[int]] = {}
+        for uid, count in counts.items():
+            by_count.setdefault(count, []).append(uid)
+        for count, recipients in by_count.items():
+            await advance_sequences(session, recipients, count=count)
+            await cursors.add_pending(recipients, delta=-count)
         await session.flush()
-        await signal_inbox_changed(seqs)
-        total += len(user_ids)
+        await signal_inbox_changed({uid: seqs[uid] + count - 1 for uid, count in counts.items()})
+        total += len(counts)
         cursor = user_ids[-1]
 
     logger.info(

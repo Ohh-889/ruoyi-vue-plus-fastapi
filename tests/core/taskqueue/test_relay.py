@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from app.core.taskqueue.relay import TaskRelay
-from app.modules.notification.repository import TaskRepository
+from app.modules.notification.repository import DeliveryRepository, TaskRepository
 
 INSTANCE = "test-instance"
 
@@ -46,6 +46,7 @@ def reclaims(monkeypatch: pytest.MonkeyPatch) -> list[None]:
 
     monkeypatch.setattr(TaskRepository, "reclaim_stuck", fake_reclaim)
     monkeypatch.setattr(TaskRepository, "claim_due", fake_claim)
+    monkeypatch.setattr(DeliveryRepository, "claim_pending", fake_claim)
     return calls
 
 

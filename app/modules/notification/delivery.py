@@ -24,21 +24,26 @@ import structlog
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.tenant import tenant_scope
+from app.infra.db.mixins import DelFlag
 from app.modules.notification.channels.base import (
     ChannelAdapter,
+    ChannelDisabled,
     ChannelPermanent,
     ChannelRetryable,
     DeliveryTarget,
 )
-from app.modules.notification.constants import Channel
-from app.modules.notification.models import NotifyDelivery, NotifyMsg
+from app.modules.notification.constants import Channel, DeliveryState, TaskKind
+from app.modules.notification.models import NotifyDelivery, NotifyMsg, NotifyTask
 from app.modules.notification.repository import DeliveryRepository, MsgRepository
+from app.modules.notification.snowflake import next_id
 from app.modules.notification.templates import (
     TemplateNotFound,
     TemplateRegistry,
     TemplateVariableMissing,
 )
 from app.modules.user.models import User
+from app.shared.enums import Status
 
 logger = structlog.get_logger(__name__)
 
@@ -59,6 +64,28 @@ def next_retry_at(attempts: int) -> datetime:
     return _now() + timedelta(seconds=backoff + jitter)
 
 
+async def queue_due_deliveries(session: AsyncSession, *, limit: int) -> None:
+    """把到期的首次投递和重试交给 relay，由它统一提交、派发和回收。"""
+    rows = await DeliveryRepository(session).claim_pending(limit=limit)
+    if not rows:
+        return
+
+    # 每次重试有独立的任务。上次发送结束后的迟到回执只能确认上次的任务。
+    now = _now()
+    session.add_all(
+        NotifyTask(
+            id=next_id(),
+            kind=TaskKind.DELIVER.value,
+            payload={"delivery_id": row.id, "attempt": row.attempts},
+            dedupe_key=f"{TaskKind.DELIVER.value}:{row.msg_id}:{row.id}:{row.attempts}",
+            fire_at=now,
+            created_at=now,
+        )
+        for row in rows
+    )
+    await session.flush()
+
+
 class DeliveryService:
     """一条投递的执行。自己管事务 —— 它跑在后台任务里，不在请求的事务边界内。"""
 
@@ -75,15 +102,15 @@ class DeliveryService:
         self._deliveries = DeliveryRepository(session)
         self._msgs = MsgRepository(session)
 
-    async def deliver(self, delivery_id: int) -> bool:
+    async def deliver(self, delivery_id: int, *, attempt: int) -> bool:
         """发一条。返回是否成功。
 
         所有失败路径都落库（state + last_error + next_retry_at），所以"为什么这个人没收到
         邮件"永远有据可查 —— 这是投递记录存在的唯一理由。
         """
-        delivery = await self._deliveries.find_by_id(delivery_id)
+        delivery = await self._deliveries.lock_for_send(delivery_id, attempt)
         if delivery is None:
-            logger.warning("投递记录不存在，跳过", delivery_id=delivery_id)
+            logger.info("投递已失效，跳过", delivery_id=delivery_id, attempt=attempt)
             return False
 
         msg = await self._msgs.find_for_worker(delivery.msg_id)
@@ -104,7 +131,8 @@ class DeliveryService:
             await self._cancel(delivery, f"渠道 {delivery.channel} 未启用")
             return False
 
-        target = await self._target_of(delivery.user_id)
+        with tenant_scope(msg.tenant_id):
+            target = await self._target_of(delivery.user_id)
         if target is None:
             await self._fail(delivery, "收件人不存在或已停用", permanent=True)
             return False
@@ -125,6 +153,9 @@ class DeliveryService:
 
         try:
             provider_id = await adapter.send(target, payload)
+        except ChannelDisabled as exc:
+            await self._cancel(delivery, str(exc))
+            return False
         except ChannelPermanent as exc:
             await self._fail(delivery, str(exc), permanent=True)
             return False
@@ -144,7 +175,12 @@ class DeliveryService:
 
     async def _target_of(self, user_id: int) -> DeliveryTarget | None:
         """查收件人的地址。适配器不查库，地址由这里准备好传进去。"""
-        user = await self._session.scalar(select(User).where(User.id == user_id))
+        # 退避期间账号可能已被停用或删除，发信前重新检查在册状态。
+        user = await self._session.scalar(
+            select(User).where(
+                User.id == user_id, User.del_flag == DelFlag.EXISTS, User.status == Status.NORMAL
+            )
+        )
         if user is None:
             return None
         return DeliveryTarget(user_id=user_id, email=user.email, phone=user.phonenumber)
@@ -168,8 +204,6 @@ class DeliveryService:
             )
 
     async def _cancel(self, delivery: NotifyDelivery, reason: str) -> None:
-        from app.modules.notification.constants import DeliveryState
-
         await self._session.execute(
             update(NotifyDelivery)
             .where(NotifyDelivery.id == delivery.id)
@@ -199,8 +233,6 @@ async def channel_stats_of(session: AsyncSession, msg_id: int) -> dict[str, int]
 async def unsent_channels_of(session: AsyncSession, msg: NotifyMsg) -> dict[str, int]:
     """这条消息还有多少投递没发出去。撤回确认弹窗要用它算"已发送的邮件无法撤回"。"""
     from sqlalchemy import func
-
-    from app.modules.notification.constants import DeliveryState
 
     rows = (
         await session.execute(

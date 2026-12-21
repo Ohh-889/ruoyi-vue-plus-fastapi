@@ -10,7 +10,8 @@ import asyncio
 from logging.config import fileConfig
 
 from alembic import context
-from sqlalchemy import pool
+from alembic.migration import MigrationContext
+from sqlalchemy import Column, pool
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -28,6 +29,7 @@ from app.modules.dict import models as dict_models  # noqa: F401
 from app.modules.logininfor import models as logininfor_models  # noqa: F401
 from app.modules.menu import models as menu_models  # noqa: F401
 from app.modules.notice import models as notice_models  # noqa: F401
+from app.modules.notification import models as notification_models  # noqa: F401
 from app.modules.operlog import models as operlog_models  # noqa: F401
 from app.modules.oss import models as oss_models  # noqa: F401
 from app.modules.post import models as post_models  # noqa: F401
@@ -43,24 +45,41 @@ if config.config_file_name is not None:
 target_metadata = Base.metadata
 
 
-def _configure(**kwargs: object) -> None:
+def _compare_server_default(
+    ctx: MigrationContext,
+    _inspected_column: Column,
+    _model_column: Column,
+    database_default: str | None,
+    _model_default: object,
+    rendered_default: str | None,
+) -> bool | None:
+    """MySQL 将早期迁移中的空串和当前时间表达式展开，其他差异交给方言判断。"""
+    if ctx.dialect.name == "mysql" and (database_default, rendered_default) in {
+        ("(_utf8mb4'')", "''"),
+        ("(now())", "CURRENT_TIMESTAMP"),
+    }:
+        return False
+    return None
+
+
+def _configure(connection: Connection | None = None) -> None:
+    """在线迁移复用当前事务，离线模式只靠 URL 确定 SQL 方言。"""
     context.configure(
+        connection=connection,
+        url=get_settings().database_url if connection is None else None,
+        literal_binds=connection is None,
+        dialect_opts={"paramstyle": "named"} if connection is None else None,
         target_metadata=target_metadata,
         # 默认只比对列的增删，改了类型或长度不会生成迁移。列宽改小会静默截断数据，
         # 这种改动必须能被 autogenerate 发现。
         compare_type=True,
-        compare_server_default=True,
-        **kwargs,
+        compare_server_default=_compare_server_default,
     )
 
 
 def run_migrations_offline() -> None:
     """只生成 SQL 不执行，用于把迁移交给 DBA 审核。"""
-    _configure(
-        url=get_settings().database_url,
-        literal_binds=True,
-        dialect_opts={"paramstyle": "named"},
-    )
+    _configure()
 
     with context.begin_transaction():
         context.run_migrations()

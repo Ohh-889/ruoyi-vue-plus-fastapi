@@ -66,6 +66,7 @@ WORKDIR /app
 
 COPY --from=builder /app/.venv ./.venv
 COPY app ./app
+COPY LICENSE THIRD_PARTY_NOTICES.md ./
 COPY migrations ./migrations
 COPY alembic.ini ./
 # 运维脚本。跟 migrate 一样，用同一个镜像换个 command 起一次性容器就能跑，不用往服务器上

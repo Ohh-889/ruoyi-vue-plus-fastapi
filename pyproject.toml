@@ -1,7 +1,9 @@
 [project]
 name = "skroc-fast"
 version = "0.1.0"
-description = "FastAPI backend service"
+description = "FastAPI backend for multi-tenant administration, RBAC and audit logging"
+license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md", "app/infra/ipregion/data/LICENSE.md"]
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [

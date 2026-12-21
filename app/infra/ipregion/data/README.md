@@ -9,7 +9,7 @@
 | 版本 | commit `dab9c6ec5d748f0ba62ea5d18cff92a6e51b6f20`（2026-08-10） |
 | sha256 | `95e00400137b517ef97ad0f3c808ff8ca397575d8669bec1b7f32948ff13a7f6` |
 | 大小 | 11MB |
-| 许可 | Apache-2.0，可随代码分发 |
+| 许可 | [上游许可全文](LICENSE.md)（Apache-2.0 OR MIT） |
 
 ## 更新它
 

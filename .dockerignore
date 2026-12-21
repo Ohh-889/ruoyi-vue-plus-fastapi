@@ -20,6 +20,8 @@ docs/
 docker/
 docker-compose.yml
 *.md
+!THIRD_PARTY_NOTICES.md
+!app/infra/ipregion/data/LICENSE.md
 
 __pycache__/
 *.py[cod]

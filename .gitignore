@@ -6,6 +6,10 @@ __pycache__/
 .venv/
 .env
 .env.local
+.env.*
+!.env.example
+*.pem
+*.key
 keys/
 .DS_Store
 dist/

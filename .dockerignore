@@ -4,6 +4,9 @@
 
 # 私钥和配置只能靠环境变量注入。镜像会被推到 registry，谁能 pull 谁就拿到里面的东西。
 .env
+.env.*
+*.pem
+*.key
 keys/
 
 .git/

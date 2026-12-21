@@ -1,11 +1,13 @@
 # skroc-fast
 
 基于 FastAPI 的多租户后台，面向需要用户、部门、角色、菜单和数据权限的管理系统。
-项目沿用部分 RuoYi-Vue-Plus 业务约定，提供 Python 后端、数据库迁移和部署配置，前端需另行接入。
+本项目是 RuoYi-Vue-Plus v5 的 Python 后端实现，包含数据库迁移和部署配置，前端需另行接入。
 
 **v0.1.0 预览版 · [MIT](LICENSE) · 停止维护**
 
-本仓库按当前状态开放源码，后续没有版本更新、安全补丁或问题响应计划。
+Python 版已停止维护，后续不再发布版本更新或安全补丁，也不再响应问题。
+从 RuoYi-Vue-Plus 6.0 起，本项目将改用 TypeScript，计划用同一种语言开发前端、后端和 Agent。
+
 欢迎 Fork 后自行维护。用于真实业务前，请自行审查代码、更新依赖并验证部署环境。
 
 [快速启动](#快速启动) · [已有部署升级](#已有部署升级) · [开发与部署参考](docs/reference.md) · [架构决策](docs/architecture.md) · [第三方声明](THIRD_PARTY_NOTICES.md)

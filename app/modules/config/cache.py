@@ -16,7 +16,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 from app.infra.redis import PrefixedRedis
-from app.modules.config.constants import CACHE_NAMESPACE, CACHE_TTL
+from app.modules.config.constants import CACHE_NAMESPACE, CACHE_TTL, INIT_PASSWORD_KEY
 
 
 class ConfigCache:
@@ -53,4 +53,7 @@ class ConfigCache:
         return await self._redis.delete_by_pattern(f"{CACHE_NAMESPACE}:*")
 
     def _key(self, config_key: str) -> str:
+        # 清除预置密码的迁移只操作数据库，旧进程留下的值还能在 Redis 里存活 12 小时。
+        if config_key == INIT_PASSWORD_KEY:
+            return f"{CACHE_NAMESPACE}:v2:{config_key}"
         return f"{CACHE_NAMESPACE}:{config_key}"

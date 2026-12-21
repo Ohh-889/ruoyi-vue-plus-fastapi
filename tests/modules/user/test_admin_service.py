@@ -444,16 +444,17 @@ async def test_the_initial_password_falls_back_to_the_environment_when_the_table
     assert verify_password(UNUSED_FALLBACK_PASSWORD, stored.password)
 
 
-async def test_an_empty_initial_password_leaves_the_account_unusable(
+async def test_importing_with_default_settings_does_not_assign_a_shared_password(
     admin_service_without_initial_password: UserAdminService, async_session: AsyncSession
 ) -> None:
-    """留空是"先建号、密码另发"那条路，此时账号必须登不进来，不能变成空密码可登。"""
+    """默认留空时也不能用空密码登录。"""
     await admin_service_without_initial_password.import_users(
         "000000", [_import(2, "bob")], update_support=False
     )
 
     stored = await async_session.scalar(select(User).where(User.username == "bob"))
     assert stored is not None
+    assert stored.password == ""
     assert not verify_password("", stored.password)
 
 

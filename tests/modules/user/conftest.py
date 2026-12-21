@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engin
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+from app.config import Settings
 from app.core.tenant import DEFAULT_TENANT_ID
 from app.infra.db import Base
 from app.modules.config.constants import INIT_PASSWORD_KEY
@@ -203,8 +204,10 @@ def admin_service_without_initial_password(
     roles: StubRoleCatalog,
     posts: StubPostCatalog,
     tenants: StubTenantQuota,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> UserAdminService:
-    """初始密码两处都是空的那条路：参数表里配的是空串，环境变量也没给。"""
+    """模拟全新部署，隔离本机的导入密码配置。"""
+    monkeypatch.delenv("USER_IMPORT_DEFAULT_PASSWORD", raising=False)
     return make_admin_service(
         async_session,
         repository,
@@ -212,7 +215,7 @@ def admin_service_without_initial_password(
         posts,
         tenants,
         configured_password="",
-        fallback_password="",
+        fallback_password=Settings(_env_file=None).user_import_default_password,
     )
 
 

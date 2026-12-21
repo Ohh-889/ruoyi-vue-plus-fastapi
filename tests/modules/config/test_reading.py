@@ -64,6 +64,16 @@ async def test_a_configured_key_wins_over_the_default(
     assert await service.value_of("sys.user.initPassword", default="123456") == "654321"
 
 
+async def test_migrated_password_ignores_the_cached_seed_value(
+    session: AsyncSession, service: ConfigService, redis: FakePrefixedRedis
+) -> None:
+    """迁移只更新数据库。部署后第一次导入不能再用旧进程留下的初始密码。"""
+    await store(session, a_config(1, config_value=""))
+    await redis.set_json("config:sys.user.initPassword", "old-seed-password")
+
+    assert await service.value_of("sys.user.initPassword") == ""
+
+
 async def test_a_key_configured_empty_falls_back_too(
     session: AsyncSession, service: ConfigService
 ) -> None:

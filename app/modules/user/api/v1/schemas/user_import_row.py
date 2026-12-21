@@ -82,9 +82,7 @@ class UserImportRow(BaseModel):
     def to_draft(self) -> UserDraft:
         """转成建号入参。
 
-        不带密码，建出来的账号密码列存哨兵值，谁都登不进去。导入不设初始密码是刻意的：
-        一份所有新账号共用的初始密码，配上一份带着全部账号名的导入表，等于把这批账号一起
-        交出去。导完走重置密码或者忘记密码。
+        Excel 不收密码。导入用例统一读取初始密码配置，默认留空时不能用密码登录。
         """
         return UserDraft(
             username=self.username,

@@ -4,10 +4,12 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from fakeredis import FakeServer
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
 
 from app.config import get_settings
 from app.core.data_scope import set_current_data_scope
 from app.core.sensitive import set_guard
+from app.infra.db import Base
 from app.infra.redis import set_redis_client
 from app.main import app
 from app.modules.auth.dependencies import _sensitive_guard, get_current_session
@@ -68,6 +70,26 @@ def grant(*permissions: str, roles: Sequence[str] = (), user_id: int = 1) -> Non
         return session
 
     app.dependency_overrides[get_current_session] = resolve
+
+
+@pytest.fixture(scope="session", autouse=True)
+def app_database(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """未替换的请求依赖和操作日志也只能访问本次测试的临时库。"""
+    # 多个 TestClient 会反复重建连接池。文件库能跨越这些 lifespan，内存库在关池后会丢表。
+    path = tmp_path_factory.mktemp("app") / "test.sqlite3"
+    engine = create_engine(f"sqlite:///{path}")
+    try:
+        Base.metadata.create_all(engine)
+    finally:
+        engine.dispose()
+    with pytest.MonkeyPatch.context() as patch:
+        # 路由在收集时已经持有配置对象。清缓存会让它和用例读到两份配置。
+        # 部分配置测试会重新加载 Settings，环境变量也要指向同一个临时库。
+        url = f"sqlite+aiosqlite:///{path}"
+        patch.setenv("DATABASE_URL", url)
+        patch.setattr(get_settings(), "database_url", url)
+        yield
+    get_settings.cache_clear()
 
 
 @pytest.fixture(autouse=True)

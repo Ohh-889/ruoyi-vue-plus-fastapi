@@ -21,3 +21,6 @@ os.environ["API_CRYPTO_PRIVATE_KEY"] = app_key_pair().private_pem.replace("\n", 
 # 通知模块自己的用例不走 lifespan：它们直接构造 service，雪花发号器由
 # tests/modules/notification/conftest.py 塞一个固定机器号的假实现。
 os.environ["NOTIFY_ENABLED"] = "false"
+# 共用的 TestClient 在用例级 fakeredis 生效之前启动。实时传输各自用独立测试应用。
+os.environ["WEBSOCKET_ENABLED"] = "false"
+os.environ["SSE_ENABLED"] = "false"

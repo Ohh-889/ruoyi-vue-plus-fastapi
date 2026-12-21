@@ -1,7 +1,9 @@
+from pathlib import Path
+
 import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
-from app.config import get_settings
+from app.config import Settings, get_settings
 from app.infra.db import close_engine, get_engine, reset_session_factory, set_engine
 
 
@@ -25,8 +27,22 @@ def test_engine_reads_settings() -> None:
     assert engine.url.render_as_string(hide_password=False) == get_settings().database_url
 
 
-def test_engine_uses_the_async_mysql_driver() -> None:
-    """驱动写错在这里就该发现，不然要等第一条 SQL 才炸。"""
+def test_unmocked_sessions_stay_in_the_pytest_directory(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    """默认会话覆盖未显式替换的查询和后台审计，不能落到开发者的数据库。"""
+    url = get_engine().url
+
+    assert url.drivername == "sqlite+aiosqlite"
+    assert url.database is not None
+    assert Path(url.database).is_relative_to(tmp_path_factory.getbasetemp())
+
+
+def test_engine_uses_the_async_mysql_driver(monkeypatch: pytest.MonkeyPatch) -> None:
+    """单独验证发行配置的驱动，只构造引擎，不连接 MySQL。"""
+    monkeypatch.setattr(
+        get_settings(), "database_url", Settings.model_fields["database_url"].default
+    )
     assert get_engine().dialect.driver == "asyncmy"
 
 

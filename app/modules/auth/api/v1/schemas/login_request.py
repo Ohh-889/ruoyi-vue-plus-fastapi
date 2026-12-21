@@ -15,7 +15,7 @@ from app.modules.auth.api.v1.schemas.email_login_request import EmailLoginReques
 from app.modules.auth.api.v1.schemas.password_login_request import PasswordLoginRequest
 from app.modules.auth.api.v1.schemas.sms_login_request import SmsLoginRequest
 
-# 文档用的示例客户端，和 sys_client 里预置的 PC 端对得上，Swagger 里点"试一下"能直接发出去。
+# 文档用的示例客户端，和 sys_client 里预置的 PC 端对得上，加密前的请求体示例，不能直接作为明文提交。
 _EXAMPLE_CLIENT_ID = "e5cd7e4891bf95d1d19206ce24a7b32e"
 
 # Swagger UI 对请求体的 oneOf 不给变体切换，Example Value 永远按联合的第一个成员生成
@@ -30,7 +30,7 @@ _EXAMPLES = {
             "clientId": _EXAMPLE_CLIENT_ID,
             "tenantId": DEFAULT_TENANT_ID,
             "userName": "admin",
-            "password": "admin123",
+            "password": "填写初始化时设置的密码",
             "uuid": "GET /auth/code 返回的 uuid",
             "code": "1234",
         },
